@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -91,6 +92,16 @@ class SentenceEmbedder(context: Context) {
             val modelFile = getOrExtractModelFile()
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(2) // Reduced from 4 to 2 to minimize memory & thread pressure
+                if (!Process.is64Bit()) {
+                    // ORT 1.22's CSE optimizer reads scalar INT64 attributes from potentially
+                    // unaligned buffers, causing a native crash on ARMv7 during model loading.
+                    // Disable it before session creation; a native fault bypasses our catch block.
+                    addConfigEntry(
+                        "optimization.disable_specified_optimizers",
+                        "CommonSubexpressionElimination"
+                    )
+                    Log.i(TAG, "Disabled CommonSubexpressionElimination for 32-bit ONNX session")
+                }
             }
 
             val session = if (modelFile != null && modelFile.exists() && modelFile.length() > 0) {
