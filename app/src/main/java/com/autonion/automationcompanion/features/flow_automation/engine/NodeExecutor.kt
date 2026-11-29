@@ -10,6 +10,9 @@ sealed class NodeResult {
     /** Node completed successfully. */
     object Success : NodeResult()
 
+    /** A scan completed and found no target for this output key. */
+    data class NoImageMatch(val contextKey: String) : NodeResult()
+
     /** Node failed with a reason. */
     data class Failure(val reason: String) : NodeResult()
 }
@@ -24,7 +27,7 @@ interface NodeExecutor {
      *
      * @param node    The node to execute.
      * @param context The shared blackboard for inter-node data passing.
-     * @return [NodeResult.Success] or [NodeResult.Failure].
+     * @return The outcome used to select this node's next edge.
      */
     suspend fun execute(node: FlowNode, context: FlowContext): NodeResult
 }

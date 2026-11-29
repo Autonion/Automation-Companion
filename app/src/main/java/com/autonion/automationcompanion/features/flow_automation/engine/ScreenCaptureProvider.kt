@@ -15,13 +15,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "ScreenCaptureProvider"
 
+interface FlowCaptureFrames {
+    suspend fun captureFrame(timeoutMs: Long = 3000L): Bitmap?
+    suspend fun <T> withLatestFrame(timeoutMs: Long = 3000L, block: (VisionFrame) -> T): T?
+}
+
 /**
  * Shared screen capture provider that wraps [VisionMediaProjection].
  *
  * Used by VisualTriggerNodeExecutor and ScreenMLNodeExecutor to get
  * live screen frames without each executor managing its own MediaProjection.
  */
-class ScreenCaptureProvider(private val context: Context) {
+class ScreenCaptureProvider(private val context: Context) : FlowCaptureFrames {
 
     private var projection: VisionMediaProjection? = null
     private var isStarted = false
@@ -63,7 +68,7 @@ class ScreenCaptureProvider(private val context: Context) {
      * Capture the latest screen frame. Waits up to [timeoutMs] for a frame.
      * Returns null if no frame arrives in time.
      */
-    suspend fun captureFrame(timeoutMs: Long = 3000L): Bitmap? {
+    override suspend fun captureFrame(timeoutMs: Long): Bitmap? {
         val vmp = projection ?: run {
             Log.e(TAG, "captureFrame called but projection is not started")
             return null
@@ -109,7 +114,7 @@ class ScreenCaptureProvider(private val context: Context) {
         }
     }
 
-    suspend fun <T> withLatestFrame(timeoutMs: Long = 3000L, block: (VisionFrame) -> T): T? {
+    override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? {
         val vmp = projection ?: return null
         return withTimeoutOrNull(timeoutMs) { vmp.frames.map(block).first() }
     }

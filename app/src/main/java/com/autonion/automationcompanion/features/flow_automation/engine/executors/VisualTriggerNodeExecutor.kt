@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.graphics.PointF
 import android.util.Log
 import android.os.SystemClock
-import com.autonion.automationcompanion.core.vision.MatchResultNative
 import com.autonion.automationcompanion.core.vision.TapBounds
 import com.autonion.automationcompanion.core.vision.predictMovingTap
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionMatchMode
@@ -15,7 +14,7 @@ import kotlinx.coroutines.withContext
 import com.autonion.automationcompanion.core.vision.VisionNativeBridge
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
-import com.autonion.automationcompanion.features.flow_automation.engine.ScreenCaptureProvider
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
 import com.autonion.automationcompanion.features.flow_automation.model.FlowContext
 import com.autonion.automationcompanion.features.flow_automation.model.FlowNode
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
@@ -31,18 +30,19 @@ private const val TAG = "VisualTriggerExecutor"
 /**
  * Executor for [VisualTriggerNode].
  *
- * Captures the current screen via [ScreenCaptureProvider], loads the template
+ * Captures the current screen via [FlowCaptureFrames], loads the template
  * image, and runs native OpenCV template matching through [VisionNativeBridge].
  * Writes match coordinates to [FlowContext] on success.
  */
 class VisualTriggerNodeExecutor(
-    private val screenCaptureProvider: ScreenCaptureProvider? = null
+    private val screenCaptureProvider: FlowCaptureFrames? = null
 ) : NodeExecutor {
 
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val vtNode = node as? VisualTriggerNode
             ?: return NodeResult.Failure("Expected VisualTriggerNode but got ${node::class.simpleName}")
 
+        clearMatchOutput(context, vtNode.outputContextKey)
         val provider = screenCaptureProvider
             ?: return NodeResult.Failure("Screen capture not available — MediaProjection not started")
 
@@ -61,10 +61,10 @@ class VisualTriggerNodeExecutor(
             ?: return NodeResult.Failure("Failed to decode template image: ${vtNode.templateImagePath}")
 
         // 2. Capture the current screen
-        val screenBitmap = provider.captureFrame()
-            ?: return NodeResult.Failure("Failed to capture screen frame")
-
+        var screenBitmap: Bitmap? = null
         try {
+            screenBitmap = provider.captureFrame()
+                ?: return NodeResult.Failure("Failed to capture screen frame")
             // 3. Load template into the native bridge with a unique ID
             // Use hashCode as integer ID for the native bridge
             val templateId = vtNode.id.hashCode()
@@ -105,20 +105,34 @@ class VisualTriggerNodeExecutor(
             } else {
                 val score = match?.score ?: 0f
                 Log.d(TAG, "  ✗ No match above threshold (score=$score, need≥${vtNode.threshold})")
-                context.put("${vtNode.outputContextKey}_found", false)
-                context.put(vtNode.outputContextKey, "not_found")
-                return NodeResult.Failure("Template not found on screen (best score: $score)")
+                return recordMiss(context, vtNode.outputContextKey)
             }
         } finally {
             templateBitmap.recycle()
-            screenBitmap.recycle()
+            screenBitmap?.recycle()
             VisionNativeBridge.clearTemplates()
         }
     }
 
-    private suspend fun executePreset(node: VisualTriggerNode, provider: ScreenCaptureProvider, context: FlowContext): NodeResult {
+    private fun clearMatchOutput(context: FlowContext, key: String) {
+        context.remove(key)
+        for (suffix in listOf("found", "x", "y", "width", "height", "score", "count")) {
+            context.remove("${key}_$suffix")
+        }
+    }
+
+    private fun recordMiss(context: FlowContext, key: String): NodeResult.NoImageMatch {
+        clearMatchOutput(context, key)
+        context.put(key, "not_found")
+        context.put("${key}_found", false)
+        context.put("${key}_count", 0)
+        return NodeResult.NoImageMatch(key)
+    }
+
+    private suspend fun executePreset(node: VisualTriggerNode, provider: FlowCaptureFrames, context: FlowContext): NodeResult {
         try {
             val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)
+            if (preset.regions.isEmpty()) return NodeResult.Failure("No image regions configured")
             Log.d(TAG, "Playing back VisionPreset: ${preset.name} with ${preset.regions.size} regions, mode: ${preset.executionMode}")
 
             if (preset.executionMode == ExecutionMode.DETECT_ONLY) {
@@ -128,6 +142,7 @@ class VisualTriggerNodeExecutor(
                 return executeDetectOnlyPreset(node, preset, provider, context)
             }
             
+            var scannedRegion = false
             for (region in preset.regions) {
                 val templateBitmap = BitmapFactory.decodeFile(region.templatePath)
                 if (templateBitmap == null) {
@@ -162,6 +177,7 @@ class VisualTriggerNodeExecutor(
                         trackRoiToMatch = region.customSearchRect() == null
                     )
                     val results = VisionNativeBridge.match(screenBitmap)
+                    scannedRegion = true
                     val match = results.firstOrNull { it.id == region.id }
                     
                     if (match != null && match.matched) {
@@ -170,6 +186,7 @@ class VisualTriggerNodeExecutor(
                         Log.d(TAG, "Region ${region.id} matched at ($cx, $cy) score: ${match.score}")
                         
                         context.put("${node.outputContextKey}_found", true)
+                        context.remove("${node.outputContextKey}_count")
                         context.put("${node.outputContextKey}_x", cx)
                         context.put("${node.outputContextKey}_y", cy)
                         context.put("${node.outputContextKey}_width", match.width)
@@ -187,10 +204,10 @@ class VisualTriggerNodeExecutor(
                     } else {
                         val score = match?.score ?: 0f
                         Log.d(TAG, "Region ${region.id} not found above threshold (score=$score, need≥${region.matchThreshold})")
-                        context.put("${node.outputContextKey}_found", false)
+                        val miss = recordMiss(context, node.outputContextKey)
                         
                         if (preset.executionMode == ExecutionMode.MANDATORY_SEQUENTIAL) {
-                            return NodeResult.Failure("Mandatory region ${region.id} not found")
+                            return miss
                         }
                         // OPTIONAL_SEQUENTIAL: continue to next region
                     }
@@ -201,7 +218,7 @@ class VisualTriggerNodeExecutor(
                 }
             }
             
-            return NodeResult.Success
+            return if (scannedRegion) NodeResult.Success else NodeResult.Failure("No region templates could be decoded")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -213,7 +230,7 @@ class VisualTriggerNodeExecutor(
     private suspend fun executeDetectOnlyPreset(
         node: VisualTriggerNode,
         preset: VisionPreset,
-        provider: ScreenCaptureProvider,
+        provider: FlowCaptureFrames,
         context: FlowContext
     ): NodeResult {
         val loadedTemplates = mutableListOf<Pair<VisionRegion, Bitmap>>()
@@ -230,7 +247,6 @@ class VisualTriggerNodeExecutor(
             }
 
             if (loadedTemplates.isEmpty()) {
-                context.put("${node.outputContextKey}_found", false)
                 return NodeResult.Failure("No region templates could be decoded")
             }
 
@@ -279,10 +295,11 @@ class VisualTriggerNodeExecutor(
             }
 
             if (matchedActions.isEmpty()) {
-                context.put("${node.outputContextKey}_found", false)
-                context.put(node.outputContextKey, "not_found")
+                if (loadedTemplates.size != preset.regions.size) {
+                    return NodeResult.Failure("Could not check all region templates")
+                }
                 Log.d(TAG, "DETECT_ONLY: no regions matched")
-                return NodeResult.Failure("No regions matched in DETECT_ONLY mode")
+                return recordMiss(context, node.outputContextKey)
             }
             context.put("${node.outputContextKey}_count", matchedActions.size)
 
@@ -337,7 +354,7 @@ class VisualTriggerNodeExecutor(
 
     private suspend fun executeMovingPreset(
         node: VisualTriggerNode, preset: VisionPreset,
-        provider: ScreenCaptureProvider, context: FlowContext
+        provider: FlowCaptureFrames, context: FlowContext
     ): NodeResult {
         if (preset.regions.any { it.matchMode == VisionMatchMode.MOVING &&
                 (it.customSearchRect() == null || it.action !is VisionAction.Click) }) {
@@ -357,6 +374,8 @@ class VisualTriggerNodeExecutor(
             }
             val deadline = SystemClock.uptimeMillis() + 3000
             val byId = preset.regions.associateBy { it.id }
+            var scannedFrame = false
+            var dispatchFailed = false
             while (SystemClock.uptimeMillis() < deadline) {
                 val sample = provider.withLatestFrame((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)) { frame ->
                     val plane = frame.image.planes[0]
@@ -364,6 +383,7 @@ class VisualTriggerNodeExecutor(
                     val hits = VisionNativeBridge.matchRgba(plane.buffer, frame.width, frame.height, plane.rowStride, frame.acquiredAtMs)
                     Triple(hits, frame.acquiredAtMs, frame.width to frame.height)
                 } ?: break
+                scannedFrame = true
                 val hits = sample.first.filter { it.matched }
                 val batchSize = if (preset.tapDispatchMode == TapDispatchMode.CONCURRENT) VisionActionExecutor.maxConcurrentTapCount() else 1
                 var tapped = 0
@@ -381,7 +401,8 @@ class VisualTriggerNodeExecutor(
                                 hit to PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
                             } else null
                         }
-                        if (taps.isNotEmpty() && VisionActionExecutor.executeMultiTap(taps.map { it.second }, 32)) {
+                        if (taps.isEmpty()) return@withContext
+                        if (VisionActionExecutor.executeMultiTap(taps.map { it.second }, 32)) {
                             tapped += taps.size
                             val (hit, point) = taps.first()
                             context.put("${node.outputContextKey}_x", point.x)
@@ -390,6 +411,8 @@ class VisualTriggerNodeExecutor(
                             context.put("${node.outputContextKey}_height", hit.height)
                             context.put("${node.outputContextKey}_score", hit.score)
                             context.put(node.outputContextKey, "${point.x},${point.y}")
+                        } else {
+                            dispatchFailed = true
                         }
                     }
                 }
@@ -397,7 +420,7 @@ class VisualTriggerNodeExecutor(
                         region.matchMode == VisionMatchMode.STATIC && region.action !is VisionAction.Click } }) {
                     val region = byId.getValue(hit.id)
                     val point = PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
-                    if (VisionActionExecutor.execute(region.action, point)) tapped++
+                    if (VisionActionExecutor.execute(region.action, point)) tapped++ else dispatchFailed = true
                 }
                 if (tapped > 0) {
                     context.put("${node.outputContextKey}_found", true)
@@ -406,9 +429,9 @@ class VisualTriggerNodeExecutor(
                 }
                 kotlinx.coroutines.delay(16)
             }
-            context.put("${node.outputContextKey}_found", false)
-            context.put(node.outputContextKey, "not_found")
-            return NodeResult.Failure("No fresh moving target verified within 3 seconds")
+            if (!scannedFrame) return NodeResult.Failure("Failed to capture a screen frame")
+            if (dispatchFailed) return NodeResult.Failure("Could not dispatch action for matched target")
+            return recordMiss(context, node.outputContextKey)
         } finally {
             VisionNativeBridge.clearTemplates()
         }

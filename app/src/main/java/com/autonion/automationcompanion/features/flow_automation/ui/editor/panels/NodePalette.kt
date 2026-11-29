@@ -120,7 +120,7 @@ fun NodePalette(
                 nodeType = FlowNodeType.REPEAT,
                 label = "Repeat",
                 category = "Logic",
-                description = "Loops a connected block of nodes for a set count or until a condition is met.",
+                description = "Runs the connected nodes a set number of times or repeats until stopped.",
                 icon = Icons.Rounded.Repeat,
                 color = NodeColors.RepeatOrange
             )
