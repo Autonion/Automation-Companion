@@ -2,6 +2,10 @@ package com.autonion.automationcompanion.features.flow_automation.data
 
 import android.content.Context
 import android.net.Uri
+import android.system.ErrnoException
+import android.system.Os
+import android.util.AtomicFile
+import androidx.core.util.writeBytes
 import android.util.Log
 import com.autonion.automationcompanion.core.backup.BackupImagePaths
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
@@ -23,6 +27,7 @@ import java.util.zip.ZipOutputStream
 private const val TAG = "FlowRepository"
 private const val FLOW_JSON_ENTRY = "flow.json"
 private const val ASSETS_DIR_PREFIX = "assets/"
+private val flowSaveLock = Any()
 
 /**
  * File-based persistence for flow graphs.
@@ -51,9 +56,46 @@ class FlowRepository(private val context: Context) {
         get() = File(context.filesDir, "flow_assets").also { it.mkdirs() }
 
     /** Save or update a flow graph. */
-    fun save(graph: FlowGraph) {
-        val file = File(flowsDir, "${graph.id}.json")
-        file.writeText(json.encodeToString(graph))
+    fun save(graph: FlowGraph): FlowGraph = synchronized(flowSaveLock) {
+        val directory = File(context.filesDir, "flow_assets/ml_${UUID.randomUUID()}")
+        try {
+            val saved = retainCachedMlCaptures(graph, directory)
+            AtomicFile(File(flowsDir, "${graph.id}.json")).writeBytes(json.encodeToString(saved).toByteArray())
+            saved
+        } catch (failure: Throwable) {
+            directory.deleteRecursively()
+            throw failure
+        }
+    }
+
+    private fun retainCachedMlCaptures(graph: FlowGraph, directory: File): FlowGraph {
+        val cache = context.cacheDir.canonicalFile
+        fun retain(path: String): String {
+            val source = File(path)
+            if (source.parentFile?.canonicalFile != cache ||
+                !(source.name.endsWith(".png") || source.name.endsWith(".capture.json"))) return path
+            val capture = source.canonicalFile
+            if (capture.parentFile != cache || !capture.isFile) return path
+            val target = File(directory, capture.name)
+            if (!target.exists()) {
+                check(directory.isDirectory || directory.mkdirs()) { "Cannot create flow capture directory" }
+                try {
+                    // The immutable capture survives eviction of its cache entry, without copying on the UI thread.
+                    Os.link(capture.path, target.path)
+                } catch (_: ErrnoException) {
+                    val pending = File(directory, "${capture.name}.new")
+                    capture.copyTo(pending)
+                    check(pending.renameTo(target)) { "Cannot store flow capture" }
+                }
+            }
+            return target.absolutePath
+        }
+        return graph.copy(nodes = graph.nodes.map { node ->
+            if (node !is ScreenMLNode) return@map node
+            val steps = node.automationStepsJson
+            node.copy(captureImagePath = retain(node.captureImagePath),
+                automationStepsJson = if (steps.isBlank()) steps else BackupImagePaths.rewrite(steps, ::retain))
+        })
     }
 
     /** Load a flow graph by ID. Returns null if not found or corrupt. */
@@ -61,7 +103,7 @@ class FlowRepository(private val context: Context) {
         val file = File(flowsDir, "$id.json")
         if (!file.exists()) return null
         return try {
-            json.decodeFromString<FlowGraph>(file.readText())
+            json.decodeFromString<FlowGraph>(BackupImagePaths.removeExpiredOverlayPreviews(file.readText()))
         } catch (e: Exception) {
             null
         }
@@ -335,9 +377,9 @@ class FlowRepository(private val context: Context) {
             Log.d(TAG, "  Failure edges: $failureEdgeCount")
         }
 
-        save(newGraph)
+        val saved = save(newGraph)
         Log.d(TAG, "Imported flow '${newGraph.name}' → id=${newGraph.id}")
-        return newGraph
+        return saved
     }
 
     // ─── Image path helpers ──────────────────────────────────────────────

@@ -45,7 +45,6 @@ class VisionEditorActivity : ComponentActivity() {
                             val resultIntent = Intent(FlowOverlayContract.ACTION_FLOW_VISION_DONE).apply {
                                 putExtra(FlowOverlayContract.EXTRA_RESULT_NODE_ID, flowNodeId)
                                 putExtra(FlowOverlayContract.EXTRA_RESULT_FILE_PATH, savedId)
-                                putExtra(FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH, imagePath)
                             }
                             LocalBroadcastManager.getInstance(this@VisionEditorActivity).sendBroadcast(resultIntent)
                         } 

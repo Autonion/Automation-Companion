@@ -430,7 +430,7 @@ fun FlowEditorScreen(
                                 viewModel.launchOverlayForNode(node)
                             }
                         },
-                        onDismiss = { viewModel.dismissNodeConfig() }
+                        onDone = { viewModel.finishNodeConfig(selectedNode.id) }
                     )
                 }
             }

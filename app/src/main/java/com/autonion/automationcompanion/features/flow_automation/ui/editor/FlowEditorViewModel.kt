@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor
 
 import android.app.Application
+import android.content.Intent
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
@@ -8,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionEngine
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlaySession
 import com.autonion.automationcompanion.features.flow_automation.engine.ScreenCaptureProvider
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -100,28 +103,21 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
     private val overlayReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             intent ?: return
-            Log.d(TAG, "overlayReceiver received action: ${intent.action}")
-            val action = intent.action ?: return
-            val nodeId = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_NODE_ID)
-            val filePath = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_FILE_PATH)
-            Log.d(TAG, "overlayReceiver nodeId=$nodeId, filePath=$filePath")
-            if (nodeId == null || filePath == null) return
-            
             try {
-                val file = java.io.File(filePath)
-                if (!file.exists()) {
-                    Log.e(TAG, "Result file DOES NOT EXIST: $filePath")
-                    return
-                }
-                val json = file.readText()
-                Log.d(TAG, "Read json from result file length: ${json.length}")
-                handleOverlayResult(nodeId, action, json, intent)
-                // Clean up temp file
-                file.delete()
+                saveOverlayResult(intent)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to read flow result file", e)
+                Log.e(TAG, "Failed to save flow overlay result", e)
             }
         }
+    }
+
+    private fun saveOverlayResult(intent: Intent) {
+        val nodeId = intent.getStringExtra(FlowOverlayContract.EXTRA_RESULT_NODE_ID) ?: return
+        if (_state.value.graph.nodeById(nodeId) == null) return
+        val action = requireNotNull(intent.action)
+        val file = java.io.File(requireNotNull(intent.getStringExtra(FlowOverlayContract.EXTRA_RESULT_FILE_PATH)))
+        handleOverlayResult(nodeId, action, file.readText(), intent)
+        file.delete()
     }
 
     init {
@@ -209,8 +205,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun saveFlow() {
         val graph = _state.value.graph
-        repository.save(graph)
-        _state.update { it.copy(isDirty = false) }
+        val saved = repository.save(graph)
+        _state.update { it.copy(graph = saved, isDirty = false) }
         Log.d(TAG, "Flow saved: ${graph.name}")
     }
 
@@ -434,6 +430,10 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
         _state.update { it.copy(showNodeConfig = false) }
     }
 
+    fun finishNodeConfig(nodeId: String) {
+        if (FlowOverlaySession.finish(nodeId, ::saveOverlayResult)) dismissNodeConfig()
+    }
+
     fun dismissEdgeConfig() {
         _state.update { it.copy(showEdgeConfig = false) }
     }
@@ -543,7 +543,9 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
                         try {
                             val actions = kotlinx.serialization.json.Json.decodeFromString<List<com.autonion.automationcompanion.features.gesture_recording_playback.models.Action>>(json)
                             val firstAction = actions.firstOrNull { it.points.isNotEmpty() }
-                            if (firstAction != null) {
+                            if (actions.isEmpty()) {
+                                updated = updated.copy(recordedActionsJson = "")
+                            } else if (firstAction != null) {
                                 val pt = firstAction.points.first()
                                 val newGestureType = when (firstAction.type) {
                                     com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType.CLICK -> GestureType.TAP
@@ -569,8 +571,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
                     updated
                 }
                 com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.ACTION_FLOW_VISION_DONE -> {
-                    val imgPath = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH) ?: ""
-                    (node as? VisualTriggerNode)?.copy(visionPresetJson = json, templateImagePath = imgPath) ?: node
+                    // The full preset already owns its screenshot and region templates.
+                    (node as? VisualTriggerNode)?.copy(visionPresetJson = json, templateImagePath = "") ?: node
                 }
                 com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.ACTION_FLOW_ML_DONE -> {
                     val imgPath = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH) ?: ""
@@ -591,8 +593,7 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
             val newGraph = state.graph.withNode(updatedNode)
             // Save immediately updated node
-            repository.save(newGraph)
-            state.copy(graph = newGraph, isDirty = false)
+            state.copy(graph = repository.save(newGraph), isDirty = false)
         }
     }
 

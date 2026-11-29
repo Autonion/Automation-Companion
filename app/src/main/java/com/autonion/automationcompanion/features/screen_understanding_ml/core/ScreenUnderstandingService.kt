@@ -25,7 +25,10 @@ import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlaySession
 import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.ActionExecutor
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.PresetRepository
@@ -163,6 +166,14 @@ class ScreenUnderstandingService : Service() {
     // Flow mode state
     private var isFlowMode = false
     private var flowNodeId: String? = null
+    private val flowOverlay = FlowOverlaySession { saveResult ->
+        if (accumulatedSteps.isEmpty()) {
+            stopSelf()
+            true
+        } else {
+            saveAccumulatedStepsForFlow(saveResult)
+        }
+    }
     private var flowMlJson: String? = null
     private var clearOnStart: Boolean = false
     private var flowImagePath: String? = null
@@ -208,6 +219,7 @@ class ScreenUnderstandingService : Service() {
     }
 
     override fun onDestroy() {
+        flowOverlay.detach()
         Log.d(TAG, "Service onDestroy - Instance Destroyed: $this")
 
         // Log final inference stats to debugger
@@ -297,11 +309,10 @@ class ScreenUnderstandingService : Service() {
         return true
     }
 
-    /**
-     * Flow mode: Broadcast all accumulated steps back to FlowEditorViewModel
-     * via LocalBroadcast, then stop the service (overlay + MediaProjection).
-     */
-    private fun saveAccumulatedStepsForFlow(): Boolean {
+    /** Deliver the accumulated steps before closing the overlay and its screen capture. */
+    private fun saveAccumulatedStepsForFlow(
+        deliver: (Intent) -> Unit = { LocalBroadcastManager.getInstance(this).sendBroadcast(it) }
+    ): Boolean {
         if (accumulatedSteps.isEmpty()) {
             Toast.makeText(this, "No elements captured — snap and select first", Toast.LENGTH_SHORT).show()
             return false
@@ -317,7 +328,7 @@ class ScreenUnderstandingService : Service() {
                 putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH, flowImagePath)
                 putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_ML_MODE, flowEditorMode ?: "ELEMENTS")
             }
-            androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(this).sendBroadcast(resultIntent)
+            deliver(resultIntent)
 
             Toast.makeText(this, "Flow node configured with ${accumulatedSteps.size} steps", Toast.LENGTH_SHORT).show()
             stopSelf()
@@ -437,10 +448,7 @@ class ScreenUnderstandingService : Service() {
         val playPresetId = intent.getStringExtra("playPresetId")
         currentPresetId = playPresetId
 
-        isFlowMode = intent.getBooleanExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_MODE, false)
-        flowNodeId = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_NODE_ID)
-        flowMlJson = intent.getStringExtra("EXTRA_FLOW_ML_JSON")
-        clearOnStart = intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false)
+        configureFlowSession(intent)
         isA11yOnlyMode = true
 
         resetEditorDraft(intent.getStringExtra("EXTRA_EDITOR_DRAFT_PATH"))
@@ -487,12 +495,9 @@ class ScreenUnderstandingService : Service() {
         val playPresetId = intent.getStringExtra("playPresetId")
         val modelFile = intent.getStringExtra("modelFile")
         
-        isFlowMode = intent.getBooleanExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_MODE, false)
-        flowNodeId = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_NODE_ID)
-        flowMlJson = intent.getStringExtra("EXTRA_FLOW_ML_JSON")
+        configureFlowSession(intent)
         val flowNodeMode = intent.getStringExtra("EXTRA_FLOW_NODE_MODE")
         isA11yOnlyMode = (flowNodeMode == "UI_ATTRIBUTE")
-        clearOnStart = intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false)
 
         Log.d(TAG, "Service received presetName: '$presetName', playPresetId: '$playPresetId', modelFile: '$modelFile'")
 
@@ -504,6 +509,16 @@ class ScreenUnderstandingService : Service() {
             currentPresetId = playPresetId
             startCapture(resultCode, data, presetName, playPresetId, modelFile, intent.getStringExtra("EXTRA_EDITOR_DRAFT_PATH"))
         }
+    }
+
+    private fun configureFlowSession(intent: Intent) {
+        isFlowMode = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
+        flowNodeId = intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID).takeIf { isFlowMode }
+        flowOverlay.attach(flowNodeId)
+        flowMlJson = intent.getStringExtra("EXTRA_FLOW_ML_JSON")
+        clearOnStart = intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false)
+        flowImagePath = null
+        flowEditorMode = null
     }
 
     private fun startCapture(resultCode: Int, data: Intent, presetName: String?, playPresetId: String?, modelFile: String? = null, editorDraftPath: String? = null) {

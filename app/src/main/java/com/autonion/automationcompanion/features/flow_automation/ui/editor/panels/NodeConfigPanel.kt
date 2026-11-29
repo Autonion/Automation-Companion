@@ -43,7 +43,7 @@ fun NodeConfigPanel(
     onUpdateNode: (FlowNode) -> Unit,
     onDeleteNode: () -> Unit,
     onLaunchOverlay: (FlowNode) -> Unit,
-    onDismiss: () -> Unit,
+    onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
@@ -78,7 +78,7 @@ fun NodeConfigPanel(
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = onDone) {
                     Text("Done", color = editorColors.accentTealText)
                 }
             }
@@ -1137,8 +1137,8 @@ private fun RepeatNodeConfig(node: RepeatNode, onUpdate: (FlowNode) -> Unit) {
 
     Spacer(Modifier.height(4.dp))
     Text(
-        if (isInfinite) "Will run until manually stopped"
-        else "Will run the downstream nodes this many times",
+        "Each pass starts at the first connected node. A path ending or looping back finishes the pass. " +
+            "Use a Stop Execution edge to finish the whole flow.",
         color = editorColors.panelDimText,
         fontSize = 11.sp
     )

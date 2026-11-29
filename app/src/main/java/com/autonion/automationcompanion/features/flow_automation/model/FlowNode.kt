@@ -267,7 +267,8 @@ data class LaunchAppNode(
  * Repeat/loop node — re-executes its downstream sub-graph a fixed
  * number of times, or infinitely until the flow is stopped.
  *
- * [repeatCount] = 0 means infinite (run until manually stopped).
+ * A pass ends before revisiting a node or when its path ends. A StopExecution
+ * edge ends the whole flow. [repeatCount] = 0 repeats until stopped.
  * Any positive value is the exact number of iterations.
  */
 @Serializable

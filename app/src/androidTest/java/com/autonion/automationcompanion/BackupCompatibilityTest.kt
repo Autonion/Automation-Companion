@@ -22,12 +22,19 @@ import com.autonion.automationcompanion.features.screen_understanding_ml.model.C
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.UIElement
 import android.graphics.RectF
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
+import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationStep
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
+import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
 import com.google.gson.Gson
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -206,6 +213,62 @@ class BackupCompatibilityTest {
         assertArrayEquals(byteArrayOf(4, 5), File(path).readBytes())
         val relocated = (Gson().fromJson(restored.automationStepsJson, List::class.java).single() as Map<*, *>)["captureMetadataPath"] as String
         assertEquals("Unselected Lens description", CaptureMetadataStore.read(relocated, 1080, 2400)!!.textNodes.last().text)
+    }
+
+    @Test fun flowBackupRetainsSharedMlCaptureAfterCacheEviction() = Fixture().use { f ->
+        val context = object : ContextWrapper(f.source) {
+            override fun getCacheDir(): File = File(f.root, "cache").apply { mkdirs() }
+        }
+        val image = File(context.cacheDir, "capture_${UUID.randomUUID()}.png").apply { writeBytes(byteArrayOf(4, 5)) }
+        val metadata = File(metadata(image))
+        val step = Gson().fromJson(legacy, AutomationPreset::class.java).steps.single().copy(
+            captureImagePath = image.path, captureMetadataPath = metadata.path)
+        val steps = Json.encodeToString(listOf(step, step.copy(id = "second", orderIndex = 1)))
+        val graph = FlowGraph(name = "ML flow", nodes = listOf(ScreenMLNode(
+            captureImagePath = image.path, automationStepsJson = steps)))
+        val repository = FlowRepository(context)
+        val saved = repository.save(graph)
+        assertTrue(image.delete())
+        assertTrue(metadata.delete())
+        assertEquals(saved, repository.load(graph.id))
+        assertEquals(saved, repository.save(saved))
+        val output = File(f.root, "evicted.atnbak")
+        val manager = BackupManager(context)
+        assertTrue(manager.export(Uri.fromFile(output), listOf(BackupManifest.FEATURE_FLOWS), null))
+        assertTrue(manager.lastExportWarnings.toString(), manager.lastExportWarnings.isEmpty())
+        val imported = BackupManager(f.target).import(Uri.fromFile(output), null)
+        assertTrue(imported.toString(), imported is BackupManager.ImportResult.Success && imported.warnings.isEmpty())
+        val restored = FlowRepository(f.target).load(graph.id)!!.nodes.single() as ScreenMLNode
+        val targets = Json.decodeFromString<List<AutomationStep>>(restored.automationStepsJson)
+        assertTrue(restored.captureImagePath.startsWith(f.target.filesDir.path))
+        assertArrayEquals(byteArrayOf(4, 5), File(restored.captureImagePath).readBytes())
+        assertTrue(targets.all { it.captureImagePath == restored.captureImagePath })
+        val restoredMetadata = targets.map { it.captureMetadataPath }.distinct().single()
+        assertEquals("Unselected Lens description", CaptureMetadataStore.read(restoredMetadata, 1080, 2400)!!.textNodes.last().text)
+    }
+
+    @Test fun expiredVisualOverlayPreviewOnlyWarnsWhenUsedAsTheTemplate() = Fixture().use { f ->
+        val expired = File(f.root, "cache/capture_1790934122085.png").path
+        val template = File(f.source.filesDir, "viz_region.png").apply { writeBytes(byteArrayOf(2)) }
+        val preset = Json.encodeToString(VisionPreset(name = "Region match", regions = listOf(
+            VisionRegion(id = 1, x = 0, y = 0, width = 20, height = 20, templatePath = template.path, color = 0))))
+        val configured = FlowGraph(name = "Configured", nodes = listOf(VisualTriggerNode(
+            visionPresetJson = preset, templateImagePath = expired)))
+        val simple = FlowGraph(name = "Simple", nodes = listOf(VisualTriggerNode(templateImagePath = expired)))
+        val repository = FlowRepository(f.source)
+        repository.save(configured)
+        repository.save(simple)
+        val output = File(f.root, "legacy-preview.atnbak")
+        val manager = BackupManager(f.source)
+        assertTrue(manager.export(Uri.fromFile(output), listOf(BackupManifest.FEATURE_FLOWS), null))
+        val warning = manager.lastExportWarnings.single()
+        assertTrue(warning, warning.contains(simple.name) && warning.contains(File(expired).name))
+        assertTrue(BackupManager(f.target).import(Uri.fromFile(output), null) is BackupManager.ImportResult.Success)
+        val restored = FlowRepository(f.target).load(configured.id)!!.nodes.single() as VisualTriggerNode
+        assertEquals("", restored.templateImagePath)
+        val restoredRegion = Json.parseToJsonElement(restored.visionPresetJson).jsonObject
+            .getValue("regions").jsonArray.single().jsonObject.getValue("templatePath").jsonPrimitive.content
+        assertArrayEquals(byteArrayOf(2), File(restoredRegion).readBytes())
     }
 
     @Test fun globalBackupRebasesVisionPathsForDestinationStorage() = Fixture().use { f ->

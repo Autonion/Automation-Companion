@@ -220,7 +220,7 @@ Node types available on Android:
 - Visual Trigger: Image template matching to detect and act on visual patterns
 - Delay: Wait for a specified duration before continuing
 - Launch App: Open a specific application
-- Repeat: Loop a section of the flow a specified number of times
+- Repeat: Run the connected nodes a set number of times or choose Repeat Forever
 - Clipboard: Read or write clipboard content
 - Input: Type text from a static string or dynamic context variable
 
@@ -242,6 +242,16 @@ How to create a flow on Android:
 6. Configure each node (e.g., set tap coordinates, choose Screen Understanding mode, enter text).
 7. Tap "Save" to save the flow.
 8. Tap "Run" to execute immediately.
+
+**Example — scroll until an image appears**
+
+1. Connect Start → Repeat → Image Match and choose **Repeat Forever**. Set **Delay Between Iterations** to give the screen time to settle after each scroll.
+2. Connect Image Match to a swipe Gesture. Set that edge to **If Image Not Found** and use the Image Match output key (normally `match_result`). Connect Gesture back to Image Match, or leave Gesture as the last node in the pass.
+3. Add a second edge from Image Match to a different node and set it to **Stop Execution**. When the image appears, the swipe condition is false and the stop edge finishes the flow before its destination runs. To perform an action on a match first, use **If Image Found** to reach that action and put the stop edge on its output.
+
+A Repeat pass ends when its path ends or an edge leads back to a node already visited in that pass, including Repeat itself. If another pass is due, the delay runs once and execution starts again at the first connected node. A fixed count finishes the flow after the last pass. You can also stop the flow manually.
+
+If an image check has a **Retry on Failure** edge, it retries a miss before choosing a branch. After retries, a miss takes **If Image Not Found** for the same output key, then the failure port if present, then **Else** or **Stop Execution**. With no such edge, the path ends. Capture and configuration errors use retries and the failure port.
 
 #### Desktop Flow Builder (Autonion Desktop Agent)
 The Autonion Desktop Agent has its own Flows tab with a full visual node-based workflow editor. Desktop flows support 18+ node types:

@@ -745,6 +745,10 @@ object ActionManager {
         return container.findViewWithTag<View>(CONFIRMATION_VIEW_TAG) != null
     }
 
+    fun confirmPendingEdit(container: ViewGroup) {
+        container.findViewWithTag<View>(CONFIRMATION_VIEW_TAG)?.findViewById<View>(R.id.btnConfirm)?.performClick()
+    }
+
     /**
      * Shows the delay/duration editor for a committed action.
      * Triggered by long-pressing on a gesture marker.
