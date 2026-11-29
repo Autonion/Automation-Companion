@@ -43,7 +43,7 @@ fun NodeConfigPanel(
     onUpdateNode: (FlowNode) -> Unit,
     onDeleteNode: () -> Unit,
     onLaunchOverlay: (FlowNode) -> Unit,
-    onDismiss: () -> Unit,
+    onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
@@ -78,7 +78,7 @@ fun NodeConfigPanel(
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = onDone) {
                     Text("Done", color = editorColors.accentTealText)
                 }
             }

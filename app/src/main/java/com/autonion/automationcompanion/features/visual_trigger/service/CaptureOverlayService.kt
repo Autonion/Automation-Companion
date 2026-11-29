@@ -27,6 +27,7 @@ import com.autonion.automationcompanion.core.ui.OverlayStyles
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlaySession
 import com.autonion.automationcompanion.features.visual_trigger.ui.VisionEditorActivity
 import java.io.File
 import java.io.FileOutputStream
@@ -49,6 +50,12 @@ class CaptureOverlayService : Service() {
     private var resultCode: Int = 0
     private var resultData: Intent? = null
     private var session: VisionCaptureSession? = null
+    private val flowOverlay = FlowOverlaySession {
+        // The region editor already delivered any saved preset to the node.
+        session = null
+        stopSelf()
+        true
+    }
     private var doneBtn: View? = null
     private var doneSpacer: View? = null
 
@@ -85,6 +92,7 @@ class CaptureOverlayService : Service() {
                     flowVisionJson = intent.getStringExtra("EXTRA_FLOW_VISION_JSON"),
                     clearOnStart = intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false)
                 )
+                flowOverlay.attach(session?.takeIf { it.isFlowMode }?.flowNodeId)
                 stoppedByUser = false
                 doneBtn?.visibility = View.GONE
                 doneSpacer?.visibility = View.GONE
@@ -97,7 +105,10 @@ class CaptureOverlayService : Service() {
                 overlayView?.visibility = View.VISIBLE
             }
             "ACTION_SHOW_OVERLAY" -> {
-                val current = session ?: return START_NOT_STICKY
+                val current = session ?: run {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 val resultSessionId = intent.getStringExtra(EXTRA_CAPTURE_SESSION_ID)
                 if (resultSessionId != current.id) return START_NOT_STICKY
                 session = current.afterEditorResult(resultSessionId, intent.getStringExtra("EXTRA_PRESET_ID"))
@@ -390,8 +401,7 @@ class CaptureOverlayService : Service() {
             }
             startActivity(intent)
 
-            // DON'T stopSelf() — keep service alive, overlay will re-show on ACTION_SHOW_OVERLAY
-            // In FLOW_MODE, the EditorActivity will handle stopping the service when done via broadcast
+            // Keep capture available after the editor returns until the user finishes the session.
         } catch (e: Exception) {
             Log.e(TAG, "Error saving capture", e)
             DebugLogger.error(applicationContext, LogCategory.VISUAL_TRIGGER, "Save Error", "Error saving capture: ${e.message}", TAG)
@@ -413,6 +423,7 @@ class CaptureOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        flowOverlay.detach()
         super.onDestroy()
         stoppedByUser = true
         session = null

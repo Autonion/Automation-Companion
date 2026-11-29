@@ -29,6 +29,7 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.databinding.OverlayViewBinding
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlaySession
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.ActionManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.SettingsManager
@@ -57,6 +58,13 @@ class OverlayService : Service() {
     // Flow mode state — when launched from flow editor
     private var isFlowMode = false
     private var flowNodeId: String? = null
+    private var savedFlowActionsJson: String? = null
+    private val flowOverlay = FlowOverlaySession { saveResult ->
+        ActionManager.confirmPendingEdit(markersView)
+        val saved = saveForFlowMode(onlyIfChanged = true, deliver = saveResult)
+        if (saved) stopSelf()
+        saved
+    }
 
     // Automation state
     private var isPlaying = false
@@ -82,9 +90,10 @@ class OverlayService : Service() {
         }
 
         // Check for flow mode
-        if (intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)) {
-            isFlowMode = true
-            flowNodeId = intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID)
+        isFlowMode = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
+        flowNodeId = intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID).takeIf { isFlowMode }
+        flowOverlay.attach(flowNodeId)
+        if (isFlowMode) {
             
             val clearOnStart = intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false)
             val jsonStr = intent.getStringExtra("EXTRA_FLOW_GESTURE_JSON")
@@ -108,6 +117,7 @@ class OverlayService : Service() {
                     ActionManager.clearAllActions()
                 }
             }
+            savedFlowActionsJson = Json.encodeToString(ActionManager.getActions())
             updateActionCount()
         }
 
@@ -842,36 +852,29 @@ class OverlayService : Service() {
     }
 
 
-    /**
-     * Flow mode save: serialize current actions to a temp JSON file,
-     * broadcast the result back to the flow editor ViewModel, then close.
-     */
-    private fun saveForFlowMode() {
-        android.util.Log.d("OverlayService", "saveForFlowMode called. isFlowMode=$isFlowMode, flowNodeId=$flowNodeId")
-        try {
-            val actions = ActionManager.getActions()
-            android.util.Log.d("OverlayService", "saveForFlowMode: Actions count = ${actions.size}")
-            val json = Json.encodeToString(actions)
-            val tempFile = File(cacheDir, "flow_gesture_${flowNodeId}.json")
+    private fun saveForFlowMode(
+        onlyIfChanged: Boolean = false,
+        deliver: (Intent) -> Unit = { LocalBroadcastManager.getInstance(this).sendBroadcast(it) }
+    ): Boolean {
+        return try {
+            val json = Json.encodeToString(ActionManager.getActions())
+            if (onlyIfChanged && json == savedFlowActionsJson) return true
+            val tempFile = File.createTempFile("flow_gesture_", ".json", cacheDir)
             tempFile.writeText(json)
-            android.util.Log.d("OverlayService", "saveForFlowMode: JSON written to ${tempFile.absolutePath} (length: ${json.length})")
 
             val resultIntent = Intent(FlowOverlayContract.ACTION_FLOW_GESTURE_DONE).apply {
                 putExtra(FlowOverlayContract.EXTRA_RESULT_NODE_ID, flowNodeId)
                 putExtra(FlowOverlayContract.EXTRA_RESULT_FILE_PATH, tempFile.absolutePath)
             }
-            val broadcastResult = LocalBroadcastManager.getInstance(this).sendBroadcast(resultIntent)
-            android.util.Log.d("OverlayService", "saveForFlowMode: local broadcast sent. Result (has receivers) = $broadcastResult")
-
+            deliver(resultIntent)
+            savedFlowActionsJson = json
             showStatusAnimation(true)
-            // DON'T auto-close in flow mode. The user might want to capture more gestures,
-            // or close manually using the 'X' button. But we do want to perhaps clear?
-            // ActionManager.clearAllActions() // Optional: clear after save so they can record a new gesture without closing?
-            // Actually, for a single node, maybe they just re-record. Let's just leave it open.
+            true
         } catch (e: Exception) {
             android.util.Log.e("OverlayService", "Error in saveForFlowMode", e)
             showStatusAnimation(false)
             Toast.makeText(this, "Error saving for flow: ${e.message}", Toast.LENGTH_SHORT).show()
+            false
         }
     }
 
@@ -883,6 +886,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        flowOverlay.detach()
         super.onDestroy()
 
         // Stop any running playback in AutomationService so gestures don't
