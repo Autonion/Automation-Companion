@@ -209,8 +209,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun saveFlow() {
         val graph = _state.value.graph
-        repository.save(graph)
-        _state.update { it.copy(isDirty = false) }
+        val saved = repository.save(graph)
+        _state.update { it.copy(graph = saved, isDirty = false) }
         Log.d(TAG, "Flow saved: ${graph.name}")
     }
 
@@ -569,8 +569,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
                     updated
                 }
                 com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.ACTION_FLOW_VISION_DONE -> {
-                    val imgPath = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH) ?: ""
-                    (node as? VisualTriggerNode)?.copy(visionPresetJson = json, templateImagePath = imgPath) ?: node
+                    // The full preset already owns its screenshot and region templates.
+                    (node as? VisualTriggerNode)?.copy(visionPresetJson = json, templateImagePath = "") ?: node
                 }
                 com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.ACTION_FLOW_ML_DONE -> {
                     val imgPath = intent.getStringExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_RESULT_IMAGE_PATH) ?: ""
@@ -591,8 +591,7 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
             val newGraph = state.graph.withNode(updatedNode)
             // Save immediately updated node
-            repository.save(newGraph)
-            state.copy(graph = newGraph, isDirty = false)
+            state.copy(graph = repository.save(newGraph), isDirty = false)
         }
     }
 

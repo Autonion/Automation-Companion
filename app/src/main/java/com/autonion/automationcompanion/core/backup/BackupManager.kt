@@ -69,12 +69,14 @@ class BackupManager(private val context: Context) {
                     .forEach { files["vision_images/${it.name}"] = it }
             }
             val texts = files.filterKeys(::isPreset).mapValues { (name, file) ->
-                readJson(file).also { validatePreset(name, it) }
+                val text = readJson(file)
+                validatePreset(name, text)
+                if (name.startsWith("flows/")) BackupImagePaths.removeExpiredOverlayPreviews(text) else text
             }
             val warnings = mutableListOf<String>()
             val paths = files.entries.associate { it.value.canonicalPath to it.key }.toMutableMap()
             val extraPrefix = "flow_assets/backup_${UUID.randomUUID()}"
-            for (text in texts.values) for (path in BackupImagePaths.collect(text)) {
+            for ((entry, text) in texts) for (path in BackupImagePaths.collect(text)) {
                 val source = File(path)
                 if (source.isFile && (inside(context.filesDir, source) || inside(context.cacheDir, source))) {
                     val canonical = source.canonicalPath
@@ -83,7 +85,12 @@ class BackupManager(private val context: Context) {
                         files[name] = source
                         paths[canonical] = name
                     }
-                } else warnings.add("A capture file was unavailable when this backup was created: ${source.name}")
+                } else {
+                    val owner = if (entry.startsWith("flows/")) {
+                        "Flow “${json.parseToJsonElement(text).jsonObject.getValue("name").jsonPrimitive.content}”"
+                    } else entry
+                    warnings.add("$owner could not include ${source.name} because the capture file was unavailable.")
+                }
             }
             val portable = texts.mapValues { (_, text) ->
                 BackupImagePaths.rewrite(text) { paths[File(it).canonicalPath] ?: "" }
