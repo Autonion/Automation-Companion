@@ -1,5 +1,7 @@
 # Automation Actions Refactoring - Architecture Overview
 
+> **Note (Historical Design Document):** This document captures the initial refactoring that decoupled actions from Location triggers. In the current codebase, the shared package lives at `app/src/main/java/com/autonion/automationcompanion/automation/actions/` (rather than `features/automation/actions/`), and the action set has grown from the original 4 actions to 10 actions across all System Context triggers (see [ACTIONS_QUICK_REFERENCE.md](ACTIONS_QUICK_REFERENCE.md)).
+
 ## 🎯 Objective
 
 This refactoring makes automation actions **reusable across all system context automations** (location, battery, app state, etc.) by separating action logic from trigger-specific concerns.

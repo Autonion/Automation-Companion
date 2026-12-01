@@ -25,7 +25,7 @@ If applicable, add screenshots or screen recordings to help explain the problem.
 ## Device Info
 - **Device**: (e.g. Pixel 8, Samsung Galaxy S24)
 - **Android Version**: (e.g. Android 14)
-- **App Version**: (e.g. 1.0.8)
+- **App Version**: (e.g. 1.1.5)
 
 ## Additional Context
 Add any other context about the problem here (e.g. crash logs, error messages).

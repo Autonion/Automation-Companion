@@ -1,213 +1,76 @@
-<p align="center">
-  <h1 align="center">🤖 Automation Companion</h1>
-  <p align="center">
-    <b>AI-Powered, Offline-First Android Automation — No Root, Your Cloud, Your Choice.</b>
-  </p>
-  <p align="center">
-    <a href="#-features">Features</a> •
-    <a href="#%EF%B8%8F-architecture">Architecture</a> •
-    <a href="#-getting-started">Getting Started</a> •
-    <a href="#-tech-stack">Tech Stack</a> •
-    <a href="#-contributing">Contributing</a> •
-    <a href="#-license">License</a>
-  </p>
-  <p align="center">
-    <img src="https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white" alt="Platform" />
-    <img src="https://img.shields.io/badge/Min%20SDK-24-blue" alt="Min SDK" />
-    <img src="https://img.shields.io/badge/Target%20SDK-36-blue" alt="Target SDK" />
-    <img src="https://img.shields.io/badge/Language-Kotlin-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin" />
-    <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
-    <img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0-orange" alt="License" />
-  </p>
+# Automation Companion
 
----
+![Android 7.0+ (API 24)](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?logo=android&logoColor=white)
+![No Root Required](https://img.shields.io/badge/Root-Not%20Required-blue)
+![License: PolyForm NC 1.0](https://img.shields.io/badge/License-PolyForm%20NC%201.0-orange)
 
-## 📖 Overview
+Autonion turns everyday Android tasks into automations. Set a battery reminder, replay a sequence of gestures, or build a flow that waits for a button to appear before tapping it. These workflows run on the phone without root—using Android's Accessibility Service (and screen capture or overlay permissions only for features that need them). You can also describe a task in chat or use your phone as a presentation remote for a paired Windows PC.
 
-**Automation Companion** is an offline-first, cloud-enhanced Android application that empowers users to create powerful automations — from simple gesture macros to complex, multi-app workflows. It leverages **Accessibility Services**, **on-device ML (TFLite + ML Kit)**, **screen capture**, and **system event receivers** to automate virtually anything on your phone, without requiring root access. All core features work entirely on-device; an optional **Cloud API** integration unlocks access to powerful third-party LLMs (GPT-4o, Gemini, Groq, DeepSeek, etc.) for higher-intelligence automation tasks.
+[Get Autonion on Google Play](https://play.google.com/store/apps/details?id=com.autonion.automationcompanion) · [Screenshots](#screenshots) · [Watch demos on YouTube](https://www.youtube.com/@autonion-automationcompanion) · [Build from source](docs/getting-started.md#build-from-source) · [Browse all features](docs/features.md)
 
-Think of it as **Tasker meets IFTTT meets RPA** — built natively for modern Android with Jetpack Compose.
+![Autonion home screen and five capabilities: cross-device automation, workflows, UI recognition, scheduled automations and Omni-Chat](docs/images/feature-graphic.png)
 
----
+## What you can do
 
-## ✨ Features
+| Open in Autonion | What you can do there |
+| --- | --- |
+| **Gesture Recording** | Place taps, long presses and swipes over the app you want to control. Edit timing, save a named preset, and replay it a set number of times. |
+| **Flow Builder** | Connect nine kinds of nodes on a zoomable canvas. Launch an app, recognize a target, branch on the result, read the clipboard, or enter text. Export a single flow with its images for use on another device. [Watch the walkthrough](https://youtu.be/91rrlWK0Gyk) |
+| **UI Recognition AI** | Capture a screen, select a control or a piece of text, and save steps that look for it again on replay. The Flow Builder version also supports accessibility-only matching. |
+| **Visual Triggers** | Draw regions around images to watch for. Set a match threshold and search area per region, track a moving target, or tap several matches together. |
+| **System Context** | Run actions on location, time, battery level, Wi-Fi or app changes. Actions include notifications, SMS, volume and Do Not Disturb, display settings, launching an app and opening its info page. |
+| **Omni-Chat** | Open the floating button on Home for the offline FAQ. Connect an AI engine to type commands, ask questions about the app, set repeating actions, and follow guided walkthroughs. |
+| **Semantic Automation** | Describe a multi-step task. The agent reads the current interface, chooses an action and checks what changed. Choose an on-device model, an Ollama server on your network, or a cloud API. |
+| **Cross-Device Sync** | Pair a Windows PC to run and monitor desktop flows, send commands, sync copied text, or map the phone’s volume buttons to desktop keys. |
+| **Debugger** | Inspect timestamped execution logs by feature and severity. Open an entry to see which component reported it. |
 
-### 🎯 Core Automation
+### Try a first automation
 
-| Feature | Description |
-|---------|-------------|
-| **💬 Omni-Chatbot & AI Integration** | Natural language automation via local LLMs or cloud APIs (OpenAI, Gemini, Groq, etc.), Langchain chat memory, RAG knowledge store, and FAQ repository |
-| **🤖 Semantic Automation** | Agentic, natural-language → automation conversion with hardware remote capabilities to control desktop agents directly |
-| **🎮 Gesture Recording & Playback** | Record taps, swipes, long-presses, scrolls, and text inputs via AccessibilityService and replay them as macros |
-| **🔀 Flow Automation** | Visual node-based workflow editor with drag-to-connect edges, conditional branching, and multi-node execution |
-| **🧠 Screen Understanding (ML)** | On-device ML-powered screen analysis — OCR text detection, UI element recognition, and image template matching |
-| **👁️ Visual Triggers** | Configure screen-capture-based triggers that watch for specific visual patterns and execute actions automatically |
+Open **System Context → Time of Day → New Automation**. Pick a time a few minutes ahead, turn off **Repeat Daily**, and enable **Show Notification**. Give it a title and message, then tap **Save Automation**. This runs locally without an AI model or a PC. [First-run instructions and permissions](docs/getting-started.md#try-a-one-time-reminder)
 
-### ⚡ System Context Triggers
+### Choose where AI runs
 
-| Trigger | Description |
-|---------|-------------|
-| **📍 Location** | Geofence-based automations with radius, day-of-week, and time-window filtering |
-| **🔋 Battery** | Trigger actions based on battery level thresholds and charging state |
-| **⏰ Time of Day** | Schedule automations using exact alarms for precise time-based triggers |
-| **📶 Wi-Fi** | React to Wi-Fi connect/disconnect events and specific network names |
-| **📱 App Specific** | Per-app automation handlers triggered when specific apps are opened |
+Gesture presets, flows, system triggers, image matching, OCR and the FAQ run on the phone. For chat and semantic tasks, **On-Device SLM** runs an imported model locally, **Server LLM** uses your Ollama host, and **Cloud API** sends prompts and relevant context to the provider you configure. The home menu also has excluded-app controls and selective backup and restore with optional password encryption. [AI setup](docs/getting-started.md#connect-an-ai-engine) · [Privacy policy](PRIVACY_POLICY.md)
 
-### 🛠️ Tools & Utilities
+### Connect a PC or browser
 
-| Tool | Description |
-|------|-------------|
-| **🐛 Automation Debugger** | Step-through inspector with categorized logs for every feature module — debug your automations in real time |
-| **🌐 Cross-Device Automation** | LAN-based multi-device sync (Phone ↔ PC ↔ Tablet) via local Wi-Fi |
-| **📦 Reusable Action System** | Trigger-agnostic actions (SMS, volume, brightness, DnD) shareable across all trigger types |
+Cross-Device Sync discovers the Desktop Agent on the same local network. Pair using the six-digit PIN shown on your PC. The **Flows** tab runs workflows saved on that PC. If you configure the Windows pre-login helper, it can also serve unlock flows. For web tasks, the desktop extension (Chrome/Edge) and Android extension (**Kiwi**, **Lemur**, or **Firefox Nightly**) let the agent identify and act on page elements. [Windows Desktop Agent](https://github.com/Autonion/Autonion-Agent) · [Desktop browser extension](https://github.com/Autonion/Autonion-Extension) · [Android browser extension](https://github.com/Autonion/Autonion-Android-Extension)
 
----
+## Screenshots
 
-## 🏗️ Architecture
+<table>
+  <tr>
+    <td width="50%"><strong>Home</strong><br><a href="docs/images/1.png"><img src="docs/images/1.png" alt="Autonion home screen with Gesture Recording, UI Recognition AI, Visual Triggers and Flow Builder"></a></td>
+    <td width="50%"><strong>Omni-Chat</strong><br><a href="docs/images/8.png"><img src="docs/images/8.png" alt="FAQ and Chat tabs with a question about using cross-device automation"></a></td>
+  </tr>
+  <tr>
+    <td><strong>UI Recognition AI</strong><br><a href="docs/images/2.png"><img src="docs/images/2.png" alt="Calculator buttons outlined as detected elements, with an action menu for a selected button"></a></td>
+    <td><strong>Visual Triggers</strong><br><a href="docs/images/3.png"><img src="docs/images/3.png" alt="A visual trigger preset that matches the plus button in Notes and assigns it a tap"></a></td>
+  </tr>
+  <tr>
+    <td><strong>Flow Builder</strong><br><a href="docs/images/4.png"><img src="docs/images/4.png" alt="A workflow connecting image matching, app launches, text input and a swipe gesture"></a></td>
+    <td><strong>System Context</strong><br><a href="docs/images/5.png"><img src="docs/images/5.png" alt="Trigger picker showing location, battery level, time of day, Wi-Fi and app changes"></a></td>
+  </tr>
+  <tr>
+    <td><strong>Cross-Device Sync</strong><br><a href="docs/images/6.png"><img src="docs/images/6.png" alt="A connected device in the Devices tab with text clipboard sync enabled"></a></td>
+    <td><strong>Hardware Remote</strong><br><a href="docs/images/7.png"><img src="docs/images/7.png" alt="Volume Up and Volume Down mapped to the right and left arrow keys on a PC"></a></td>
+  </tr>
+</table>
 
-The project follows a **multi-layered modular architecture** with strict separation of concerns:
+## Documentation
 
-```
-app/src/main/java/com/autonion/automationcompanion/
-├── ui/                          # Home screen, navigation, theme, shared components
-├── core/                        # Interfaces, models, contracts
-├── automation/                  # Shared action system (trigger-agnostic)
-│   └── actions/                 # ActionPicker, ActionBuilder, ConfiguredAction
-└── features/                    # Feature modules (isolated)
-    ├── flow_automation/         # Visual workflow editor + execution engine
-    │   ├── ui/editor/           # Canvas, ViewModel, node rendering
-    │   ├── engine/              # FlowExecutionService, node executors
-    │   └── model/               # FlowDefinition, NodeData, Edge
-    ├── gesture_recording_playback/
-    │   └── overlay/             # OverlayService, AutomationService (Accessibility)
-    ├── screen_understanding_ml/ # TFLite + ML Kit screen analysis
-    ├── visual_trigger/          # Vision-based trigger service
-    ├── system_context_automation/
-    │   ├── location/            # Geofencing, tracking service, Room DB
-    │   ├── battery/             # Battery monitoring service
-    │   ├── timeofday/           # Alarm-based scheduling
-    │   ├── wifi/                # Wi-Fi state receiver
-    │   └── app_specific/        # Per-app automation handlers
-    ├── automation_debugger/     # Runtime log inspector
-    ├── cross_device_automation/ # LAN sync engine
-    └── settings/                # App preferences
-```
+| For | Read |
+| --- | --- |
+| Installation, a first run, or a local build | [Getting started](docs/getting-started.md) |
+| Triggers, actions, presets and feature limits | [Feature guide](docs/features.md) |
+| In-app help and companion setup | [Bundled Android guide](app/src/main/assets/knowledge/android_app_guide.md) and [Desktop Agent guide](app/src/main/assets/knowledge/desktop_agent_guide.md) |
+| Code layout, runtime services and data storage | [Project overview](docs/PROJECT_OVERVIEW.md) |
+| Background on the shared action system | [Action quick reference](ACTIONS_QUICK_REFERENCE.md) and [refactoring notes](ARCHITECTURE_REFACTORING.md) |
 
-### Key Design Principles
+## Development
 
-- **Offline-First, Cloud-Enhanced** — All core features run on-device with zero cloud dependency; optional Cloud API integration for higher-intelligence LLMs
-- **Privacy-Aware** — Cloud API usage requires explicit user consent; API keys encrypted with AES-256-GCM; data goes directly from device to provider — Autonion never collects or forwards any data
-- **Modular Features** — Each feature is fully isolated with its own UI, engine, and models
-- **Trigger-Agnostic Actions** — Actions (SMS, volume, brightness, DnD) are decoupled from triggers and reusable everywhere
-- **MVVM Pattern** — ViewModels manage UI state; clean separation between UI and business logic
-- **Accessibility-Powered** — Gesture replay and UI inspection via Android AccessibilityService
+The app is a single Kotlin/Jetpack Compose Android module with Room storage, on-device ML and a native C++/OpenCV matcher. It runs on Android 7.0 (API 24) and later. The build compiles against SDK 37 and targets SDK 36. For contributions, start a feature branch from `master` and include verification steps in your pull request. [Build and test instructions](docs/getting-started.md#build-from-source) · [Pull request template](.github/PULL_REQUEST_TEMPLATE.md)
 
----
+## License
 
-## 🚀 Getting Started
-
-### Prerequisites
-
-| Tool | Version |
-|------|---------|
-| **Android Studio** | Ladybug or later |
-| **JDK** | 17 |
-| **Gradle** | Wrapper included (`./gradlew`) |
-| **Android SDK** | API 24 – 36 |
-
-### Setup
-
-```bash
-# Clone the repository
-git clone https://github.com/Autonion/Automation-Companion.git
-cd Automation-Companion
-
-# Open in Android Studio and let Gradle sync, then Run
-# — or build via terminal —
-./gradlew assembleDebug
-```
-
-### Required Permissions
-
-The app requests several permissions at runtime for its automation capabilities:
-
-| Permission | Used For |
-|------------|----------|
-| Accessibility Service | Gesture recording, replay, and UI inspection |
-| Overlay (Draw Over Apps) | Floating control panels and recording UI |
-| Media Projection | Screen capture for ML analysis and visual triggers |
-| Location | Geofence-based automations |
-| Exact Alarms | Time-of-day scheduling |
-| Notification Access | Posting foreground service notifications |
-
----
-
-## 🧰 Tech Stack
-
-| Layer | Technology |
-|-------|------------|
-| **Language** | Kotlin |
-| **UI Framework** | Jetpack Compose + Material 3 |
-| **Navigation** | Compose Navigation |
-| **Database** | Room (with KSP) |
-| **ML / Vision** | TensorFlow Lite (LiteRT), ML Kit Text Recognition |
-| **Native** | C++ via CMake (OpenCV integration) |
-| **Networking** | OkHttp (LAN cross-device sync, Cloud API integration) |
-| **Security** | EncryptedSharedPreferences (AES-256-GCM via Android Keystore) |
-| **Serialization** | Kotlinx Serialization, Gson |
-| **Async** | Kotlin Coroutines, WorkManager |
-| **Location** | Google Play Services Location, OSMDroid maps |
-| **Build System** | Gradle KTS with Version Catalogs |
-| **CI/CD** | GitHub Actions |
-
----
-
-## 📂 Documentation
-
-| Document | Description |
-|----------|-------------|
-| [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) | Complete architecture, coding rules, and team workflow |
-| [`docs/features.md`](docs/features.md) | Detailed descriptions of every feature module |
-| [`docs/getting-started.md`](docs/getting-started.md) | Developer onboarding guide |
-| [`ACTIONS_QUICK_REFERENCE.md`](ACTIONS_QUICK_REFERENCE.md) | Quick reference for the shared Actions module |
-| [`ARCHITECTURE_REFACTORING.md`](ARCHITECTURE_REFACTORING.md) | Design rationale for the action system refactoring |
-
----
-
-## 🤝 Contributing
-
-We welcome contributions! Here's how to get started:
-
-1. **Fork** the repository
-2. **Create a feature branch** from `develop`:
-   ```bash
-   git checkout develop
-   git checkout -b feature/<feature-name>-<your-name>
-   ```
-3. **Make your changes** following the [project architecture](docs/PROJECT_OVERVIEW.md)
-4. **Open a Pull Request** → `develop` using the [PR template](.github/PULL_REQUEST_TEMPLATE.md)
-5. Ensure **CI passes** and get at least **1 reviewer approval**
-
-### Branch Strategy
-
-| Branch | Purpose |
-|--------|---------|
-| `main` | Stable releases |
-| `develop` | Integration branch |
-| `feature/*` | Individual feature work |
-
-> ⚠️ **No direct pushes to `main` or `develop`.**
-
----
-
-## 📄 License
-
-This project is licensed under the [**PolyForm Noncommercial License 1.0.0**](LICENSE).
-
-You are free to use, modify, and distribute this software for **noncommercial purposes** — personal use, research, education, hobby projects, and more. Commercial use is not permitted under this license.
-
----
-
-<p align="center">
-  Made with ❤️ by the <b>Autonion</b> team
-</p>
+[PolyForm Noncommercial License 1.0.0](LICENSE)

@@ -1,310 +1,62 @@
-# ✅ **PROJECT_OVERVIEW.md (Final Master Document)**
+# Automation Companion project overview
 
-**Copy/Paste this into `docs/PROJECT_OVERVIEW.md`**
+Automation Companion is the Android app in the Autonion ecosystem. The Gradle build contains one application module, `:app`. Features are Kotlin packages inside that module. Android flows execute on the phone, while commands for a paired Windows Desktop Agent cross a WebSocket connection and execute on the PC. [Feature guide](features.md) · [Build instructions](getting-started.md#build-from-source)
 
----
+## Source map
 
-# **AI-Powered Offline-First, Cloud-Enhanced Automation Companion — Project Overview**
+The Android package root is [`app/src/main/java/com/autonion/automationcompanion/`](../app/src/main/java/com/autonion/automationcompanion). Paths beginning with `core/`, `ui/`, `automation/` or `features/` below are relative to that package.
 
-## 📌 Purpose
+| Start here | Responsibility |
+| --- | --- |
+| `MainActivity.kt`, `AutomationCompanionApplication.kt` | Start the Compose UI, initialize Wi-Fi monitoring and the mobile extension bridge, handle Play integrations and request recovery of saved system automations. |
+| `ui/HomeScreen.kt`, `ui/AppNavHost.kt` | Adaptive home layouts, first-launch navigation, feature destinations, settings and the Omni-Chat scaffold. Several destinations launch activities for editors or Android permission prompts. |
+| `AccessibilityRouter.kt`, `features/gesture_recording_playback/` | Share the connected accessibility service with registered features. The gesture package owns the service, overlay controls, coordinate actions and presets. |
+| `features/flow_automation/` | Graph models, persistence and import/export, canvas editor, foreground execution service, traversal and per-node executors. Also contains the desktop flow protocol and manager. |
+| `features/screen_understanding_ml/`, `features/visual_trigger/` | Screen recognition and OCR presets, capture editors and replay. Visual Triggers owns region configuration and image-match sessions. |
+| `core/vision/` | Capture geometry, projection consent, moving-tap prediction and the Kotlin bridge to the native matcher. |
+| `features/omni_chatbot/`, `features/nlu/` | Chat UI and history, guided walkthroughs, FAQ and knowledge retrieval, intent classification and entity extraction. |
+| `features/semantic_automation/`, `features/agent_core/` | Android task planning and execution, inference backends, model management and the mobile browser bridge. `agent_core/models/` defines agent request, limit and result payloads. |
+| `features/cross_device_automation/` | Device discovery, pairing, connection state, event rules, clipboard sync, hardware remote and the Devices, Rules, Flows and Ask screens. |
+| `features/system_context_automation/`, `automation/actions/` | Location, battery, time, Wi-Fi and foreground-app triggers. The shared action package provides configuration UI, serializable types, validation and the delayed-notification receiver. |
+| `features/automation_debugger/`, `features/settings/`, `core/backup/` | Execution log viewer, excluded-app and backup screens, archive creation, validation and restore. `core/settings/`, `core/onboarding/`, `core/age_signals/` and `core/update/` hold the related platform state and integrations. |
 
-This document defines the **complete architecture**, **project structure**, **feature modules**, **coding rules**, and **team workflow** for the Automation Companion app.
-It also serves as a reference for **AI assistants (e.g., ChatGPT)** to understand the project without needing full context every time.
+Outside the Kotlin tree, [app assets](../app/src/main/assets) contain the action predictor, YOLOv11s detector, MiniLM and tokenizers. The [knowledge directory](../app/src/main/assets/knowledge) supplies both Markdown guides and the FAQ JSON read by chat. [Native C++ sources](../app/src/main/cpp) build `vision_engine` with the [bundled OpenCV SDK](../app/src/main/opencv). The [manifest](../app/src/main/AndroidManifest.xml) declares activities, services, receivers and platform permissions.
 
-**Any teammate using AI MUST paste:**
+## How execution works
 
-> “Use docs/PROJECT_OVERVIEW.md as reference for this project”
-> before asking AI to generate code.
+### System trigger to action
 
----
+The configuration screen uses `ActionPicker` and `ActionBuilder` to turn user selections into serializable `AutomationAction` values. A Room `Slot` stores the trigger settings and actions together. A receiver, monitor or accessibility event identifies a candidate slot. `SlotExecutor` rechecks and claims eligible non-location slots. `LocationTriggerEvaluator` handles location and schedule eligibility. `SendHelper` applies the actions with permission checks. To trace a time-of-day notification, start in the time receiver and follow the slot ID through to action execution. [Time-of-day receiver](../app/src/main/java/com/autonion/automationcompanion/features/system_context_automation/timeofday/engine/TimeOfDayReceiver.kt) · [Slot executor](../app/src/main/java/com/autonion/automationcompanion/features/system_context_automation/shared/executor/SlotExecutor.kt) · [Action execution](../app/src/main/java/com/autonion/automationcompanion/features/system_context_automation/location/helpers/SendHelper.kt)
 
-# 1. 🚀 **Project Summary**
+### Flow editor to runtime
 
-The Automation Companion is an **offline-first, cloud-enhanced** Android app that allows users to create automations using:
+`FlowRepository` saves a `FlowGraph` containing nodes, edges and their configuration. When a user presses Play, reachable image-match or pixel-based recognition nodes require a MediaProjection session. A UI Attribute node uses the accessibility tree. `FlowExecutionService` hosts the run, node executors perform each step, and `FlowContext` carries results to downstream nodes and edge conditions. The traversal code handles repeats, failure paths and completion. [Graph models](../app/src/main/java/com/autonion/automationcompanion/features/flow_automation/model) · [Execution engine](../app/src/main/java/com/autonion/automationcompanion/features/flow_automation/engine)
 
-* Triggers
-* Conditions
-* Actions
-* Gesture recording
-* Multi-step pipelines
-* System context triggers
-* On-device ML
-* Emergency triggers
-* **Optional Cloud API integration** (OpenAI, Gemini, Groq, DeepSeek, Mistral, Together AI, OpenRouter)
+### Chat, inference and device routing
 
-All core features run **on-device** with **no external servers required**.
-An optional **Cloud API** mode enables users to leverage powerful third-party LLMs for higher-intelligence tasks.
-The app includes a **visual workflow builder**, **Accessibility-based recorder**, **macro replay engine**, and **feature-specific modules**.
+`OmniChatbotViewModel` receives the prompt. `IntentClassifier` applies local patterns and MiniLM embedding comparisons. The resulting intent selects direct input, a timer, the Android semantic agent, the desktop, or a help response. For help, `FAQRepository` supplies static answers and `KnowledgeStore` retrieves passages from the bundled guides. For Android tasks, `SemanticAutomationEngine` combines the live UI state with a task plan, model prediction or fallback. Browser DOM observations can arrive through `ExtensionBridgeServer` on port 54321. [Chat dispatch](../app/src/main/java/com/autonion/automationcompanion/features/omni_chatbot/OmniChatbotViewModel.kt) · [Semantic engine](../app/src/main/java/com/autonion/automationcompanion/features/semantic_automation/core/SemanticAutomationEngine.kt)
 
-> ⚠️ **Privacy Notice:** When Cloud API mode is enabled, user prompts and automation commands are sent to the selected third-party API provider. API keys are encrypted on-device with AES-256-GCM via Android Keystore. Autonion does not collect, store, or forward any user data.
+For PC tasks, `HostManager` discovers `_myautomation._tcp` using Android NSD (mDNS). `NetworkingManager` opens the `/automation` WebSocket at the advertised host and port, then processes pairing and authentication. `DesktopFlowManager` associates flow lists and execution updates with the connected device. The UI uses the authenticated connection mode to distinguish the full Agent from the pre-login helper. [Discovery](../app/src/main/java/com/autonion/automationcompanion/features/cross_device_automation/host_management/HostManager.kt) · [Networking](../app/src/main/java/com/autonion/automationcompanion/features/cross_device_automation/networking/NetworkingManager.kt) · [Desktop flows](../app/src/main/java/com/autonion/automationcompanion/features/flow_automation/data/DesktopFlowManager.kt)
 
----
+## Persistence and compatibility
 
-# 2. 📁 **Project Architecture**
+| Data | Storage and behavior |
+| --- | --- |
+| System slots, execution logs, chat sessions and messages | Room database `locauto.db`. Its definition and migrations live under `features/system_context_automation/location/data/db/`. Both chat and the debugger use this database. |
+| Gesture, vision and screen-recognition presets, Android flow graphs | Feature-owned files in app storage. Flow ZIP exports contain `flow.json` and referenced images under `assets/`. The importer also reads legacy plain JSON. |
+| Full-app backup selections | `core/backup/` snapshots selected data and referenced images, makes paths portable, and merges supported records on import. Restoring a database can restore chat history and execution logs along with system presets. |
+| Device pairing, cloud credentials and preferences | Device trust and cloud settings use separate preference stores. Both credential helpers attempt Keystore-backed encrypted preferences and fall back to private standard preferences if initialization fails. The backup format omits these stores and downloaded language models. |
+| Cross-device automation rules | `InMemoryRuleRepository` keeps Android-side rules for the lifetime of the process. |
 
-We use a **multi-layered modular structure**:
+When changing a stored model or a cross-device payload, check the serialized field names and the consumers of older data. JVM and device tests include coverage for serialization, backup compatibility, capture geometry and flow execution. [Room database](../app/src/main/java/com/autonion/automationcompanion/features/system_context_automation/location/data/db/AppDatabase.kt) · [Backup implementation](../app/src/main/java/com/autonion/automationcompanion/core/backup) · [JVM tests](../app/src/test) · [Device tests](../app/src/androidTest)
 
-```
-app/
-  src/main/java/com/example/automationcompanion/
-    ui/                  # UI screens, navigation, components
-    core/                # Interfaces, models, contracts
-    data/                # Implementations, repositories, stub data
-    features/            # Each feature is isolated here
-    engine/              # Macro runner, evaluators, services
-docs/                    # Project documentation
-.github/                 # PR templates, CI, issue templates
-```
+## Build and maintenance
 
-### 🌟 **UI Layer (`ui/`)**
+- **UI and data.** Kotlin, Compose/Material 3, Navigation Compose, coroutines and Room with KSP. JSON formats use kotlinx.serialization and Gson.
+- **Recognition and inference.** LiteRT/TensorFlow Lite, ML Kit OCR, ONNX Runtime, llama.cpp for GGUF and MediaPipe GenAI for legacy on-device models. The server and cloud integrations use OkHttp, Retrofit and LangChain4j across their respective paths.
+- **Platform and native code.** Google Play Services Location, Play Age Signals and in-app updates, Android NSD, OkHttp WebSockets and Java-WebSocket. CMake builds the C++17 matcher with OpenCV and 16 KB linker page alignment.
+- **Build versions and release checks.** The app build script and version catalog specify the SDK and dependency versions. Release builds enable R8 minification and resource shrinking. Keep the mapping for the same release artifact when running the verifier. [App build](../app/build.gradle.kts) · [Version catalog](../gradle/libs.versions.toml) · [Release smoke check](../tools/release-smoke/README.md) · [Cross-device regression runner](../tools/cross_device_regression/README.md)
 
-* HomeScreen
-* Navigation host
-* Feature cards
-* Common components
-* App theme
-* Previews
+When updating the feature catalog, follow the destination from Home to its editor and executor. The standalone routes for Conditional Flows, Multi-App Workflow Pipeline, Dynamic UI Path Recording, Emergency Trigger, Automation Profile Learning and the older App Specific destination display placeholders. Conditional edges are implemented in Flow Builder, and the working app open/close trigger is under System Context. [Navigation](../app/src/main/java/com/autonion/automationcompanion/ui/AppNavHost.kt) · [Feature guide](features.md)
 
-### 🌟 **Core Layer (`core/`)**
-
-* Data models: Automation, Macro, Action, Trigger
-* Interfaces: AutomationRepository, MacroRepository, RecorderContract
-* Exceptions, Result wrappers
-
-### 🌟 **Data Layer (`data/`)**
-
-* Stub repositories (mock data)
-* Future: Room database storage
-* JSON serialization
-
-### 🌟 **Features (`features/`)**
-
-Each feature has its **own folder**, **own screen**, and **own README**.
-
-Example:
-
-```
-features/
-  gesture_recording_playback/
-    GestureRecordingScreen.kt
-    README.md
-```
-
-### 🌟 **Engine (`engine/`)**
-
-* Macro playback
-* Condition evaluator
-* Safety rules
-* Execution logs
-
----
-
-# 3. 🧩 **Features List & Descriptions**
-
-Each feature is implemented inside:
-
-```
-features/<feature_name>/
-```
-
-Below is the official list with canonical names (AI should use *exact* names):
-
-| Feature Folder Name                     | Description                                                   |
-| --------------------------------------- | ------------------------------------------------------------- |
-| gesture_recording_playback              | Record user gestures using Accessibility and replay as macros |
-| dynamic_ui_path_recording               | UI path-based recording (selectors instead of coordinates)    |
-| screen_understanding_using_on_device_ml | On-device ML to detect UI elements, OCR, semantics            |
-| semantic_automation                     | Natural language → automation graph (local SLM, local server LLM, or Cloud API) |
-| conditional_macros                      | Add conditions, branching, and guards                         |
-| multi_step_multi_app_pipeline           | Run multi-app automation sequences                            |
-| robust_error_handling_recovery          | Retry logic, fallback, error boundaries                       |
-| app_specific_automation                 | Per-app optimized automation handlers                         |
-| automation_debugger                     | Step-through automation inspector                             |
-| cross_device_automation                 | Local Wi-Fi/Bluetooth multi-device sync                       |
-| system_context_automation               | Battery, location, Wi-Fi, time triggers                       |
-| emergency_trigger                       | Panic gestures/phrases triggering safety macros               |
-
----
-
-# 4. 🌉 **Navigation Rules**
-
-Each feature exposes a **single entry screen** called:
-
-```
-<FeatureName>Screen.kt
-```
-
-Example:
-
-```
-GestureRecordingScreen.kt
-SemanticAutomationScreen.kt
-```
-
-Navigation is handled inside:
-
-```
-ui/AppNavHost.kt
-```
-
-Each feature route must follow:
-
-```
-"feature/<folder-name>"
-```
-
-Example:
-
-```
-"feature/gesture_recording_playback"
-```
-
----
-
-# 5. 🎨 **UI Guidelines**
-
-1. Only **HomeScreen** lives at top level.
-2. Each feature has **one entry screen**.
-3. All UI must use **Jetpack Compose**.
-4. Theme must use **AppTheme**.
-5. Use MVVM later when implementing real data.
-
----
-
-# 6. 🧱 **Backend Guidelines**
-
-### Models (`core/model/`)
-
-* `Automation.kt`
-* `Macro.kt`
-* `Trigger.kt`
-* `Action.kt`
-* `ExecutionResult.kt`
-
-### Repositories (`core/repo/`)
-
-* `AutomationRepository`
-* `MacroRepository`
-
-### All repositories must have:
-
-* Stub implementation first
-* Room/real implementation later
-* DI-friendly (Hilt later)
-
----
-
-# 7. 🧪 **Development Workflow**
-
-### Branch Strategy
-
-* `main` — stable
-* `develop` — integration
-* `feature/<name>-<dev>` — individual work
-
-### PR Rules
-
-* Always PR → `develop`
-* CI must pass
-* PR template must be completed
-* At least 1 reviewer approval
-
-### No direct pushes to main/develop.
-
----
-
-# 8. 🤖 **How to Use AI for This Project**
-
-Any teammate using ChatGPT/Copilot **must start with:**
-
-> “Refer to docs/PROJECT_OVERVIEW.md for project structure.”
-
-Then describe the feature or file they want to generate.
-
-### Why?
-
-AI needs:
-
-* Folder names
-* Architecture rules
-* Navigation pattern
-* Data layering
-* Naming conventions
-
-This file gives all missing context.
-
-### Example:
-
-> “Refer to PROJECT_OVERVIEW.md.
-> Generate a `GestureRecordingViewModel.kt` that follows the architecture.
-> It should live in `features/gesture_recording_playback/`.”
-
-AI will then stay consistent.
-
----
-
-# 9. 🛠️ **How to Add a New Feature**
-
-1. Create folder under `/features/`
-2. Create entry screen
-3. Add README.md inside feature folder
-4. Add navigation route in AppNavHost
-5. Add card in HomeScreen
-6. Implement ViewModel (if needed)
-7. Implement repository logic (optional at first)
-
----
-
-# 10. 🌐 **.github Rules (CI, PR template, issue templates)**
-
-### Included:
-
-* Automatic Android build/test pipeline
-* PR template
-* Issue templates
-* Commented-out CODEOWNERS file
-* Dependabot
-
-### Purpose:
-
-To ensure:
-
-* No broken code
-* Consistent PRs
-* Clear feature requests
-* Up-to-date dependencies
-
----
-
-# 11. 📚 **Important Docs Directory**
-
-```
-docs/
-  PROJECT_OVERVIEW.md      <-- THIS FILE
-  features.md              <-- Feature descriptions
-  getting-started.md       <-- Developer onboarding
-  architecture.md          <-- Optional expansion
-```
-
----
-
-# 12. 🧑‍🤝‍🧑 **Team Example Usage**
-
-If Alice wants to implement semantic automation:
-
-* She creates branch `feature/semantic-alice`
-* Reads her folder README
-* Reads PROJECT_OVERVIEW.md
-* Uses AI:
-
-  > "Refer to PROJECT_OVERVIEW.md, generate SemanticAutomationScreen.kt"
-* Makes PR → CI → Review → Merge
-
-If Guru needs to take over:
-
-* Just branch off from develop
-* AI continues following rules because the overview defines architecture.
-
----
-
-# 🎉 **End of Master Document**
+For the original rationale behind shared actions, see the [refactoring notes](../ARCHITECTURE_REFACTORING.md) and [action quick reference](../ACTIONS_QUICK_REFERENCE.md).

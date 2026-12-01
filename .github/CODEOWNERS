@@ -1,80 +1,39 @@
 # ============================================================
 #                 CODEOWNERS TEMPLATE (COMMENTED)
 #  This file defines who automatically reviews which folders.
-#  It is **optional** and you can enable it later.
-#  GitHub will NOT use any line that starts with '#'.
+#  It is optional — uncomment lines when assigning owners.
+#  GitHub ignores any line that starts with '#'.
 # ============================================================
 
-# ------------------------------------------------------------
-#  GLOBAL OWNERSHIP (OPTIONAL)
-#  This assigns a default owner for the entire repository.
-#  Uncomment if needed later.
-# ------------------------------------------------------------
-# * @guru
+# Global ownership
+# * @gurupreetam9
 
-# ------------------------------------------------------------
-#  UI Layer Ownership
-#  All UI code (screens, components, navigation)
-#  Multiple owners allowed
-# ------------------------------------------------------------
-# app/src/main/java/com/example/automationcompanion/ui/ @guru @teammate1
+# Core & UI
+# app/src/main/java/com/autonion/automationcompanion/ui/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/core/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/automation/ @gurupreetam9
 
-# ------------------------------------------------------------
-#  Feature Ownership
-#  Each feature folder can have 1 or more owners.
-#  Uncomment when ready to assign.
-# ------------------------------------------------------------
+# Feature Modules
+# app/src/main/java/com/autonion/automationcompanion/features/gesture_recording_playback/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/flow_automation/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/screen_understanding_ml/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/visual_trigger/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/semantic_automation/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/agent_core/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/omni_chatbot/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/nlu/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/system_context_automation/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/cross_device_automation/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/automation_debugger/ @gurupreetam9
+# app/src/main/java/com/autonion/automationcompanion/features/settings/ @gurupreetam9
 
-# Gesture Recording & Playback
-# features/gesture_recording_playback/ @guru @teammateA
+# Native Vision Engine & Assets
+# app/src/main/cpp/ @gurupreetam9
+# app/src/main/assets/ @gurupreetam9
 
-# Dynamic UI Path Recording
-# features/dynamic_ui_path_recording/ @teammateA @guru
-
-# Screen Understanding ML
-# features/screen_understanding_using_on_device_ml/ @teammateB
-
-# Semantic Automation
-# features/semantic_automation/ @teammateC @guru
-
-# Conditional Macros
-# features/conditional_macros/ @guru @teammateB
-
-# Multi-Step Multi-App Pipeline
-# features/multi_step_multi_app_pipeline/ @teammateA @guru
-
-# App-Specific Automation
-# features/app_specific_automation/ @teammateC
-
-# System Context Automation
-# features/system_context_automation/ @teammateB @guru
-
-# Emergency Trigger
-# features/emergency_trigger/ @guru @teammateC
-
-# Cross Device Automation
-# features/cross_device_automation/ @guru
-
-# Automation Debugger
-# features/automation_debugger/ @teammateA
-
-# Automation Profile / Learning
-# features/automation_profile/ @guru @teammateB
-
-# ------------------------------------------------------------
-#  Docs Ownership — whoever maintains documentation
-# ------------------------------------------------------------
-# docs/ @guru
-
-# Markdown files (README, MD docs)
-# *.md @guru
-
-# ------------------------------------------------------------
-#  Build/Config Ownership
-# ------------------------------------------------------------
-# .github/ @guru
-# app/build.gradle.kts @guru
-# gradle/ @guru
-
-# End of CODEOWNERS template
-# ============================================================
+# Documentation & CI
+# docs/ @gurupreetam9
+# *.md @gurupreetam9
+# .github/ @gurupreetam9
+# app/build.gradle.kts @gurupreetam9
+# gradle/ @gurupreetam9

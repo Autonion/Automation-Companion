@@ -1,358 +1,103 @@
-# 🌟 Features — Automation Companion
+# Automation Companion feature guide
 
-This file describes every major feature of the Automation Companion app.  
-Each entry includes:
-- What the feature does
-- Why it matters
-- How it works
-- Example use-cases
-- Technical notes for developers
-
-This document is used as a reference for contributors and for AI assistants during code generation.
+Use **Gesture Recording** for controls that stay in the same place, **UI Recognition AI** for controls you can identify by label or text, and **Visual Triggers** for targets you can identify by appearance. **Flow Builder** combines those techniques with branching and text input. To start from a device event such as arriving at a place or joining Wi-Fi, open **System Context**.
 
----
-
-# 1. 🟩 Semantic Automation
-**Folder:** `features/semantic_automation`
+## Gesture Recording
 
-Natural-language → automation conversion.
+Create a named preset and use the floating editor over the target app. Place click, long-click and swipe markers, adjust their delays and durations, and set the replay count. The overlay has play, stop and restart controls. Replay uses screen coordinates, so a layout or orientation change can move a control away from its recorded position. Text entry is available through Flow Builder’s **Input** node.
 
-### What it does
-Users describe an automation in plain English:
-> "When I open YouTube, reduce brightness to 10%"  
-> "Every day at 6 PM remind me to practice coding."
+## UI Recognition AI
 
-The system converts it into:
-- Trigger
-- Conditions
-- Actions
-- Execution plan
-
-### Why it matters
-Makes automation accessible to non-technical users.
+Open **UI Recognition AI** and add a preset. Capture the target screen, review detected elements and recognized text in the editor, then select the targets and actions in execution order. The detector combines the bundled YOLOv11s model with Android accessibility attributes. Text recognition uses ML Kit. Matching can use label, text and relative position when a control moves between capture and replay.
 
-### How it works
-- On-device NLP (shallow parsing or tiny TFLite model)
-- Optional Cloud API integration (OpenAI, Gemini, Groq, DeepSeek, Mistral, Together AI, OpenRouter, or any OpenAI-compatible endpoint)
-- Maps text → trigger/action templates
-- Suggests corrections in plain language
-- AI Engine Hub allows switching between On-Device SLM, Local Server LLM (Ollama), and Cloud API modes
+Choose **Wait** if the next required target must appear before the sequence can proceed. Choose **Skip** if the preset should continue past missing targets. In a flow, the **Screen Understanding** node offers three ways to look for a target at runtime.
 
-### Example
-> "Send a WhatsApp message to Mom when I reach home."
+| Node mode | What it reads | When to use it |
+| --- | --- | --- |
+| Elements | Object detections from a captured frame, augmented with accessibility information | Locate a control by its appearance, label and position. |
+| UI Attribute | The live accessibility tree | Find an exposed control by its attributes. This mode can run without screen-capture permission. |
+| OCR | Text recognized in a captured frame | Find visible words in rendered content. When replaying a captured text step, the executor can also look in the accessibility tree. |
 
-Produces:
-- Trigger: location @ home
-- Action: send message
+## Visual Triggers
 
----
+Capture a screenshot and draw a region around each image you want to match. Each region has its own match threshold and can have a separate search area. Assign a tap, long press or directional scroll to the match.
 
-# 2. 🟦 Conditional Macros
-**Folder:** `features/conditional_macros`
+- **React to matches** acts as targets appear. Deliver taps one at a time or concurrently when two controls must be pressed together. For moving targets, the **Rotating** option estimates where the target will be when the tap lands. You can adjust the prediction lead.
+- **Follow a sequence** looks for the regions in order. Choose **Wait** or **Skip** to control what happens when the next target is missing.
 
-### What it does
-Enables logic-based automations:
-- IF UI element exists → tap
-- IF text appears → notify
-- IF popup shows → close
-- Wait until loading spinner disappears
+The native OpenCV matcher also supports **Image Match** in Flow Builder.
 
-### Why it matters
-Upgrades automations from simple replay to intelligent decision-making.
+## Flow Builder
 
-### How it works
-- UI node detection
-- Timeouts
-- Branching
-- Loops
-- Fallback actions
+A flow starts at **Start**. Drag connections between nodes, pinch to zoom and use the minimap to navigate larger graphs. Use a named context value to pass data between steps, such as text read from the clipboard or the result of an image search.
 
-### Example
-"Tap ‘Skip Ad’ if visible, otherwise continue."
+| Node | Purpose |
+| --- | --- |
+| Start | Set the entry point and optionally choose an app to launch. |
+| Gesture | Replay configured taps, swipes or long presses. |
+| Image Match | Find a captured template or use a configured visual preset. |
+| Screen Understanding | Find elements, accessibility attributes or text. |
+| Delay | Pause before the next step. |
+| Launch App | Open a selected Android app. |
+| Repeat | Repeat a branch a fixed number of times or use **Repeat Forever**. |
+| Clipboard | Read text into the flow or write text to the clipboard. |
+| Input | Enter fixed text, a context value or clipboard text into an editable field. Optionally submit it. |
 
----
+Choose the next step on the **connection** between nodes. The eleven edge conditions cover unconditional traversal, a timed wait, text contains/doesn’t contain, context equals/doesn’t equal, image found/missing, retry, else and stop. For example, after an image search, take one path when the button is found and use the missing-image path to retry or end the flow.
 
-# 3. 🟨 Screen Understanding Using On-Device ML
-**Folder:** `features/screen_understanding_using_on_device_ml`
+Export a flow from the list to share its graph and available capture images in one ZIP. Import also accepts older plain-JSON flows. For a collection of flows and other app data, use **Backup & Restore**.
 
-### What it does
-Gives the automation engine limited “vision”.
+## System Context
 
-### Capabilities
-- OCR text detection
-- UI element recognition
-- Detect if user is watching video
-- Recognize patterns (“Order Completed”, “New Message”, etc.)
+Each saved automation, called a *slot* in the code, pairs a trigger with one or more actions. You can enable or pause it from its list.
 
-### Technology
-- ML Kit Text Recognition
-- TFLite CNN models
-- Tiny transformers for classification
+| Trigger | What you configure |
+| --- | --- |
+| Location-Based | Coordinates and radius, active days, a local-time window and an optional reminder before the window opens. Enter coordinates directly or use the web map picker. |
+| Time of Day | A local clock time, once or daily. Android can deliver the alarm later when exact alarm access is unavailable. |
+| Battery Level | A percentage at or above, or at or below, a threshold. It can fire again after the level leaves the range and returns. |
+| Wi-Fi Connectivity | A connect or disconnect event. For a connection, you can filter by network name (SSID). Leave the SSID empty for disconnections. |
+| App Specific | A selected app entering or leaving the foreground. “Close” here means switching away from the app. |
 
-### Example
-"Scroll until ‘Assignments’ appears."
+Location slots check both geofence presence and the active time window. A slot can fire while you are already inside when the window starts. Autonion restores registrations after a reboot, a clock or time-zone change, or an app update.
 
----
+The action picker supports ten action types. You can send an SMS, change ring/media/alarm volume and ringer mode, set brightness, toggle Do Not Disturb, toggle auto-rotate, set screen timeout, keep the screen awake, launch an app or open its info page, show a notification (including a delayed reminder), and request Battery Saver. Android can deny the Battery Saver setting on ordinary devices. [Feature permissions](getting-started.md#permissions-by-feature)
 
-# 4. 🟪 Multi-Step Multi-App Workflow Pipeline
-**Folder:** `features/multi_app_workflow_pipeline`
+## Omni-Chat and Semantic Automation
 
-### What it does
-Allows RPA-like sequences across multiple apps.
-
-### Example pipeline
-1. Open Chrome
-2. Search for a product
-3. Copy price
-4. Open Notes
-5. Paste price
-6. Add timestamp
-7. Save note
-
-### Why it's powerful
-This is consumer-grade **RPA (Robotic Process Automation)**.
-
----
-
-# 5. 🟫 Dynamic UI Path Recording
-**Folder:** `features/dynamic_ui_path_recording`
-
-### What it does
-Records UI nodes instead of coordinates:
-- Node text
-- Resource IDs
-- Content description
-- Hierarchy path
-
-### Why it matters
-Works even if:
-- Screen size changes
-- Orientation changes
-- UI shifts slightly
+Open the floating Omni-Chat button on **Home**. The **FAQ** tab contains 171 bundled questions and answers and works before AI setup. The **Chat** input becomes available when an inference engine is ready (open the gear icon in the Omni-Chat header or **Semantic Automation → Model Manager** to connect one). Chat offers contextual suggestions, guided walkthroughs, and locally saved conversation history.
 
-### Example
-Instead of:
-`Tap(876, 215)`
-
-It records:
-`Button[text="Next"]`
-
----
+The on-device intent classifier uses command patterns, MiniLM embeddings and checks for actionable language. It routes a request to direct actions, a repeating timer, the Android agent, a paired desktop, or help. Responses identify their source, including FAQ, Knowledge, Chat and system messages. Knowledge answers can draw on passages retrieved from the bundled Android and desktop guides. The `/android` and `/desktop` prefixes select a device explicitly.
 
-# 6. 🟧 Robust Error Handling & Recovery
-**Folder:** `features/robust_error_handling_recovery`
+**Semantic Automation** accepts a goal such as “open Settings.” For multi-step tasks it inspects UI state, selects an action, executes it and checks for progress. It tries known task plans first, then the configured language model, a bundled action predictor and rule-based matching. The loop can recover from an unexpected app or an unchanged screen, and stops at 50 iterations per loop. A floating stop control lets you end the run.
 
-### What it does
-Adds resilience to automations.
+| Inference mode | Where it runs |
+| --- | --- |
+| On-Device SLM | A compatible model imported onto the phone. GGUF uses llama.cpp. Legacy MediaPipe `.bin` and `.task` models are also supported. |
+| Server LLM | An Ollama instance reachable from the phone, using a model installed on that host. |
+| Cloud API | The selected provider receives the prompt and relevant context. Presets cover OpenAI, Google Gemini, Groq, DeepSeek, Mistral AI, Together AI, OpenRouter and Ollama Cloud. A custom OpenAI-compatible endpoint is also available. |
 
-### Techniques
-- Try → catch → recover
-- Wait until condition met
-- Loop until element found
-- Snapshot screen before retry
-- “Scroll until text appears” loops
-
-### Example
-If network delay causes UI to load late → automation waits intelligently.
-
----
-
-# 7. 🟩 Intelligent Repeat-Action Detection (Automation Profile Learning)
-**Folder:** `features/automation_profile_learning`
-
-### What it does
-Detects user habits and suggests automations.
+For web tasks, the mobile browser extension can supply page structure (the DOM) and act on individual page elements. The Android launcher recognizes Kiwi, Lemur and Firefox Nightly. The agent can also continue using accessibility information when the extension is unavailable. [Android browser extension](https://github.com/Autonion/Autonion-Android-Extension) · [AI setup](getting-started.md#connect-an-ai-engine)
 
-### Examples
-- Notices you open WhatsApp at 9 PM → suggests creating a routine.
-- Notices you scroll reels for 10 minutes → suggests auto-scroll.
-- Notices repetitive form filling → suggests macro creation.
-
-### How it works
-- Simple clustering
-- Action frequency tracking
-- Local timeline patterns
-- On-device ML (lightweight)
-
----
-
-# 8. 🟦 App-Specific Automation Packs
-**Folder:** `features/app_specific_automation`
+## Cross-Device Sync
 
-### What it does
-Ships built-in automation templates for specific apps.
+The phone discovers the Windows Desktop Agent on the LAN and pairs using a six-digit PIN. Paired devices can reconnect and can be unpaired from **Devices**. The remaining tabs depend on which desktop component is connected.
 
-### Examples
-**Instagram Pack**
-- Auto-like
-- Auto-scroll
-- Auto-open reels
+| Tab or control | What it does |
+| --- | --- |
+| Devices | Select a discovered PC and manage its pairing. Enable optional two-way text clipboard sync. It starts off and follows the app across screens once enabled. |
+| Rules | With the full Agent connected, define event/action rules. The Android rule list is held in memory for the current app process. |
+| Flows | Browse saved desktop flows, start or stop a run, and follow step updates. A previously paired Windows pre-login helper can expose configured unlock flows while the full Agent is unavailable. |
+| Ask | Send a desktop command and follow its replies. Supported results offer **Save as Flow** on the PC. |
+| Hardware Remote | Map single taps, double taps and long presses of Volume Up or Down to desktop keys, such as the arrow keys for advancing slides. A foreground service supports screen-off operation. |
 
-**YouTube Pack**
-- Auto skip ads
-- Set playback speed
-- Auto minimize
+Desktop flows are authored in the Windows Agent. Browser tasks on the PC can use its Chrome/Edge extension. [Desktop Agent](https://github.com/Autonion/Autonion-Agent) · [Desktop browser extension](https://github.com/Autonion/Autonion-Extension) · [Bundled desktop guide](../app/src/main/assets/knowledge/desktop_agent_guide.md)
 
-### Important
-- No server required for core automation features
-- No API access required for gesture/macro automation
-- Optional Cloud API for higher-intelligence NLP tasks
-- Fully local heuristic actions for app-specific packs
+## Debugger, backup and settings
 
----
+- **Debugger** groups runtime logs by feature. Filter by level and expand an entry to see its time, source, message and any recorded metadata.
+- **Backup & Restore** exports selected gesture, vision and screen-recognition presets, flows, images, excluded apps, and the database containing system presets, chat history and logs. Referenced images travel with selected presets and flows. You can encrypt the archive with a password. Restore merges data and reports skipped items or missing captures. On a new phone, set up models, credentials, pairings and Android permissions separately.
+- **Excluded Apps** pauses accessibility automation for selected apps. **Strict Security Mode** disables the service when an excluded app opens and requires re-enabling it in Android Settings. **Banking Mode** lets you disable the automation service component yourself.
+- First-launch onboarding, feature tips, **What’s New** and guided walkthroughs help you find the controls. Home adapts to phone and tablet widths. The app also integrates Google Play in-app updates and shows available Play age/supervision status under **Age & Compliance**.
 
-# 9. 🟥 Cross-Device Automation (LAN-Based)
-**Folder:** `features/cross_device_automation`
-
-### What it does
-Sync automations between:
-- Phone → PC
-- PC → phone
-- Phone → Tablet
-
-### Examples
-- PC receives a call → pause media
-- Phone gets WhatsApp → show desktop popup
-- PC hotkey triggers phone automation
-
-### Tech possibilities
-- WebRTC
-- Local Wi-Fi direct
-- BLE
-
----
-
-# 10. ⭐ Automation Debugger
-**Folder:** `features/automation_debugger`
-
-### What it does
-Developers can play an automation step-by-step.
-
-### Capabilities
-- Visual highlight of the node being tapped
-- Step-by-step macro playback
-- Multi-speed replay
-- UI tree inspection
-- Execution logs
-
-### Why it matters
-This is a **professional-grade debugging tool** rarely found in consumer apps.
-
----
-
-# 11. 🟦 System Context Automation
-**Folder:** `features/system_context_automation`
-
-### What it does
-Automations triggered by:
-- Battery %
-- Wi-Fi on/off
-- Bluetooth on/off
-- Time schedules
-- Location (lat/long/radius from website)
-- Headphones connected
-- App opened
-
-### Example
-“When battery < 20%, reduce brightness to 10%.”
-
----
-
-# 12. 🟥 Emergency Trigger
-**Folder:** `features/emergency_trigger`
-
-### What it does
-Instant protective automations.
-
-### Examples
-- Panic gesture stops all macros
-- Emergency phrase triggers:
-    - Silent video recording
-    - Send alert
-    - Start logging
-- Requires explicit user consent & safe UX
-
----
-
-# 📌 Extra Features from Long-Term Planning (Optional Modules)
-
-These are in your original idea list and can be added as future modules.
-
----
-
-## 💡 Optional A: Gesture Recording & Playback
-**Folder:** `features/gesture_recording_playback`
-
-Already part of your main feature list but worth highlighting.
-
-### What it does
-Record gestures using AccessibilityService:
-- Tap
-- Swipe
-- Long-press
-- Scroll
-- Text input
-
-Replays them safely with constraints.
-
----
-
-## 💡 Optional B: Semantic Node-Based Replay
-(This is combined with Semantic Automation + Dynamic UI Paths)
-
-### Highlights:
-- Instead of coordinates → find nodes based on label, content description, hierarchy
-- More reliable automation
-
----
-
-## 💡 Optional C: LAN Mirroring & PC Integration
-(Part of Cross-Device Automation)
-
----
-
-## 💡 Optional D: Automation Packs Marketplace (Local Only)
-- Safe future addition
-- Users can export/import local automation sets
-
----
-
-# 🗂 Interaction Between Features
-
-Here’s how modules connect:
-
-| Feature | Uses | Used By |
-|---------|------|----------|
-| Gesture Recording | AccessibilityService | Dynamic UI Path, Conditional Macros |
-| Dynamic UI Path Recording | Recorder | Semantic Automation, Error Handling |
-| Conditional Macros | Node Detection | Multi-App Pipelines |
-| Screen ML | Enhances detection | Semantic Automation |
-| Automation Debugger | All modules | Dev/Testing |
-| Automation Profile (Learning) | User behavior logs | Suggestion engine |
-| System Context | Triggers | Multi-App Pipelines |
-| Cross-Device | Event sync | All |
-| Emergency Trigger | Safety Manager | All |
-
----
-
-# 📜 Summary Table
-
-| ID | Feature Name | Folder | Status |
-|----|--------------|--------|--------|
-| 1 | Semantic Automation | `semantic_automation` | core feature |
-| 2 | Conditional Macros | `conditional_macros` | core feature |
-| 3 | Screen Understanding ML | `screen_understanding_using_on_device_ml` | core feature |
-| 4 | Multi-App Pipeline | `multi_app_workflow_pipeline` | core feature |
-| 5 | Dynamic UI Paths | `dynamic_ui_path_recording` | core feature |
-| 6 | Robust Error Handling | `robust_error_handling_recovery` | core feature |
-| 7 | Automation Profile Learning | `automation_profile_learning` | core feature |
-| 8 | App-Specific Automations | `app_specific_automation` | optional |
-| 9 | Cross-Device Automation | `cross_device_automation` | optional |
-|10 | Automation Debugger | `automation_debugger` | unique feature |
-|11 | System Context Automation | `system_context_automation` | core feature |
-|12 | Emergency Trigger | `emergency_trigger` | optional |
-
----
-
-# 🎉 End of `features.md`
-
+[Android app guide](../app/src/main/assets/knowledge/android_app_guide.md) · [Privacy policy](../PRIVACY_POLICY.md) · [Project overview](PROJECT_OVERVIEW.md)

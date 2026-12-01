@@ -2,43 +2,56 @@
 
 ## 📂 File Locations
 
-### New Shared Module (Trigger-Agnostic)
+All paths below are relative to `app/src/main/java/com/autonion/automationcompanion/`.
+
+### Shared Module (Trigger-Agnostic)
 ```
-features/automation/actions/
+automation/actions/
 ├── models/
-│   ├── AutomationAction.kt       # Sealed class: SendSms, SetVolume, SetBrightness, SetDnd
-│   └── ConfiguredAction.kt       # Sealed class: Audio, Brightness, Dnd, SendSms
+│   ├── ActionEnums.kt                # RingerMode, AppActionType, NotificationType
+│   ├── AutomationAction.kt           # Sealed class (10 executable, serializable actions)
+│   └── ConfiguredAction.kt           # Sealed class (UI configuration state)
 ├── ui/
-│   ├── ActionComponents.kt       # Internal components: ActionRow, AudioActionConfig, etc.
-│   └── ActionPicker.kt           # @Composable fun ActionPicker(...)
-└── builders/
-    └── ActionBuilder.kt          # object ActionBuilder: buildActions(), isValid(), hasAnyValidAction()
+│   ├── ActionComponents.kt           # Core action UI controls
+│   ├── ActionComponentsNew.kt        # App, Notification, Battery Saver & display controls
+│   ├── ActionPicker.kt               # @Composable fun ActionPicker(...)
+│   ├── AppPickerActivity.kt          # Installed app selector activity
+│   └── AutomationActionLabels.kt     # Human-readable action labels
+├── builders/
+│   └── ActionBuilder.kt              # buildActions(), isValid(), hasAnyValidAction(), toConfiguredActions()
+└── receivers/
+    └── DelayedNotificationReceiver.kt # Delivers scheduled/delayed NotificationAction reminders
 ```
 
-### Updated Location Module
-```
-features/system_context_automation/location/
-├── ui/
-│   ├── SlotConfigScreen.kt       # ✅ Refactored: Uses ActionPicker
-│   └── SlotConfigActivity.kt     # ✅ Refactored: Simplified state (configuredActions)
-├── data/models/Slot.kt           # ✅ Updated import
-├── data/db/
-│   ├── TypeConverter.kt          # ✅ Updated import
-│   └── Migrations.kt             # ✅ Updated import
-├── executor/ActionExecutor.kt    # ✅ Updated import
-├── helpers/SendHelper.kt         # ✅ Updated import
-└── permissions/PermissionPreflight.kt  # ✅ Updated import
-```
+### Trigger Consumers (`features/system_context_automation/`)
+* **Location**: `location/ui/SlotConfigScreen.kt`, `location/ui/SlotConfigActivity.kt`, `location/helpers/SendHelper.kt`, `location/permissions/PermissionsPreflight.kt`
+* **Battery / Time of Day / Wi-Fi / App Specific**: `battery/`, `timeofday/`, `wifi/`, `app_specific/` + shared `shared/executor/SlotExecutor.kt`
 
 ## 🔑 Key Classes
 
 ### ConfiguredAction (UI State)
 ```kotlin
 sealed class ConfiguredAction {
-    data class Audio(val ringVolume: Int, val mediaVolume: Int)
+    data class Audio(
+        val ringVolume: Int,
+        val mediaVolume: Int,
+        val alarmVolume: Int = 8,
+        val ringerMode: RingerMode = RingerMode.NORMAL
+    )
     data class Brightness(val level: Int)
     data class Dnd(val enabled: Boolean)
     data class SendSms(val message: String, val contactsCsv: String)
+    data class AutoRotate(val enabled: Boolean)
+    data class ScreenTimeout(val durationMs: Int)
+    data class KeepScreenAwake(val enabled: Boolean)
+    data class AppAction(val packageName: String, val actionType: AppActionType)
+    data class NotificationAction(
+        val title: String,
+        val text: String,
+        val notificationType: NotificationType = NotificationType.NORMAL,
+        val delayMinutes: Int = 0
+    )
+    data class BatterySaver(val enabled: Boolean)
 }
 ```
 
@@ -48,15 +61,38 @@ sealed class ConfiguredAction {
 sealed class AutomationAction {
     @SerialName("send_sms")
     data class SendSms(val message: String, val contactsCsv: String)
-    
+
     @SerialName("set_volume")
-    data class SetVolume(val ring: Int, val media: Int)
-    
+    data class SetVolume(val ring: Int, val media: Int, val alarm: Int, val ringerMode: RingerMode)
+
     @SerialName("set_brightness")
     data class SetBrightness(val level: Int)
-    
+
     @SerialName("set_dnd")
     data class SetDnd(val enabled: Boolean)
+
+    @SerialName("set_auto_rotate")
+    data class SetAutoRotate(val enabled: Boolean)
+
+    @SerialName("set_screen_timeout")
+    data class SetScreenTimeout(val durationMs: Int)
+
+    @SerialName("set_keep_screen_awake")
+    data class SetKeepScreenAwake(val enabled: Boolean)
+
+    @SerialName("app_action")
+    data class AppAction(val packageName: String, val actionType: AppActionType)
+
+    @SerialName("notification")
+    data class NotificationAction(
+        val title: String,
+        val text: String,
+        val notificationType: NotificationType,
+        val delayMinutes: Int
+    )
+
+    @SerialName("set_battery_saver")
+    data class SetBatterySaver(val enabled: Boolean)
 }
 ```
 
@@ -66,6 +102,7 @@ object ActionBuilder {
     fun buildActions(configuredActions: List<ConfiguredAction>): List<AutomationAction>
     fun isValid(config: ConfiguredAction): Boolean
     fun hasAnyValidAction(configuredActions: List<ConfiguredAction>): Boolean
+    fun toConfiguredActions(context: Context, actions: List<AutomationAction>): List<ConfiguredAction>
 }
 ```
 
@@ -76,52 +113,9 @@ fun ActionPicker(
     configuredActions: List<ConfiguredAction>,
     onActionsChanged: (List<ConfiguredAction>) -> Unit,
     onPickContactClicked: (actionIndex: Int) -> Unit,
-    dndDisabledReason: String? = null
-)
-```
-
-## 🎯 Usage Example (Location Trigger)
-
-### Before Refactoring
-```kotlin
-SlotConfigScreen(
-    // ... 20 parameters for individual toggles and values
-    smsEnabled = smsEnabled,
-    onSmsEnabledChange = { smsEnabled = it },
-    message = message,
-    onMessageChanged = { message = it },
-    contactsCsv = contactsCsv,
-    onPickContactClicked = { pickContact() },
-    volumeEnabled = volumeEnabled,
-    ringVolume = ringVolume,
-    onVolumeEnabledChange = { volumeEnabled = it },
-    onRingVolumeChange = { ringVolume = it },
-    mediaVolume = mediaVolume,
-    onMediaVolumeChange = { mediaVolume = it },
-    // ... brightness and DND params
-)
-```
-
-### After Refactoring
-```kotlin
-SlotConfigScreen(
-    // Trigger-specific config
-    latitude = lat,
-    longitude = lng,
-    radiusMeters = radius,
-    startLabel = startLabel,
-    endLabel = endLabel,
-    selectedDays = selectedDays,
-    remindBeforeMinutes = remindBeforeMinutes,
-    
-    // Action config (delegated!)
-    configuredActions = configuredActions,
-    onActionsChanged = { configuredActions = it },
-    onPickContactClicked = { actionIndex ->
-        contactPickerActionIndex = actionIndex
-        pickContact()
-    },
-    volumeEnabled = configuredActions.any { it is ConfiguredAction.Audio }
+    onPickAppClicked: (actionIndex: Int) -> Unit,
+    dndDisabledReason: String? = null,
+    context: Context
 )
 ```
 
@@ -129,92 +123,39 @@ SlotConfigScreen(
 
 ### Saving
 ```
-User enables Volume action in ActionPicker
+User configures actions in ActionPicker
     ↓
-onActionsChanged() called with updated List<ConfiguredAction>
-    ↓
-Activity updates: configuredActions = it
-    ↓
-User clicks Save
+onActionsChanged() updates List<ConfiguredAction>
     ↓
 ActionBuilder.buildActions(configuredActions) → List<AutomationAction>
     ↓
-Save to database and execute
+Save to Room Slot and execute via SlotExecutor / SendHelper
 ```
 
 ### Loading
 ```
 Load Slot from database (has List<AutomationAction>)
     ↓
-populateFromSlot() maps AutomationAction → ConfiguredAction
-    ↓
-Activity updates: configuredActions = [ConfiguredAction.Audio(...), ...]
+ActionBuilder.toConfiguredActions(context, slot.actions)
     ↓
 ActionPicker displays loaded actions
 ```
 
 ## ✅ Implementation Checklist for New Triggers
 
-To add a **new trigger type** (e.g., Battery, App Foreground):
-
-- [ ] Create `BatteryConfigScreen.kt` in `features/system_context_automation/battery/ui/`
-- [ ] Include the SAME `ActionPicker` component (no changes needed!)
-- [ ] Manage trigger-specific state (battery threshold, charging state, etc.)
-- [ ] Call ActionBuilder when saving: `ActionBuilder.buildActions(configuredActions)`
-- [ ] Done! Actions UI is 100% reusable ✨
-
-## 🧪 Testing Utilities
-
-### ActionBuilder Validation
-```kotlin
-// Pre-save validation
-if (!ActionBuilder.hasAnyValidAction(configuredActions)) {
-    button.enabled = false
-}
-
-// Single action validation
-if (ActionBuilder.isValid(smsAction)) {
-    // Safe to convert
-}
-```
-
-### Action Conversion
-```kotlin
-val automationActions = ActionBuilder.buildActions(configuredActions)
-// Now ready to save/execute - all invalid configs filtered out
-```
-
-## 📝 Architecture Principles
-
-| Principle | Implementation |
-|-----------|-----------------|
-| **Trigger-Agnostic** | Actions don't import/reference location, battery, etc. |
-| **Composable** | New actions = new ConfiguredAction + new AutomationAction + new UI |
-| **Validated** | ActionBuilder ensures no invalid actions reach database |
-| **Reusable** | ActionPicker works for any trigger without modification |
-| **Testable** | Each component has clear, single responsibility |
+- [ ] Create `<Trigger>ConfigScreen.kt` in `features/system_context_automation/<trigger>/ui/`
+- [ ] Include the shared `ActionPicker` component
+- [ ] Manage trigger-specific state (threshold, SSID, schedule, etc.)
+- [ ] Convert with `ActionBuilder.buildActions(configuredActions)` when saving
 
 ## 🚨 Common Mistakes to Avoid
 
-❌ Don't put action code inside location package
-✅ Use `features/automation/actions/` for all action logic
-
-❌ Don't modify SlotConfigScreen for new actions
-✅ Extend ActionPicker and ActionComponents
-
-❌ Don't validate actions in triggers
-✅ Use ActionBuilder for all validation
-
-❌ Don't store ConfiguredAction in database
-✅ Convert to AutomationAction first
-
-✅ Do reuse ActionPicker in all new triggers
-✅ Do extend ConfiguredAction for new action types
-✅ Do add UI component to ActionComponents.kt
-✅ Do handle conversion in ActionBuilder.kt
+- ❌ Don't put action models/UI inside a trigger package → ✅ Use `automation/actions/`
+- ❌ Don't validate actions in triggers → ✅ Use `ActionBuilder` (`isValid`, `hasAnyValidAction`, `buildActions`)
+- ❌ Don't store `ConfiguredAction` in the database → ✅ Convert to `AutomationAction` first
 
 ## 📚 Related Documentation
 
-- **ARCHITECTURE_REFACTORING.md** - Comprehensive design rationale
-- **ActionPicker.kt** - Detailed inline comments explaining reusability
-- **ActionBuilder.kt** - Validation logic documentation
+- **ARCHITECTURE_REFACTORING.md** — Original refactoring rationale and architecture design
+- **docs/features.md** — User-facing overview of System Context triggers and actions
+- **docs/PROJECT_OVERVIEW.md** — Current codebase map and execution flow

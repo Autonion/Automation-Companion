@@ -29,6 +29,6 @@ mapping; a mapping from another build is not interchangeable.
 
 This is a focused regression check for the startup verifier failure. It does not
 test Activity startup, server connections, resource delivery, native libraries,
-backup restoration or other features. Run the signed optimized release through
-the manual matrix in [the release testing guide](../../docs/r8-release-testing.md)
-and confirm the Play-delivered build in internal testing.
+backup restoration or other features. Run the signed optimized release on a
+test device through your manual feature checks and confirm the Play-delivered
+build in internal testing (see [Tests and CI](../../docs/getting-started.md#tests-and-ci)).
