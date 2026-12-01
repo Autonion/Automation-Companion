@@ -1,7 +1,8 @@
-<h1>
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="36" align="center" alt="Autonion logo" />
-  Automation Companion
-</h1>
+<p>
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="56" alt="Autonion logo" />
+</p>
+
+# Automation Companion
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.autonion.automationcompanion"><img src="https://img.shields.io/badge/Google%20Play-Get%20Autonion-0E7490?logo=googleplay&logoColor=white" alt="Get Autonion on Google Play" /></a>
