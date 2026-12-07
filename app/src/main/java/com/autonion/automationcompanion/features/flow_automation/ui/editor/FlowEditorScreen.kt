@@ -131,6 +131,7 @@ fun FlowEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(editorColors.canvasBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .imePadding()
             .onSizeChanged { size ->
                 with(density) {
@@ -396,7 +397,7 @@ fun FlowEditorScreen(
         }
 
         // Bottom panels
-        Column(modifier = Modifier.align(Alignment.BottomCenter).imePadding()) {
+        Column(modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
             // Node palette
             AnimatedVisibility(
                 visible = state.showNodePalette,

@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,13 +69,7 @@ fun CompanionFloatingBar(
     // Whether the speech bubble is expanded
     var isBubbleExpanded by remember { mutableStateOf(true) }
 
-    // Draggable offset
     val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
-    var offsetX by remember { mutableFloatStateOf(screenWidthPx - with(density) { 64.dp.toPx() }) }
-    var offsetY by remember { mutableFloatStateOf(screenHeightPx - with(density) { 180.dp.toPx() }) }
 
     // Subtle breathing animation for the mascot
     val infiniteTransition = rememberInfiniteTransition(label = "companionBreath")
@@ -95,11 +88,16 @@ fun CompanionFloatingBar(
         isBubbleExpanded = true
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
     ) {
+        val maxX = with(density) { (maxWidth - 48.dp).toPx().coerceAtLeast(0f) }
+        val maxY = with(density) { (maxHeight - 48.dp).toPx().coerceAtLeast(0f) }
+        var offsetX by remember(maxX) { mutableFloatStateOf((maxX - with(density) { 16.dp.toPx() }).coerceAtLeast(0f)) }
+        var offsetY by remember(maxY) { mutableFloatStateOf((maxY - with(density) { 132.dp.toPx() }).coerceAtLeast(0f)) }
+
         // ── Speech Bubble (positioned relative to mascot) ──
         AnimatedVisibility(
             visible = isBubbleExpanded,
@@ -151,13 +149,13 @@ fun CompanionFloatingBar(
                     )
                 )
                 .clickable { isBubbleExpanded = !isBubbleExpanded }
-                .pointerInput(Unit) {
+                .pointerInput(maxX, maxY) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         offsetX = (offsetX + dragAmount.x)
-                            .coerceIn(0f, screenWidthPx - 48.dp.toPx())
+                            .coerceIn(0f, maxX)
                         offsetY = (offsetY + dragAmount.y)
-                            .coerceIn(0f, screenHeightPx - 48.dp.toPx())
+                            .coerceIn(0f, maxY)
                     }
                 },
             contentAlignment = Alignment.Center

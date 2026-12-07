@@ -2,10 +2,8 @@ package com.autonion.automationcompanion
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import com.autonion.automationcompanion.ui.AppNavHost
-import androidx.activity.compose.setContent
-import com.autonion.automationcompanion.ui.theme.AppTheme
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
 import com.autonion.automationcompanion.features.system_context_automation.battery.engine.BatteryServiceManager
 import com.autonion.automationcompanion.core.update.InAppUpdateManager
@@ -36,7 +34,6 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Initialize WiFi monitoring for Android 7+
@@ -58,11 +55,7 @@ class MainActivity : ComponentActivity() {
                 .requestAndFetchAgeSignals(this@MainActivity)
         }
 
-        setContent {
-            AppTheme {
-                AppNavHost()
-            }
-        }
+        setEdgeToEdgeContent { AppNavHost() }
 
         // ── Check for updates after UI is ready ──
         inAppUpdateManager.checkForUpdate()

@@ -4,7 +4,7 @@ import com.autonion.automationcompanion.features.system_context_automation.share
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -49,7 +49,7 @@ class BatterySlotsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
+        setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
                 BatterySlotsScreen(
                     onBack = { finish() },

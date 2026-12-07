@@ -7,7 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.ContactsContract
 import android.widget.Toast
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.*
@@ -160,7 +160,7 @@ class BatteryConfigActivity : AppCompatActivity() {
             loadSlotData(slotId)
         }
 
-        setContent {
+        setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
                 BatteryConfigScreen(
                     onBack = { finish() },

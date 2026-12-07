@@ -77,12 +77,12 @@ fun OnboardingScreen(
     }
 
     AuroraBackground(forceDark = true) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             // Page indicators
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 48.dp, bottom = 8.dp),
+                    .padding(top = 16.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.Center
             ) {
                 repeat(3) { index ->

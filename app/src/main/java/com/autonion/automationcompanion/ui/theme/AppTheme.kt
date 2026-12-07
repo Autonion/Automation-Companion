@@ -1,7 +1,7 @@
 package com.autonion.automationcompanion.ui.theme
 
-import android.app.Activity
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -28,18 +28,12 @@ fun AppTheme(
         else -> AppLightColorScheme
     }
     val view = LocalView.current
-    if (!view.isInEditMode) {
+    val window = LocalActivity.current?.window
+    if (!view.isInEditMode && window != null) {
         SideEffect {
-            var context = view.context
-            while (context is android.content.ContextWrapper) {
-                if (context is Activity) break
-                context = context.baseContext
-            }
-            val window = (context as? Activity)?.window
-            if (window != null) {
-                // enableEdgeToEdge() in MainActivity makes system bars transparent;
-                // only control icon contrast here (light icons on dark bg, dark on light).
-                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
             }
         }
     }

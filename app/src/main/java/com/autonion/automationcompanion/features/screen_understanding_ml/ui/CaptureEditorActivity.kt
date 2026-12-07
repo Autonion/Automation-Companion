@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.lifecycle.ViewModelProvider
 import com.autonion.automationcompanion.features.screen_understanding_ml.core.ScreenUnderstandingService
 import com.autonion.automationcompanion.ui.theme.AppTheme
@@ -17,7 +17,7 @@ class CaptureEditorActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         model = ViewModelProvider(this)[CaptureEditorViewModel::class.java]
         model.load(intent)
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme(darkTheme = true) {
                 CaptureEditorScreen(model,
                     onCancel = { finish() },

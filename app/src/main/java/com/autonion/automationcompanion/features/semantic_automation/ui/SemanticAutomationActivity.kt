@@ -6,7 +6,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Layers
@@ -49,7 +49,7 @@ class SemanticAutomationActivity : ComponentActivity() {
             return
         }
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 PermissionDisclosureDialog(
                     showDialog = showAccessibilityDisclosure,

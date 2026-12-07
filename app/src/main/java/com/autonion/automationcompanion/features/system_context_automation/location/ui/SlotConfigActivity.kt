@@ -8,7 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.ContactsContract
 import android.provider.Settings
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.autonion.automationcompanion.ui.theme.AppTheme
@@ -216,7 +216,7 @@ class SlotConfigActivity : AppCompatActivity() {
         }
 
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 SlotConfigScreen(
                     title = if (editingSlotId == null) "Create Slot" else "Edit Slot",

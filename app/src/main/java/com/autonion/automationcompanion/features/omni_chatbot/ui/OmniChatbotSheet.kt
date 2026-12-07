@@ -152,7 +152,7 @@ fun OmniChatbotScaffold(
             exit = scaleOut() + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                 .padding(16.dp)
         ) {
             OmniFAB(onClick = { viewModel.expand() })
@@ -278,7 +278,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
         tonalElevation = 8.dp,
         shadowElevation = 16.dp
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             // ── Drag Handle Zone ──
             Box(
                 modifier = Modifier

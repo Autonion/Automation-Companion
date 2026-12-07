@@ -1,6 +1,5 @@
 package com.autonion.automationcompanion.ui
 
-import android.app.Activity
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,7 +10,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,17 +17,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.PlaceholderScreen
 import com.autonion.automationcompanion.features.automation_debugger.DebuggerViewModel
 import com.autonion.automationcompanion.features.automation_debugger.ui.DebuggerScreen
@@ -80,20 +78,19 @@ object AutomationRoutes {
 fun AppNavHost() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-    val view = LocalView.current
-    val activity = view.context as? Activity
-    val isDark = isSystemInDarkTheme()
     val context = LocalContext.current
-
-    // enableEdgeToEdge() in MainActivity makes system bars transparent;
-    // only control status-bar icon contrast here per route.
-    SideEffect {
-        activity?.let { act ->
-            val window = act.window
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isDark
-        }
+    val startDest = remember(context) {
+        if (OnboardingPreferences.getInstance(context).hasCompletedOnboarding) ROUTE_HOME else ROUTE_ONBOARDING
     }
+    val currentRoute = navBackStackEntry?.destination?.route ?: startDest
+    AppTheme(darkTheme = currentRoute == ROUTE_ONBOARDING || isSystemInDarkTheme()) {
+        AppNavigationContent(navController, currentRoute, startDest)
+    }
+}
+
+@Composable
+private fun AppNavigationContent(navController: NavHostController, currentRoute: String, startDest: String) {
+    val context = LocalContext.current
 
     // Shared ViewModel for Debugger screens
     val debuggerViewModel: DebuggerViewModel = viewModel()
@@ -132,10 +129,6 @@ fun AppNavHost() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
-    // Determine start destination based on onboarding state
-    val onboardingPrefs = remember { OnboardingPreferences.getInstance(context) }
-    val startDest = if (onboardingPrefs.hasCompletedOnboarding) ROUTE_HOME else ROUTE_ONBOARDING
 
     // ── Age Signals: check for parental block (Texas SB 2420) ──
     val ageRepo = remember { AgeSignalsRepository.getInstance(context) }

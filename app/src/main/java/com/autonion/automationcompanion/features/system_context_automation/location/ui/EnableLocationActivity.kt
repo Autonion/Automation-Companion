@@ -6,7 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -35,7 +35,7 @@ class EnableLocationActivity : AppCompatActivity() {
         executor = ContextCompat.getMainExecutor(this)
 
         // Compose UI host (call your composable here)
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 EnableLocationScreen(
                     openLocationPanel = { openLocationPanel() },

@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
 import com.autonion.automationcompanion.features.visual_trigger.service.CaptureOverlayService
@@ -31,7 +31,7 @@ class VisionEditorActivity : ComponentActivity() {
             return
         }
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 VisionEditorScreen(
                     imagePath = imagePath ?: "",

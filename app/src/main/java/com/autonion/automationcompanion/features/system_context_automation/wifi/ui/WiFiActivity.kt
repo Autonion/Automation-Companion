@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.*
@@ -70,7 +70,7 @@ class WiFiActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
+        setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
                 WiFiSlotsScreen(
                     onBack = { finish() },
@@ -597,7 +597,7 @@ class WiFiConfigActivity : AppCompatActivity() {
         slotId = intent.getLongExtra("slotId", -1L)
         if (slotId != -1L) { loadSlotData(slotId) }
 
-        setContent {
+        setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
                 androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
                     WiFiConfigScreen(

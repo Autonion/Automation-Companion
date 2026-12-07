@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 fun PlaceholderScreen(title: String, todos:List<String>, onBack: () -> Unit) {
     Column(modifier = Modifier
         .fillMaxSize()
+        .safeDrawingPadding()
         .padding(16.dp)
     ) {
         Text(title, style = MaterialTheme.typography.titleLarge)
