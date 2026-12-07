@@ -75,6 +75,8 @@ fun FeatureTipSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = sheetBg,
+        // Material 3 uses the sheet's content color to choose system bar icon contrast.
+        contentColor = textColor,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(
