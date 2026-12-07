@@ -142,32 +142,34 @@ class VisionEditorLayoutTest {
             return pixels.count { Color.red(it) > 220 && Color.green(it) in 160..220 && Color.blue(it) < 100 }
         }
 
-        fun pinch() {
+        fun pinch(focusX: Float = 200f, focusY: Float = 500f, panX: Float = 0f, panY: Float = 0f) {
             val b = bounds("Captured screen")
-            val cx = b.left + b.width() * 200f / sourceWidth
-            val cy = b.top + b.height() * 500f / sourceHeight
+            val cx = b.left + b.width() * focusX / sourceWidth
+            val cy = b.top + b.height() * focusY / sourceHeight
+            val dx = b.width() * panX / sourceWidth
+            val dy = b.height() * panY / sourceHeight
             val down = SystemClock.uptimeMillis()
             val properties = Array(2) { index -> MotionEvent.PointerProperties().apply {
                 id = index; toolType = MotionEvent.TOOL_TYPE_FINGER
             } }
-            fun pair(action: Int, spread: Float) {
-                val coords = Array(2) { index -> MotionEvent.PointerCoords().apply {
-                    x = cx + if (index == 0) -spread else spread
-                    y = cy; pressure = 1f; size = 1f
+            fun touch(action: Int, spread: Float, progress: Float, pointerCount: Int = 2) {
+                val coords = Array(pointerCount) { index -> MotionEvent.PointerCoords().apply {
+                    x = cx + dx * progress + if (index == 0) -spread else spread
+                    y = cy + dy * progress; pressure = 1f; size = 1f
                 } }
-                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 2, properties, coords,
+                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, pointerCount, properties, coords,
                     0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0).also {
                     instrumentation.sendPointerSync(it); it.recycle()
                 }
             }
-            event(down, down, MotionEvent.ACTION_DOWN, cx - 40f, cy)
-            pair(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 40f)
+            touch(MotionEvent.ACTION_DOWN, 40f, 0f, pointerCount = 1)
+            touch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 40f, 0f)
             for (step in 1..20) {
                 SystemClock.sleep(16)
-                pair(MotionEvent.ACTION_MOVE, 40f + step * 3f)
+                touch(MotionEvent.ACTION_MOVE, 40f + step * 3f, step / 20f)
             }
-            pair(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 100f)
-            event(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, cx - 100f, cy)
+            touch(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 100f, 1f)
+            touch(MotionEvent.ACTION_UP, 100f, 1f, pointerCount = 1)
             settle()
         }
         fun clearCanvasCheck() {
@@ -319,5 +321,28 @@ class VisionEditorLayoutTest {
         assertEquals(before.toFloat(), f.yellowPixels().toFloat(), before * 0.02f)
         assertTrue(f.model.regions.value.isEmpty())
         f.clearCanvasCheck()
+    }
+
+    @Test fun drawAndResizeMatchCapturePixelsAfterPinchAndPan() = Fixture().use { f ->
+        f.pinch(focusX = 750f, focusY = 1300f, panX = -90f, panY = 80f)
+        // The 2.5x pinch moves the center of the blue element from (750, 1300) to (660, 1380).
+        fun x(pixel: Int) = (660f + (pixel - 750) * 2.5f) / f.sourceWidth
+        fun y(pixel: Int) = (1380f + (pixel - 1300) * 2.5f) / f.sourceHeight
+        fun assertBounds(left: Int, top: Int, right: Int, bottom: Int) {
+            val rect = f.model.regions.value.single().rect
+            assertEquals("left", left.toFloat(), rect.left.toFloat(), 2f)
+            assertEquals("top", top.toFloat(), rect.top.toFloat(), 2f)
+            assertEquals("right", right.toFloat(), rect.right.toFloat(), 2f)
+            assertEquals("bottom", bottom.toFloat(), rect.bottom.toFloat(), 2f)
+        }
+
+        f.drag(x(650), y(1200), x(850), y(1400))
+        assertBounds(650, 1200, 850, 1400)
+        f.drag(x(850), y(1400), x(686), y(1234))
+        assertBounds(650, 1200, 686, 1234)
+        // The small target's corner hit areas overlap. Grab the top-right and make a fine adjustment.
+        f.drag(x(686), y(1200), x(704), y(1210))
+        assertBounds(650, 1210, 704, 1234)
+        assertEquals(0f, f.model.regions.value.single().rotationDegrees, 0f)
     }
 }

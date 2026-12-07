@@ -32,20 +32,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -111,15 +107,15 @@ private fun rotatedTopCenter(rect: Rect, scale: Float, rotationDegrees: Float): 
     return rotatePoint(Offset(center.x, rect.top * scale), center, rotationDegrees)
 }
 
-private fun rotationHandlePosition(rect: Rect, scale: Float, rotationDegrees: Float, canvas: IntSize): Offset {
+private fun rotationHandlePosition(rect: Rect, scale: Float, rotationDegrees: Float, imageSize: Size): Offset {
     val center = regionCenter(rect, scale)
     val topCenter = rotatedTopCenter(rect, scale, rotationDegrees)
     val dx = topCenter.x - center.x
     val dy = topCenter.y - center.y
     val distance = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
     return Offset(
-        x = (topCenter.x + dx / distance * RotationHandleOffsetPx).coerceIn(20f, (canvas.width - 20f).coerceAtLeast(20f)),
-        y = (topCenter.y + dy / distance * RotationHandleOffsetPx).coerceIn(20f, (canvas.height - 20f).coerceAtLeast(20f))
+        x = (topCenter.x + dx / distance * RotationHandleOffsetPx).coerceIn(20f, (imageSize.width - 20f).coerceAtLeast(20f)),
+        y = (topCenter.y + dy / distance * RotationHandleOffsetPx).coerceIn(20f, (imageSize.height - 20f).coerceAtLeast(20f))
     )
 }
 
@@ -135,6 +131,16 @@ private fun pointInRotatedRect(point: Offset, rect: Rect, scale: Float, rotation
 private fun rotationFromCenter(point: Offset, center: Offset): Float {
     val degrees = Math.toDegrees(atan2(point.y - center.y, point.x - center.x).toDouble()).toFloat()
     return normalizeRotationDegrees(degrees + 90f)
+}
+
+private fun capturedRect(start: Offset, end: Offset, scale: Float, width: Int, height: Int): Rect? {
+    val rect = Rect(
+        (minOf(start.x, end.x) / scale).roundToInt(),
+        (minOf(start.y, end.y) / scale).roundToInt(),
+        (maxOf(start.x, end.x) / scale).roundToInt(),
+        (maxOf(start.y, end.y) / scale).roundToInt()
+    )
+    return rect.takeIf { it.intersect(0, 0, width, height) && it.width() > 3 && it.height() > 3 }
 }
 
 private fun resizeRotatedRect(rect: Rect, rotationDegrees: Float, dragPoint: Offset, scale: Float, mode: DragMode): Rect {
@@ -260,7 +266,6 @@ fun VisionEditorScreen(
 
     var userScale by remember { mutableFloatStateOf(1f) }
     var userOffset by remember { mutableStateOf(Offset.Zero) }
-    val viewConfiguration = LocalViewConfiguration.current
 
     val startSearchAreaSelection: (Int) -> Unit = { regionId ->
         selectedRegionId = regionId
@@ -301,11 +306,16 @@ fun VisionEditorScreen(
             val imageBitmap = bitmap!!.asImageBitmap()
             val imageWidth = fullResWidth    // coordinate space = full-res
             val imageHeight = fullResHeight  // coordinate space = full-res
+            val fitScale = minOf(canvasSize.width.toFloat() / imageWidth, canvasSize.height.toFloat() / imageHeight)
+            fun imageScale() = fitScale * userScale
+            fun scaledImageSize(scale: Float) = Size(imageWidth * scale, imageHeight * scale)
 
             Canvas(
                 modifier = Modifier
                     .aspectRatio(imageWidth.toFloat() / imageHeight,
                         matchHeightConstraintsFirst = maxWidth / maxHeight > imageWidth.toFloat() / imageHeight)
+                    .onSizeChanged { canvasSize = it }
+                    .clipToBounds()
                     .semantics {
                         contentDescription = "Captured screen"
                         stateDescription = if (selectedRegionId == null) "No target selected"
@@ -317,121 +327,94 @@ fun VisionEditorScreen(
                             }
                         }
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(canvasSize, currentPageIndex) {
                         awaitEachGesture {
-                            awaitFirstDown(pass = PointerEventPass.Initial)
-                            var pastTouchSlop = false
-                            val touchSlop = viewConfiguration.touchSlop
-                            var zoomAccumulator = 1f
-                            var panAccumulator = Offset.Zero
-
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var transforming = false
                             do {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val canceled = event.changes.any { it.isConsumed }
-                                if (!canceled && event.changes.size > 1) {
-                                    val zoomChange = event.calculateZoom()
-                                    val panChange = event.calculatePan()
+                                if (event.changes.count { it.pressed } >= 2) transforming = true
+                                if (event.changes.count { it.pressed && it.previousPressed } >= 2) {
                                     val centroid = event.calculateCentroid(useCurrent = false)
-
-                                    if (!pastTouchSlop) {
-                                        zoomAccumulator *= zoomChange
-                                        panAccumulator += panChange
-                                        val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                        val zoomMotion = abs(1 - zoomAccumulator) * centroidSize
-                                        val panMotion = panAccumulator.getDistance()
-                                        if (zoomMotion > touchSlop || panMotion > touchSlop) {
-                                            pastTouchSlop = true
-                                        }
-                                    }
-
-                                    if (pastTouchSlop) {
-                                        val oldScale = userScale
-                                        userScale = (userScale * zoomChange).coerceIn(1f, 10f)
-
-                                        val newOffsetX = userOffset.x + panChange.x + centroid.x * (oldScale - userScale)
-                                        val newOffsetY = userOffset.y + panChange.y + centroid.y * (oldScale - userScale)
-
-                                        val maxX = 0f
-                                        val minX = (size.width * (1 - userScale))
-                                        val maxY = 0f
-                                        val minY = (size.height * (1 - userScale))
-
-                                        userOffset = Offset(
-                                            x = newOffsetX.coerceIn(minX, maxX),
-                                            y = newOffsetY.coerceIn(minY, maxY)
-                                        )
-
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    }
-                                } else if (event.changes.size <= 1) {
-                                    pastTouchSlop = false
-                                    zoomAccumulator = 1f
-                                    panAccumulator = Offset.Zero
+                                    val newScale = (userScale * event.calculateZoom()).coerceIn(1f, 10f)
+                                    val offset = centroid + event.calculatePan() -
+                                        (centroid - userOffset) * (newScale / userScale)
+                                    userScale = newScale
+                                    userOffset = Offset(
+                                        offset.x.coerceIn(size.width * (1f - newScale), 0f),
+                                        offset.y.coerceIn(size.height * (1f - newScale), 0f)
+                                    )
                                 }
+                                // Once a second finger lands, the whole gesture belongs to the viewport.
+                                if (transforming) event.changes.forEach { it.consume() }
                             } while (event.changes.any { it.pressed })
                         }
                     }
-                    .graphicsLayer(
-                        scaleX = userScale,
-                        scaleY = userScale,
-                        translationX = userOffset.x,
-                        translationY = userOffset.y,
-                        transformOrigin = TransformOrigin(0f, 0f)
-                    )
-                    .onGloballyPositioned { canvasSize = it.size }
-                    .pointerInput(canvasSize, regions, searchAreaRegionId) {
+                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex) {
                         if (canvasSize == IntSize.Zero) return@pointerInput
-                        val scaleX = canvasSize.width.toFloat() / imageWidth
-                        val scaleY = canvasSize.height.toFloat() / imageHeight
-                        val scale = minOf(scaleX, scaleY)
+                        var resizeGrabOffset = Offset.Zero
+                        var originalSelection: Int? = null
+
+                        fun updateDrag(position: Offset) {
+                            val pos = position - userOffset
+                            dragCurrent = pos
+                            val selected = regions.find { it.id == selectedRegionId } ?: return
+                            val scale = imageScale()
+                            when {
+                                dragMode == DragMode.MOVE -> {
+                                    val delta = (pos - (dragStart ?: return)) / scale
+                                    editingRect = Rect(selected.rect).apply { offset(delta.x.roundToInt(), delta.y.roundToInt()) }
+                                }
+                                dragMode.isResizeMode() -> {
+                                    editingRect = resizeRotatedRect(selected.rect, selected.rotationDegrees,
+                                        pos + resizeGrabOffset, scale, dragMode)
+                                }
+                                dragMode == DragMode.ROTATE -> {
+                                    editingRotation = normalizeRotationDegrees(
+                                        rotationFromCenter(pos, regionCenter(selected.rect, scale)) + rotationDragOffset)
+                                }
+                            }
+                        }
 
                         detectDragGestures(
-                            onDragStart = { pos ->
+                            orientationLock = null,
+                            onDragStart = { down, _, _ ->
+                                val pos = down.position - userOffset
+                                val scale = imageScale()
+                                originalSelection = selectedRegionId
+                                dragStart = pos
+                                dragCurrent = pos
+                                editingRect = null
+                                editingRotation = null
                                 if (searchAreaRegionId != null) {
                                     selectedRegionId = searchAreaRegionId
                                     dragMode = DragMode.SEARCH_AREA
-                                    dragStart = pos
-                                    dragCurrent = pos
-                                    editingRect = null
-                                    editingRotation = null
                                     return@detectDragGestures
                                 }
 
                                 // Check selected region handles first.
-                                val sel = if (selectedRegionId != null) regions.find { it.id == selectedRegionId } else null
+                                val sel = regions.find { it.id == selectedRegionId }
                                 if (sel != null) {
                                     val r = sel.rect
                                     val rotation = sel.rotationDegrees
-                                    val rotationHandle = rotationHandlePosition(r, scale, rotation, canvasSize)
-                                    val rhDx = pos.x - rotationHandle.x
-                                    val rhDy = pos.y - rotationHandle.y
-                                    if (rhDx * rhDx + rhDy * rhDy < handleHitRadius * handleHitRadius) {
-                                        dragMode = DragMode.ROTATE
+                                    val handles = rotatedRectCorners(r, scale, rotation) +
+                                        (DragMode.ROTATE to rotationHandlePosition(r, scale, rotation, scaledImageSize(scale)))
+                                    val (mode, handle) = handles.minBy { (pos - it.second).getDistanceSquared() }
+                                    if ((pos - handle).getDistance() <= handleHitRadius) {
+                                        dragMode = mode
                                         editingRect = Rect(r)
-                                        editingRotation = rotation
-                                        // Clamped edge handles need an angle offset to avoid jumping on drag.
-                                        rotationDragOffset = rotation - rotationFromCenter(pos, regionCenter(r, scale))
-                                        dragStart = pos
-                                        return@detectDragGestures
-                                    }
-
-                                    val corners = rotatedRectCorners(r, scale, rotation)
-                                    val hitCorner = corners.find {
-                                        val dx = pos.x - it.second.x
-                                        val dy = pos.y - it.second.y
-                                        dx * dx + dy * dy < handleHitRadius * handleHitRadius
-                                    }
-                                    if (hitCorner != null) {
-                                        dragMode = hitCorner.first
-                                        editingRect = Rect(r)
-                                        dragStart = pos
+                                        if (mode == DragMode.ROTATE) {
+                                            editingRotation = rotation
+                                            rotationDragOffset = rotation - rotationFromCenter(pos, regionCenter(r, scale))
+                                        } else {
+                                            resizeGrabOffset = handle - pos
+                                        }
                                         return@detectDragGestures
                                     }
                                     // Check if inside the selected region → move
                                     if (pointInRotatedRect(pos, r, scale, rotation)) {
                                         dragMode = DragMode.MOVE
                                         editingRect = Rect(r)
-                                        dragStart = pos
                                         return@detectDragGestures
                                     }
                                 }
@@ -440,107 +423,31 @@ fun VisionEditorScreen(
                                 val hit = regions.asReversed().find { region ->
                                     pointInRotatedRect(pos, region.rect, scale, region.rotationDegrees)
                                 }
-                                if (hit != null) {
-                                    selectedRegionId = hit.id
-                                    dragMode = DragMode.MOVE
-                                    editingRect = Rect(hit.rect)
-                                    dragStart = pos
-                                    return@detectDragGestures
-                                }
-
-                                // Otherwise → draw new region
-                                selectedRegionId = null
-                                editingRect = null
-                                dragMode = DragMode.DRAW
-                                dragStart = pos
+                                selectedRegionId = hit?.id
+                                editingRect = hit?.let { Rect(it.rect) }
+                                dragMode = if (hit == null) DragMode.DRAW else DragMode.MOVE
                             },
-                            onDrag = { change, _ ->
-                                dragCurrent = change.position
-                                val s = if (canvasSize.width > 0) minOf(canvasSize.width.toFloat() / imageWidth, canvasSize.height.toFloat() / imageHeight) else 1f
-
-                                val selectedRegion = regions.find { it.id == selectedRegionId }
-                                if (dragMode == DragMode.MOVE && editingRect != null && dragStart != null) {
-                                    val origRect = selectedRegion?.rect ?: return@detectDragGestures
-                                    val dx = ((change.position.x - dragStart!!.x) / s).toInt()
-                                    val dy = ((change.position.y - dragStart!!.y) / s).toInt()
-                                    editingRect = Rect(
-                                        origRect.left + dx, origRect.top + dy,
-                                        origRect.right + dx, origRect.bottom + dy
-                                    )
-                                } else if (dragMode.isResizeMode() && editingRect != null && selectedRegion != null) {
-                                    val newRect = resizeRotatedRect(
-                                        selectedRegion.rect,
-                                        selectedRegion.rotationDegrees,
-                                        change.position,
-                                        s,
-                                        dragMode
-                                    )
-                                    if (newRect.width() > 5 && newRect.height() > 5) {
-                                        editingRect = newRect
-                                    }
-                                } else if (dragMode == DragMode.ROTATE && selectedRegion != null) {
-                                    val activeRect = editingRect ?: selectedRegion.rect
-                                    editingRotation = normalizeRotationDegrees(
-                                        rotationFromCenter(change.position, regionCenter(activeRect, s)) + rotationDragOffset)
-                                }
-                            },
-                            onDragEnd = {
-                                val s = if (canvasSize.width > 0) minOf(canvasSize.width.toFloat() / imageWidth, canvasSize.height.toFloat() / imageHeight) else 1f
-
+                            onDrag = { change, _ -> updateDrag(change.position) },
+                            onDragEnd = { up ->
+                                updateDrag(up.position)
                                 when (dragMode) {
-                                    DragMode.DRAW -> {
-                                        if (dragStart != null && dragCurrent != null) {
-                                            val start = dragStart!!
-                                            val end = dragCurrent!!
-                                            val left = minOf(start.x, end.x).toInt()
-                                            val top = minOf(start.y, end.y).toInt()
-                                            val right = maxOf(start.x, end.x).toInt()
-                                            val bottom = maxOf(start.y, end.y).toInt()
-
-                                            // Lower threshold — easier to draw small boxes
-                                            if (right - left > 5 && bottom - top > 5) {
-                                                val scaledRect = Rect(
-                                                    (left / s).toInt(), (top / s).toInt(),
-                                                    (right / s).toInt(), (bottom / s).toInt()
-                                                )
-                                                scaledRect.intersect(0, 0, imageWidth, imageHeight)
-                                                if (scaledRect.width() > 3 && scaledRect.height() > 3) {
-                                                    viewModel.addRegion(scaledRect)
-                                                    selectedRegionId = viewModel.regions.value.lastOrNull()?.id
-                                                }
+                                    DragMode.DRAW, DragMode.SEARCH_AREA -> {
+                                        val rect = capturedRect(dragStart!!, dragCurrent!!, imageScale(), imageWidth, imageHeight)
+                                        if (dragMode == DragMode.SEARCH_AREA) {
+                                            searchAreaRegionId?.let { id ->
+                                                if (rect != null) viewModel.updateRegionSearchRect(id, rect)
                                             }
+                                            searchAreaRegionId = null
+                                        } else if (rect != null) {
+                                            viewModel.addRegion(rect)
+                                            selectedRegionId = viewModel.regions.value.lastOrNull()?.id
                                         }
-                                    }
-                                    DragMode.SEARCH_AREA -> {
-                                        val targetRegionId = searchAreaRegionId
-                                        if (targetRegionId != null && dragStart != null && dragCurrent != null) {
-                                            val start = dragStart!!
-                                            val end = dragCurrent!!
-                                            val left = minOf(start.x, end.x).toInt()
-                                            val top = minOf(start.y, end.y).toInt()
-                                            val right = maxOf(start.x, end.x).toInt()
-                                            val bottom = maxOf(start.y, end.y).toInt()
-
-                                            if (right - left > 5 && bottom - top > 5) {
-                                                val scaledRect = Rect(
-                                                    (left / s).toInt(), (top / s).toInt(),
-                                                    (right / s).toInt(), (bottom / s).toInt()
-                                                )
-                                                if (scaledRect.intersect(0, 0, imageWidth, imageHeight) &&
-                                                    scaledRect.width() > 3 &&
-                                                    scaledRect.height() > 3
-                                                ) {
-                                                    viewModel.updateRegionSearchRect(targetRegionId, scaledRect)
-                                                }
-                                            }
-                                        }
-                                        searchAreaRegionId = null
                                     }
                                     DragMode.MOVE, DragMode.RESIZE_TL, DragMode.RESIZE_TR, DragMode.RESIZE_BL, DragMode.RESIZE_BR -> {
                                         if (selectedRegionId != null && editingRect != null) {
                                             val clamped = Rect(editingRect!!)
-                                            clamped.intersect(0, 0, imageWidth, imageHeight)
-                                            if (clamped.width() > 3 && clamped.height() > 3) {
+                                            if (clamped.intersect(0, 0, imageWidth, imageHeight) &&
+                                                clamped.width() > 3 && clamped.height() > 3) {
                                                 viewModel.updateRegionRect(selectedRegionId!!, clamped)
                                             }
                                         }
@@ -563,28 +470,20 @@ fun VisionEditorScreen(
                                 dragCurrent = null
                                 editingRect = null
                                 editingRotation = null
-                                searchAreaRegionId = null
+                                selectedRegionId = originalSelection
                                 dragMode = DragMode.NONE
                             }
                         )
                     }
-                    .pointerInput(canvasSize, regions, searchAreaRegionId) {
-                        if (canvasSize == IntSize.Zero || searchAreaRegionId != null) return@pointerInput
-                        val scaleX = canvasSize.width.toFloat() / imageWidth
-                        val scaleY = canvasSize.height.toFloat() / imageHeight
-                        val scale = minOf(scaleX, scaleY)
-
+                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex) {
+                        if (fitScale <= 0f || searchAreaRegionId != null) return@pointerInput
+                        fun targetAt(position: Offset) = regions.asReversed().find {
+                            pointInRotatedRect(position - userOffset, it.rect, imageScale(), it.rotationDegrees)
+                        }
                         detectTapGestures(
-                            onTap = { offset ->
-                                val hit = regions.asReversed().find { region ->
-                                    pointInRotatedRect(offset, region.rect, scale, region.rotationDegrees)
-                                }
-                                selectedRegionId = hit?.id // select or deselect
-                            },
+                            onTap = { selectedRegionId = targetAt(it)?.id },
                             onLongPress = { offset ->
-                                val region = regions.asReversed().find {
-                                    pointInRotatedRect(offset, it.rect, scale, it.rotationDegrees)
-                                }
+                                val region = targetAt(offset)
                                 if (region != null) {
                                     selectedRegionId = region.id
                                     showRegionDialog = true
@@ -593,130 +492,127 @@ fun VisionEditorScreen(
                         )
                     }
             ) {
-                val viewWidth = size.width
-                val viewHeight = size.height
-                val scaleX = viewWidth / imageWidth.toFloat()
-                val scaleY = viewHeight / imageHeight.toFloat()
-                val scale = minOf(scaleX, scaleY)
-                val drawWidth = (imageWidth * scale).toInt()
-                val drawHeight = (imageHeight * scale).toInt()
-
-                drawImage(
-                    image = imageBitmap,
-                    dstSize = androidx.compose.ui.unit.IntSize(drawWidth, drawHeight)
-                )
-
-                // Draw regions
-                regions.forEachIndexed { index, region ->
-                    // Use live editing rect during drag
-                    val r = if (region.id == selectedRegionId && editingRect != null) editingRect!! else region.rect
-                    val isSelected = region.id == selectedRegionId
-                    val rotation = if (isSelected) editingRotation ?: region.rotationDegrees else region.rotationDegrees
-
-                    val center = regionCenter(r, scale)
-                    val corners = rotatedRectCorners(r, scale, rotation)
-                    val cornerPoints = corners.map { it.second }
-                    val regionPath = Path().apply {
-                        moveTo(cornerPoints[0].x, cornerPoints[0].y)
-                        cornerPoints.drop(1).forEach { lineTo(it.x, it.y) }
-                        close()
-                    }
-
-                    region.searchRect?.takeIf {
-                        isSelected && !isEntireScreenSearch(it, imageWidth, imageHeight, executionMode)
-                    }?.let { searchRect ->
-                        val roiColor = Color(0xFF00E5FF)
-                        val roiTopLeft = Offset(searchRect.left * scale, searchRect.top * scale)
-                        val roiSize = Size(searchRect.width() * scale, searchRect.height() * scale)
-                        drawRect(
-                            color = roiColor.copy(alpha = if (isSelected) 0.14f else 0.06f),
-                            topLeft = roiTopLeft,
-                            size = roiSize
-                        )
-                        drawRect(
-                            color = roiColor,
-                            topLeft = roiTopLeft,
-                            size = roiSize,
-                            style = Stroke(width = if (isSelected) 3f else 1.5f)
-                        )
-                    }
-
-                    drawPath(color = Color(region.color), path = regionPath, alpha = if (isSelected) 0.18f else 0.06f)
-                    if (isSelected) drawPath(color = Color.White, path = regionPath, style = Stroke(width = 7f))
-                    drawPath(color = Color(region.color), path = regionPath, style = Stroke(width = if (isSelected) 4f else 2.5f))
-
-                    // Sequence number badge (#1, #2, ...)
-                    val seqText = "#${index + 1}"
-                    val badgePaint = android.graphics.Paint().apply { color = 0xDD000000.toInt(); isAntiAlias = true }
-                    val seqPaint = android.graphics.Paint().apply {
-                        color = 0xFFFFFFFF.toInt(); textSize = 11.sp.toPx() / userScale
-                        typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
-                    }
-                    val seqWidth = seqPaint.measureText(seqText)
-                    val badgeCx = center.x
-                    val badgeCy = center.y
-                    val badgeW = seqWidth + 16f
-                    val badgeH = seqPaint.textSize + 10f
-                    drawContext.canvas.nativeCanvas.drawRoundRect(
-                        badgeCx - badgeW / 2, badgeCy - badgeH / 2,
-                        badgeCx + badgeW / 2, badgeCy + badgeH / 2,
-                        8f, 8f, badgePaint
+                val scale = imageScale()
+                if (scale <= 0f) return@Canvas
+                val imageSize = scaledImageSize(scale)
+                translate(userOffset.x, userOffset.y) {
+                    drawImage(
+                        image = imageBitmap,
+                        dstSize = IntSize(imageSize.width.roundToInt(), imageSize.height.roundToInt())
                     )
-                    drawContext.canvas.nativeCanvas.drawText(seqText, badgeCx - seqWidth / 2, badgeCy + seqPaint.textSize / 3, seqPaint)
 
-                    // Action label at top
-                    val actionText = when (region.action) {
-                        is VisionAction.Click -> "TAP"
-                        is VisionAction.LongClick -> "LONG"
-                        is VisionAction.Scroll -> "SCROLL ${(region.action as VisionAction.Scroll).direction.name}"
-                    }
-                    val actionPaint = android.graphics.Paint().apply {
-                        color = region.color; textSize = 9.sp.toPx() / userScale
-                        typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
-                    }
-                    val actionWidth = actionPaint.measureText(actionText)
-                    val labelAnchor = cornerPoints.minByOrNull { it.y } ?: Offset.Zero
-                    val aBadgeLeft = labelAnchor.x
-                    val aBadgeTop = labelAnchor.y - actionPaint.textSize - 8f
-                    if (aBadgeTop > 0) {
-                        drawContext.canvas.nativeCanvas.drawRoundRect(
-                            aBadgeLeft, aBadgeTop,
-                            aBadgeLeft + actionWidth + 12f, labelAnchor.y - 2f,
-                            6f, 6f, badgePaint
-                        )
-                        drawContext.canvas.nativeCanvas.drawText(actionText, aBadgeLeft + 6f, labelAnchor.y - 6f, actionPaint)
-                    }
+                    // Draw regions
+                    regions.forEachIndexed { index, region ->
+                        // Use live editing rect during drag
+                        val r = if (region.id == selectedRegionId && editingRect != null) editingRect!! else region.rect
+                        val isSelected = region.id == selectedRegionId
+                        val rotation = if (isSelected) editingRotation ?: region.rotationDegrees else region.rotationDegrees
 
-                    // Corner handles when selected — larger and more visible
-                    if (isSelected) {
-                        cornerPoints.forEach { corner ->
-                            // Outer ring for better visibility
-                            drawCircle(color = Color.White, radius = handleRadius, center = corner)
-                            drawCircle(color = Color(region.color), radius = handleRadius - 4f, center = corner)
+                        val center = regionCenter(r, scale)
+                        val corners = rotatedRectCorners(r, scale, rotation)
+                        val cornerPoints = corners.map { it.second }
+                        val regionPath = Path().apply {
+                            moveTo(cornerPoints[0].x, cornerPoints[0].y)
+                            cornerPoints.drop(1).forEach { lineTo(it.x, it.y) }
+                            close()
                         }
-                        val topCenter = rotatedTopCenter(r, scale, rotation)
-                        val rotateHandle = rotationHandlePosition(r, scale, rotation, canvasSize)
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.75f),
-                            start = topCenter,
-                            end = rotateHandle,
-                            strokeWidth = 3f
-                        )
-                        drawCircle(color = Color.White, radius = handleRadius, center = rotateHandle)
-                        drawCircle(color = Color(0xFF0D0D1A), radius = handleRadius - 4f, center = rotateHandle)
-                        drawCircle(color = Color(region.color), radius = 6f, center = rotateHandle)
-                    }
-                }
 
-                // Current drag rectangle
-                if ((dragMode == DragMode.DRAW || dragMode == DragMode.SEARCH_AREA) && dragStart != null && dragCurrent != null) {
-                    val start = dragStart!!
-                    val end = dragCurrent!!
-                    val tl = Offset(minOf(start.x, end.x), minOf(start.y, end.y))
-                    val sz = Size(abs(end.x - start.x), abs(end.y - start.y))
-                    val dragColor = if (dragMode == DragMode.SEARCH_AREA) Color(0xFF00E5FF) else Color.White
-                    drawRect(color = dragColor, topLeft = tl, size = sz, style = Stroke(width = 3f))
-                    drawRect(color = dragColor.copy(alpha = 0.15f), topLeft = tl, size = sz)
+                        region.searchRect?.takeIf {
+                            isSelected && !isEntireScreenSearch(it, imageWidth, imageHeight, executionMode)
+                        }?.let { searchRect ->
+                            val roiColor = Color(0xFF00E5FF)
+                            val roiTopLeft = Offset(searchRect.left * scale, searchRect.top * scale)
+                            val roiSize = Size(searchRect.width() * scale, searchRect.height() * scale)
+                            drawRect(
+                                color = roiColor.copy(alpha = if (isSelected) 0.14f else 0.06f),
+                                topLeft = roiTopLeft,
+                                size = roiSize
+                            )
+                            drawRect(
+                                color = roiColor,
+                                topLeft = roiTopLeft,
+                                size = roiSize,
+                                style = Stroke(width = if (isSelected) 3f else 1.5f)
+                            )
+                        }
+
+                        drawPath(color = Color(region.color), path = regionPath, alpha = if (isSelected) 0.18f else 0.06f)
+                        if (isSelected) drawPath(color = Color.White, path = regionPath, style = Stroke(width = 7f))
+                        drawPath(color = Color(region.color), path = regionPath, style = Stroke(width = if (isSelected) 4f else 2.5f))
+
+                        // Sequence number badge (#1, #2, ...)
+                        val seqText = "#${index + 1}"
+                        val badgePaint = android.graphics.Paint().apply { color = 0xDD000000.toInt(); isAntiAlias = true }
+                        val seqPaint = android.graphics.Paint().apply {
+                            color = 0xFFFFFFFF.toInt(); textSize = 11.sp.toPx()
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
+                        }
+                        val seqWidth = seqPaint.measureText(seqText)
+                        val badgeCx = center.x
+                        val badgeCy = center.y
+                        val badgeW = seqWidth + 16f
+                        val badgeH = seqPaint.textSize + 10f
+                        drawContext.canvas.nativeCanvas.drawRoundRect(
+                            badgeCx - badgeW / 2, badgeCy - badgeH / 2,
+                            badgeCx + badgeW / 2, badgeCy + badgeH / 2,
+                            8f, 8f, badgePaint
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(seqText, badgeCx - seqWidth / 2, badgeCy + seqPaint.textSize / 3, seqPaint)
+
+                        // Action label at top
+                        val actionText = when (region.action) {
+                            is VisionAction.Click -> "TAP"
+                            is VisionAction.LongClick -> "LONG"
+                            is VisionAction.Scroll -> "SCROLL ${(region.action as VisionAction.Scroll).direction.name}"
+                        }
+                        val actionPaint = android.graphics.Paint().apply {
+                            color = region.color; textSize = 9.sp.toPx()
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
+                        }
+                        val actionWidth = actionPaint.measureText(actionText)
+                        val labelAnchor = cornerPoints.minByOrNull { it.y } ?: Offset.Zero
+                        val aBadgeLeft = labelAnchor.x
+                        val aBadgeTop = labelAnchor.y - actionPaint.textSize - 8f
+                        if (aBadgeTop > 0) {
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                aBadgeLeft, aBadgeTop,
+                                aBadgeLeft + actionWidth + 12f, labelAnchor.y - 2f,
+                                6f, 6f, badgePaint
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(actionText, aBadgeLeft + 6f, labelAnchor.y - 6f, actionPaint)
+                        }
+
+                        // Corner handles when selected — larger and more visible
+                        if (isSelected) {
+                            cornerPoints.forEach { corner ->
+                                // Outer ring for better visibility
+                                drawCircle(color = Color.White, radius = handleRadius, center = corner)
+                                drawCircle(color = Color(region.color), radius = handleRadius - 4f, center = corner)
+                            }
+                            val topCenter = rotatedTopCenter(r, scale, rotation)
+                            val rotateHandle = rotationHandlePosition(r, scale, rotation, imageSize)
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.75f),
+                                start = topCenter,
+                                end = rotateHandle,
+                                strokeWidth = 3f
+                            )
+                            drawCircle(color = Color.White, radius = handleRadius, center = rotateHandle)
+                            drawCircle(color = Color(0xFF0D0D1A), radius = handleRadius - 4f, center = rotateHandle)
+                            drawCircle(color = Color(region.color), radius = 6f, center = rotateHandle)
+                        }
+                    }
+
+                    // Current drag rectangle
+                    if ((dragMode == DragMode.DRAW || dragMode == DragMode.SEARCH_AREA) && dragStart != null && dragCurrent != null) {
+                        val start = dragStart!!
+                        val end = dragCurrent!!
+                        val tl = Offset(minOf(start.x, end.x), minOf(start.y, end.y))
+                        val sz = Size(abs(end.x - start.x), abs(end.y - start.y))
+                        val dragColor = if (dragMode == DragMode.SEARCH_AREA) Color(0xFF00E5FF) else Color.White
+                        drawRect(color = dragColor, topLeft = tl, size = sz, style = Stroke(width = 3f))
+                        drawRect(color = dragColor.copy(alpha = 0.15f), topLeft = tl, size = sz)
+                    }
                 }
             }
 
