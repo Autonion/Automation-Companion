@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -83,7 +82,7 @@ fun AppNavHost() {
         if (OnboardingPreferences.getInstance(context).hasCompletedOnboarding) ROUTE_HOME else ROUTE_ONBOARDING
     }
     val currentRoute = navBackStackEntry?.destination?.route ?: startDest
-    AppTheme(darkTheme = currentRoute == ROUTE_ONBOARDING || isSystemInDarkTheme()) {
+    AppTheme {
         AppNavigationContent(navController, currentRoute, startDest)
     }
 }
