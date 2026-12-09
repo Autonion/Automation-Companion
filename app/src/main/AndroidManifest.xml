@@ -304,12 +304,9 @@
             android:exported="false" />
 
         <service
-            android:name=".features.semantic_automation.core.SemanticAutomationService"
-            android:enabled="true"
+            android:name=".features.flow_automation.recorder.RecorderProjectionService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property android:name="android.app.property.FOREGROUND_SERVICE_TYPE" android:value="specialUse" />
-        </service>
+            android:foregroundServiceType="mediaProjection" />
 
     </application>
 

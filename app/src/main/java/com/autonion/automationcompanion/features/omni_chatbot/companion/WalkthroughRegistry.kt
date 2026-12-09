@@ -195,48 +195,24 @@ object WalkthroughRegistry {
         "semantic_automation" to WalkthroughScript(
             featureId = "semantic_automation",
             featureName = "Semantic Automation",
-            description = "Natural language automation that carries out multi-step tasks on your device.",
+            description = "Record an app launch and taps in Flow Builder.",
             steps = listOf(
                 WalkthroughStep(
-                    instruction = "Taking you to the Semantic Automation screen…",
+                    instruction = "Open the assisted recorder.",
                     targetRoute = AutomationRoutes.SEMANTIC_AUTOMATION,
                     stepType = StepType.NAVIGATE
                 ),
                 WalkthroughStep(
-                    instruction = "This is the Semantic Automation interface. Here you describe a task in natural language, " +
-                            "and Autonion will carry out the steps to complete your task.",
-                    stepType = StepType.OBSERVE
+                    instruction = "Describe the flow, check the app and control, then open the app.",
+                    stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "First, make sure you have an AI model connected. " +
-                            "Tap the ⚙ (Settings) icon in the top right to open the Model Manager " +
-                            "and connect to your Ollama server or local SLM.",
-                    stepType = StepType.ACTION,
-                    highlightHint = "Settings icon"
+                    instruction = "Choose Find to inspect the screen. Select the control and preview its UI attributes or image crop.",
+                    stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "Now type a command in the input bar at the bottom. For example: " +
-                            "\"search for shoes on Flipkart\" or \"open YouTube and play music\". " +
-                            "The more specific your command, the better the results!",
-                    stepType = StepType.ACTION,
-                    highlightHint = "Input bar"
-                ),
-                WalkthroughStep(
-                    instruction = "After you send a command, watch the Live Status card — it shows " +
-                            "the process in real time: parsing your goal, inspecting the screen, " +
-                            "and performing the requested steps. You can toggle this card with the 👁 icon.",
-                    stepType = StepType.OBSERVE
-                ),
-                WalkthroughStep(
-                    instruction = "If clarification is needed, a prompt will appear with " +
-                            "clickable options. You can also stop the process at any time using the ■ Stop button " +
-                            "in the status card.",
-                    stepType = StepType.OBSERVE
-                ),
-                WalkthroughStep(
-                    instruction = "That's Semantic Automation! It's a powerful natural language tool — " +
-                            "helping you complete multi-step tasks using screen understanding. 💡",
-                    stepType = StepType.OBSERVE
+                    instruction = "Choose Add step to keep the tap. Choose Finish to review and save the flow.",
+                    stepType = StepType.ACTION
                 )
             )
         ),

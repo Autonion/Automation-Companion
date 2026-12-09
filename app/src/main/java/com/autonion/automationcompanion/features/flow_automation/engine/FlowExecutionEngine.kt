@@ -68,7 +68,7 @@ class FlowExecutionEngine(
             return
         }
 
-        val flowContext = FlowContext()
+        val flowContext = FlowContext(graph)
         prefillClipboardReadNodes(graph, flowContext)
         isPaused = false
 

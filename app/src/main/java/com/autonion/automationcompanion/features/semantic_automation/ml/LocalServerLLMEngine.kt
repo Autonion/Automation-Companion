@@ -20,6 +20,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Url
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -41,8 +42,8 @@ private interface OllamaApi {
     suspend fun listModels(): OllamaTagsResponse
 
     /** Chat-style completion with structured output. */
-    @POST("api/chat")
-    suspend fun chat(@Body request: OllamaChatRequest): OllamaChatResponse
+    @POST
+    suspend fun chat(@Body request: OllamaChatRequest, @Url url: String = "api/chat"): OllamaChatResponse
 }
 
 data class OllamaTagsResponse(
@@ -151,6 +152,7 @@ class LocalServerLLMEngine private constructor(
         prefs.edit().putString(PREF_SERVER_URL, cleanUrl).apply()
         _serverUrl.value = cleanUrl
         api = null // Force re-creation on next initialize
+        _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
     }
 
     /**
@@ -454,12 +456,16 @@ class LocalServerLLMEngine private constructor(
      */
     suspend fun chatSimpleJson(
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        expectedServer: String? = null,
+        expectedModel: String? = null
     ): String? = withContext(Dispatchers.IO) {
         val currentApi = api
         val model = selectedModel
 
-        if (currentApi == null || model.isNullOrBlank()) {
+        if (currentApi == null || model.isNullOrBlank() ||
+            (expectedServer != null && expectedServer != serverUrl.value) ||
+            (expectedModel != null && expectedModel != model)) {
             Log.w(TAG, "chatSimpleJson: Server not connected or no model selected")
             return@withContext null
         }
@@ -479,7 +485,9 @@ class LocalServerLLMEngine private constructor(
                     format = "json",
                     options = mapOf("temperature" to 0.1, "num_ctx" to 2048),
                     think = false
-                )
+                ),
+                // Bind screen data to the server named in the recorder disclosure even during a reconnect.
+                url = expectedServer?.let { "${it.trimEnd('/')}/api/chat" } ?: "api/chat"
             )
 
             var content = response.message.content.trim()
@@ -487,11 +495,12 @@ class LocalServerLLMEngine private constructor(
             if (content.contains("</think>")) {
                 content = content.substringAfter("</think>").trim()
             }
-            Log.d(TAG, "chatSimpleJson response (${response.eval_count} tokens): $content")
+            Log.d(TAG, "chatSimpleJson completed (${response.eval_count} tokens)")
 
             if (content.isBlank()) null else content
         } catch (e: Exception) {
-            Log.e(TAG, "chatSimpleJson failed: ${e.javaClass.simpleName}", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "chatSimpleJson failed: ${e.javaClass.simpleName}")
             if (e is java.net.ConnectException || e is java.net.UnknownHostException) {
                 _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
             }

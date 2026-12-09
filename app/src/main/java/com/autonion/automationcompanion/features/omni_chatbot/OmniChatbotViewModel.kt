@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -445,6 +444,12 @@ class OmniChatbotViewModel(
                     forcedIntent = IntentType.CROSS_DEVICE
                 }
 
+                if (forcedIntent == IntentType.DEVICE_AUTOMATION || (forcedIntent == null &&
+                    Regex("""^(?:please\s+)?(?:create|record|build|make)\s+(?:a\s+|an\s+)?(?:automation\s+)?flow\b""",
+                        RegexOption.IGNORE_CASE).containsMatchIn(resolvedPrompt))) {
+                    openRecorder(resolvedPrompt)
+                    return@launch
+                }
                 val result = intentClassifier.classify(resolvedPrompt)
                 val finalIntent = forcedIntent ?: result.intent
                 
@@ -455,9 +460,8 @@ class OmniChatbotViewModel(
 
                 when (finalResult.intent) {
                     IntentType.DIRECT_KEY_ACTION -> handleKeyAction(finalResult)
-                    IntentType.DIRECT_TOGGLE -> handleToggle(finalResult)
+                    IntentType.DIRECT_TOGGLE, IntentType.DEVICE_AUTOMATION -> openRecorder(finalResult.rawPrompt)
                     IntentType.SCHEDULED_ACTION -> handleScheduledAction(finalResult)
-                    IntentType.DEVICE_AUTOMATION -> handleDeviceAutomation(finalResult)
                     IntentType.CROSS_DEVICE -> handleCrossDevice(finalResult)
                     IntentType.FAQ -> handleFAQ(finalResult)
                     IntentType.Q_AND_A -> handleQAndA(finalResult)
@@ -514,26 +518,6 @@ class OmniChatbotViewModel(
                 mode = ResponseMode.SYSTEM
             ))
         }
-    }
-
-    private fun handleToggle(result: IntentResult) {
-        val target = result.entities.toggleTarget ?: "unknown"
-        val desiredState = result.entities.toggleDesiredState
-        val stateStr = when (desiredState) {
-            true -> "on"
-            false -> "off"
-            null -> "toggle"
-        }
-
-        addMessage(OmniChatMessage(
-            text = "🎯 Turning $target $stateStr...",
-            isUser = false,
-            mode = ResponseMode.DIRECT
-        ))
-
-        // Launch semantic automation with the toggle intent pre-parsed
-        // This goes through the SemanticAutomationEngine but with a pre-built goal
-        launchSemanticAutomation(result.rawPrompt)
     }
 
     private fun handleScheduledAction(result: IntentResult) {
@@ -604,7 +588,7 @@ class OmniChatbotViewModel(
 
     fun stopScheduledTask(taskId: String) {
         if (taskId == "semantic_engine") {
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.activeEngine.value?.stop()
+            // Historical messages may still contain a stop widget.
             removeActionWidget(taskId)
             return
         }
@@ -616,124 +600,6 @@ class OmniChatbotViewModel(
             isUser = false,
             mode = ResponseMode.SCHEDULED
         ))
-    }
-
-    private suspend fun handleDeviceAutomation(result: IntentResult) {
-        val mode = _inferenceMode.value
-        val aiReady = when (mode) {
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                llmEngine.connectionStatus.value == ServerConnectionStatus.CONNECTED
-
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API -> {
-                if (cloudApiEngine.connectionStatus.value != CloudApiConnectionStatus.CONNECTED && cloudApiEngine.isConfigured) {
-                    addMessage(OmniChatMessage(
-                        text = "Checking cloud AI connection...",
-                        isUser = false,
-                        mode = ResponseMode.SYSTEM
-                    ))
-                    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                        cloudApiEngine.initialize()
-                    }
-                }
-                cloudApiEngine.connectionStatus.value == CloudApiConnectionStatus.CONNECTED
-            }
-
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM ->
-                true
-        }
-
-        if (!aiReady) {
-            val setupMessage = when (mode) {
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API ->
-                    "Cloud AI is not connected. Open AI settings, verify your API key, endpoint, and model, then try again."
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                    "Ollama is not connected. Start Ollama on your desktop, verify the server URL in settings, then try again."
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM ->
-                    "On-device AI is not ready. Check that the local model is installed and try again."
-            }
-            addMessage(OmniChatMessage(
-                text = setupMessage,
-                isUser = false,
-                mode = ResponseMode.SYSTEM
-            ))
-            return
-        }
-
-        addMessage(OmniChatMessage(
-            text = "🤖 Starting automation agent...",
-            isUser = false,
-            mode = ResponseMode.AGENT,
-            isStreaming = true
-        ))
-
-        launchSemanticAutomation(result.rawPrompt)
-
-        // Observe the service's active engine status to update the chat message
-        viewModelScope.launch {
-            // Wait for the engine to become available (service starts asynchronously)
-            var engine: com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine? = null
-            for (i in 1..20) { // Wait up to 10 seconds
-                engine = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.activeEngine.value
-                if (engine != null) break
-                kotlinx.coroutines.delay(500)
-            }
-            if (engine == null) {
-                updateLastBotMessage(
-                    "⚠️ Automation service didn't start. Check permissions.",
-                    ResponseMode.AGENT
-                )
-                return@launch
-            }
-
-            // Use transformWhile to STOP collecting after a terminal state.
-            // Plain return@collect does NOT cancel StateFlow collection, so the
-            // collector would keep running and see CANCELLED when the service
-            // destroys itself — overwriting the COMPLETED message.
-            engine.status.transformWhile { status ->
-                emit(status)
-                // Continue collecting only while NOT in a terminal state
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.COMPLETED &&
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.FAILED &&
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.CANCELLED
-            }.collect { status ->
-                when (status) {
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.COMPLETED -> {
-                        updateLastBotMessage(
-                            "✅ Automation completed successfully.",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.FAILED -> {
-                        val desc = engine.lastActionDescription.value ?: "Unknown error"
-                        updateLastBotMessage(
-                            "❌ Automation failed: $desc",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.CANCELLED -> {
-                        updateLastBotMessage(
-                            "⏹️ Automation cancelled.",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.EXECUTING_ACTION -> {
-                        val desc = engine.lastActionDescription.value
-                        if (!desc.isNullOrBlank()) {
-                            updateLastBotMessage(
-                                "🤖 $desc",
-                                ResponseMode.AGENT,
-                                actionWidget = ActionWidget.StopButton("semantic_engine"),
-                                streaming = true
-                            )
-                        }
-                    }
-                    else -> { /* Still in progress */ }
-                }
-            }
-        }
     }
 
     private fun handleCrossDevice(result: IntentResult) {
@@ -1264,7 +1130,7 @@ class OmniChatbotViewModel(
         }
     }
 
-    private fun launchSemanticAutomation(command: String) {
+    private fun openRecorder(command: String) {
         try {
             val intent = Intent(
                 context,
@@ -1274,6 +1140,8 @@ class OmniChatbotViewModel(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            addMessage(OmniChatMessage(text = "Opened Flow Builder. Choose the app and confirm each tap to record it.",
+                isUser = false, mode = ResponseMode.SYSTEM))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Failed to launch semantic automation", e)

@@ -106,6 +106,8 @@ class AutomationService : AccessibilityService() {
         val isExcluded = com.autonion.automationcompanion.core.settings.ExclusionManager.isExcluded(packageName)
         val isStrictMode = com.autonion.automationcompanion.core.settings.ExclusionManager.isStrictMode.value
         val info = serviceInfo ?: return
+        val restrictedFlags = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
         
         if (isExcluded) {
             if (isStrictMode) {
@@ -120,9 +122,8 @@ class AutomationService : AccessibilityService() {
             }
 
             // Remove flags that might trigger detection
-            val newFlags = info.flags and 
-                    (android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()) and
-                    (android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv())
+            val newFlags = info.flags and (restrictedFlags or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR).inv()
             
             if (info.flags != newFlags) {
                 Log.i("AutomationService", "Entering restricted mode for excluded app: $packageName")
@@ -130,10 +131,11 @@ class AutomationService : AccessibilityService() {
                 serviceInfo = info
             }
         } else {
-            // Restore default flags if needed
-            if (info.flags != defaultFlags) {
+            // Restore the flags changed for exclusions, preserving a recorder's scoped editor session.
+            val restored = (info.flags and restrictedFlags.inv()) or (defaultFlags and restrictedFlags)
+            if (info.flags != restored) {
                 Log.i("AutomationService", "Restoring full access from $packageName")
-                info.flags = defaultFlags
+                info.flags = restored
                 serviceInfo = info
             }
         }

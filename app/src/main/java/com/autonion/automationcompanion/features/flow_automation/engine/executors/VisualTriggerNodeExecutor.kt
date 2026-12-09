@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.autonion.automationcompanion.core.vision.VisionNativeBridge
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
@@ -41,6 +42,8 @@ class VisualTriggerNodeExecutor(
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val vtNode = node as? VisualTriggerNode
             ?: return NodeResult.Failure("Expected VisualTriggerNode but got ${node::class.simpleName}")
+
+        if (vtNode.recordedImage != null) return RecordedTapRunner.run(vtNode, screenCaptureProvider)
 
         clearMatchOutput(context, vtNode.outputContextKey)
         val provider = screenCaptureProvider

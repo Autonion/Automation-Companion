@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.ScreenCaptureProvider
@@ -48,6 +49,8 @@ class ScreenMLNodeExecutor(
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val mlNode = node as? ScreenMLNode
             ?: return NodeResult.Failure("Expected ScreenMLNode but got ${node::class.simpleName}")
+
+        if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode, chatAfterTap = context.graph?.messageAfterChat(mlNode))
 
         Log.d(TAG, "Screen ML: mode=${mlNode.mode}, outputKey=${mlNode.outputContextKey}")
 

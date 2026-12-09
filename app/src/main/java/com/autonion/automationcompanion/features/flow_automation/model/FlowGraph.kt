@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.model
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedMessage
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -37,6 +38,22 @@ data class FlowGraph(
     fun failureEdge(nodeId: String): FlowEdge? =
         edges.firstOrNull { it.fromNodeId == nodeId && it.isFailurePath }
 
+    /** Only an unambiguous recorded text step can establish that a chat tap has already reached its destination. */
+    internal fun messageAfterChat(row: ScreenMLNode): RecordedMessage? {
+        val selector = row.recordedSelector ?: return null
+        val name = selector.chatRowName ?: return null
+        fun next(node: FlowNode): FlowNode? {
+            val edge = outgoingEdges(node.id).singleOrNull() ?: return null
+            if (edge.isFailurePath || (edge.condition != null && edge.condition !is EdgeCondition.WaitSeconds)) return null
+            return nodeById(edge.toNodeId)
+        }
+        val successor = next(row)
+        val entry = (if (successor is RepeatNode) next(successor) else successor) as? ScreenMLNode ?: return null
+        return entry.recordedMessage?.takeIf {
+            !it.send && it.field == entry.recordedSelector && it.field.packageName == selector.packageName && it.title.label == name
+        }
+    }
+
     /**
      * Return all nodes reachable from the StartNode by following directed edges (BFS).
      * Disconnected / island nodes that have no edge path from Start are excluded.
@@ -66,7 +83,7 @@ data class FlowGraph(
         val capturesScreen = reachable.any {
             it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection())
         }
-        return switchesApps && capturesScreen
+        return (switchesApps && capturesScreen) || reachable.any { it is VisualTriggerNode && it.recordedImage != null }
     }
 
     /** Create an updated copy with a new/replaced node. */

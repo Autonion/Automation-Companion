@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Bug #13 fix: Backed by ConcurrentHashMap for thread safety, since the engine
  * runs on Dispatchers.Default and executors may access context concurrently.
  */
-class FlowContext {
+class FlowContext(val graph: FlowGraph? = null) {
 
     private val store = ConcurrentHashMap<String, Any>()
 

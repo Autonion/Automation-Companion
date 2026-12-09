@@ -314,30 +314,9 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
         }
 
         composable(AutomationRoutes.SEMANTIC_AUTOMATION) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationScreen(
-                onBack = { navController.popBackStack() },
-                onOpenModelManager = { navController.navigate(AutomationRoutes.MODEL_MANAGER) },
-                onStart = { command ->
-                    // Launch the permission-handling Activity with the command
-                    val intent = android.content.Intent(
-                        context,
-                        com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationActivity::class.java
-                    ).apply {
-                        putExtra("command", command)
-                    }
-                    context.startActivity(intent)
-                },
-                onStop = {
-                    val stopIntent = android.content.Intent(
-                        context,
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService::class.java
-                    ).apply {
-                        action = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.ACTION_STOP
-                    }
-                    context.startService(stopIntent)
-                }
-            )
+            com.autonion.automationcompanion.features.flow_automation.recorder.GuidedFlowEditor("") {
+                navController.popBackStack()
+            }
         }
 
         composable(AutomationRoutes.MODEL_MANAGER) {

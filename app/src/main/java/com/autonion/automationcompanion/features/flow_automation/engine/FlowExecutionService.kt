@@ -1,5 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.engine
 
+import com.autonion.automationcompanion.features.flow_automation.model.isRecordedTap
+import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
+import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
+import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -52,6 +56,8 @@ class FlowExecutionService : Service() {
     private lateinit var repository: FlowRepository
     private var screenCaptureProvider: ScreenCaptureProvider? = null
     private var activeFlowId: String? = null
+    private var hasRecordedSteps = false
+    private var currentStep = ""
     private var recoveryStarted = false
 
     // Overlay
@@ -101,6 +107,7 @@ class FlowExecutionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (activeFlowId == flowId && hasRecordedSteps && !isStopping) return START_NOT_STICKY
         activeFlowId = flowId
         recoveryStarted = false
         isStopping = false
@@ -133,15 +140,11 @@ class FlowExecutionService : Service() {
                 }
                 it.start(resultCode, resultData)
             }
-        } else {
-            Log.d(TAG, "No MediaProjection consent — visual trigger and ML nodes will run in degraded mode: resultCode=$resultCode, data=$resultData")
-            DebugLogger.warning(applicationContext, DBG_CATEGORY, "No MediaProjection", "Visual trigger and Screen ML nodes will run in degraded mode", TAG)
         }
 
         // Create the engine with the (possibly null) capture provider
         executionEngine = FlowExecutionEngine(applicationContext, screenCaptureProvider)
 
-        showOverlay()
         startFlowExecution(flowId)
 
         return START_NOT_STICKY
@@ -159,11 +162,19 @@ class FlowExecutionService : Service() {
         Log.d(TAG, "Starting flow execution: ${graph.name}")
         DebugLogger.info(applicationContext, DBG_CATEGORY, "Service Starting Flow", "Loaded flow '${graph.name}' (${graph.nodes.size} nodes, ${graph.edges.size} edges)", TAG)
 
+        val reachable = graph.reachableNodes()
+        if (screenCaptureProvider == null && reachable.any { it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection()) }) {
+            DebugLogger.warning(applicationContext, DBG_CATEGORY, "No MediaProjection", "A reachable step needs screen capture. Run the flow with screen sharing enabled.", TAG)
+        }
+        hasRecordedSteps = reachable.any { it.isRecordedTap() }
+        if (reachable.none { it is VisualTriggerNode && it.recordedImage != null }) showOverlay()
+
         // Observe state changes
         scope.launch {
             executionEngine.state.collect { state ->
                 when (state) {
                     is FlowExecutionState.Running -> {
+                        currentStep = state.currentNodeLabel
                         updateNotification("Running: ${state.currentNodeLabel}")
                         updateOverlayStatus(state.currentNodeLabel)
                         // Bug #15 fix: Broadcast state to ViewModel
@@ -177,19 +188,20 @@ class FlowExecutionService : Service() {
                         DebugLogger.success(applicationContext, DBG_CATEGORY, "Flow Complete", "Flow finished — stopping service", TAG)
                         updateNotification("Flow completed")
                         broadcastState("com.autonion.automationcompanion.flow.STATE_COMPLETED")
-                        stopExecution()
+                        stopExecution(reportStopped = false)
                     }
                     is FlowExecutionState.Error -> {
                         Log.e(TAG, "Flow error: ${state.message}")
                         DebugLogger.error(applicationContext, DBG_CATEGORY, "Flow Error", "Error: ${state.message}", TAG)
+                        if (hasRecordedSteps) android.widget.Toast.makeText(this@FlowExecutionService,
+                            state.message, android.widget.Toast.LENGTH_LONG).show()
                         updateNotification("Error: ${state.message}")
                         broadcastState("com.autonion.automationcompanion.flow.STATE_ERROR") {
                             putExtra("message", state.message)
                         }
-                        stopExecution()
+                        stopExecution(reportStopped = false)
                     }
                     is FlowExecutionState.Stopped -> {
-                        broadcastState("com.autonion.automationcompanion.flow.STATE_STOPPED")
                         stopExecution()
                     }
                     else -> { /* Idle, NodeCompleted — no action needed */ }
@@ -241,6 +253,13 @@ class FlowExecutionService : Service() {
     }
 
     private fun recoverProjection() {
+        if (hasRecordedSteps) {
+            val message = "$currentStep: Screen sharing stopped. Review the flow before running it again."
+            broadcastState("com.autonion.automationcompanion.flow.STATE_ERROR") { putExtra("message", message) }
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+            stopExecution(reportStopped = false)
+            return
+        }
         if (recoveryStarted) return
         val flowId = activeFlowId ?: run {
             Log.e(TAG, "MediaProjection lost without an active flow ID")
@@ -377,9 +396,11 @@ class FlowExecutionService : Service() {
 
     private var isStopping = false
 
-    private fun stopExecution(detachNotification: Boolean = false) {
+    private fun stopExecution(detachNotification: Boolean = false, reportStopped: Boolean = true) {
         if (isStopping) return  // Prevent re-entrant calls
         isStopping = true
+        // Cleanup also puts the engine in Stopped. Preserve the result already shown in the editor.
+        if (reportStopped) broadcastState("com.autonion.automationcompanion.flow.STATE_STOPPED")
         if (::executionEngine.isInitialized) executionEngine.stop()
         screenCaptureProvider?.stop()
         screenCaptureProvider = null
@@ -390,7 +411,7 @@ class FlowExecutionService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::executionEngine.isInitialized) executionEngine.stop()
+        if (!isStopping && ::executionEngine.isInitialized) executionEngine.stop()
         screenCaptureProvider?.stop()
         screenCaptureProvider = null
         removeOverlay()

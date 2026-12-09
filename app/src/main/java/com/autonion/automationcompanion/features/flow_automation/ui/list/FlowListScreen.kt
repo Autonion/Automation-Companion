@@ -64,6 +64,7 @@ fun FlowListScreen(
     onRunFlow: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val draft by viewModel.draft.collectAsState()
     val flows by viewModel.flows.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDark = isSystemInDarkTheme()
@@ -172,7 +173,10 @@ fun FlowListScreen(
             },
             containerColor = Color.Transparent
         ) { padding ->
-            Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+            Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+                draft?.let { recovered ->
+                    TextButton(onClick = { onEditFlow(recovered.id) }) { Text("Resume draft · ${recovered.name}") }
+                }
                 if (flows.isEmpty()) {
                     EmptyFlowState(
                         isDark = isDark,

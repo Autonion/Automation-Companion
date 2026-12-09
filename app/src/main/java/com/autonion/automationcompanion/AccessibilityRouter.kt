@@ -15,6 +15,13 @@ object AccessibilityRouter {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+    /** Invalidate recorder choices without reading event text or the source tree. */
+    @Volatile var windowGeneration: Long = 0
+        private set
+
+    @Volatile var lastWindowChangeMs: Long = 0
+        private set
+
     fun register(feature: AccessibilityFeature) {
         features.add(feature)
         // If service is already connected, notify the new feature immediately
@@ -34,7 +41,7 @@ object AccessibilityRouter {
     fun onServiceDestroyed() {
         connectedServiceRef = null
         _isConnected.value = false
-        features.forEach { it.onServiceDisconnected() }
+        features.toList().forEach { it.onServiceDisconnected() }
     }
     
     fun isServiceConnected(): Boolean = connectedServiceRef?.get() != null
@@ -42,6 +49,10 @@ object AccessibilityRouter {
     fun getService(): AccessibilityService? = connectedServiceRef?.get()
 
     fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName != service.packageName) {
+            windowGeneration++
+            lastWindowChangeMs = android.os.SystemClock.uptimeMillis()
+        }
         features.forEach { it.onEvent(service, event) }
     }
 }

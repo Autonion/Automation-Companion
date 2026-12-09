@@ -1,5 +1,10 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderOverlay
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
+import com.autonion.automationcompanion.features.flow_automation.recorder.MessageRecording
+import com.autonion.automationcompanion.features.flow_automation.recorder.SearchRecording
+import com.autonion.automationcompanion.AccessibilityRouter
 import android.app.Application
 import android.content.Intent
 import android.util.Log
@@ -43,7 +48,13 @@ data class FlowEditorState(
     val canRedo: Boolean = false
 )
 
-class FlowEditorViewModel(application: Application) : AndroidViewModel(application) {
+class FlowEditorViewModel(application: Application, private val savedState: androidx.lifecycle.SavedStateHandle) : AndroidViewModel(application) {
+
+    private var initialized = false
+    internal var recordingDraft = false
+        private set
+    internal var recorder: RecorderOverlay? = null
+        private set
 
     private val repository = FlowRepository(application)
     private var screenCaptureProvider: ScreenCaptureProvider? = null
@@ -60,6 +71,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
     /** Validation errors to display before running a flow. Empty = valid. */
     private val _validationErrors = MutableStateFlow<List<String>>(emptyList())
     val validationErrors: StateFlow<List<String>> = _validationErrors.asStateFlow()
+
+    fun dismissExecutionError() { _executionState.value = FlowExecutionState.Idle }
 
     fun clearValidationErrors() { _validationErrors.value = emptyList() }
 
@@ -132,6 +145,8 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(getApplication<Application>()).unregisterReceiver(overlayReceiver)
         androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(getApplication<Application>()).unregisterReceiver(serviceStateReceiver)
+        closeRecorder()
+        if (initialized) repository.pruneRecordedCrops(state.value.graph.id)
         screenCaptureProvider?.stop()
         super.onCleared()
     }
@@ -164,6 +179,7 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
                 canRedo = redoStack.isNotEmpty()
             )
         }
+        checkpointRecorder()
         Log.d(TAG, "Undo: stack=${undoStack.size}, redo=${redoStack.size}")
     }
 
@@ -179,10 +195,117 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
                 canRedo = redoStack.isNotEmpty()
             )
         }
+        checkpointRecorder()
         Log.d(TAG, "Redo: stack=${undoStack.size}, redo=${redoStack.size}")
     }
 
     // ─── Graph Loading ───────────────────────────────────────────────────
+
+    fun initialize(flowId: String) {
+        if (initialized) return
+        initialized = true
+        val id = savedState.get<String>("graphId") ?: flowId
+        val draft = repository.draft(id)
+        when {
+            draft != null -> {
+                recordingDraft = true
+                _state.update { it.copy(graph = draft, isDirty = true) }
+            }
+            id != "new" && repository.exists(id) -> loadFlow(id)
+            else -> createNewFlow("Untitled Flow")
+        }
+        savedState["graphId"] = state.value.graph.id
+    }
+
+    fun checkpointRecorder() {
+        if (recordingDraft && state.value.isDirty) repository.checkpoint(state.value.graph)
+    }
+
+    fun closeRecorder() {
+        recorder?.close()
+        recorder = null
+    }
+
+    internal fun beginRecording(activity: android.app.Activity, pkg: String, hint: String, insertion: String,
+                                replace: Boolean, model: RecorderModel? = null, targets: List<String> = emptyList(),
+                                message: MessageRecording? = null, search: SearchRecording? = null) {
+        check(recorder == null) { "A recording is already open." }
+        val service = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility to record." }
+        val intent = checkNotNull(activity.packageManager.getLaunchIntentForPackage(pkg)) { "Choose a launchable app." }
+        val graph = state.value.graph
+        if (message != null) {
+            check(!replace) { "Append the message sequence at the end of a flow." }
+            val visited = mutableSetOf<String>()
+            fun insideRepeat(id: String): Boolean = visited.add(id) && (graph.nodeById(id) is RepeatNode ||
+                graph.edges.any { it.toNodeId == id && insideRepeat(it.fromNodeId) })
+            check(!insideRepeat(insertion)) {
+                "Choose an endpoint outside the existing Repeat so the flow sends the number of messages you selected."
+            }
+        }
+        val start = checkNotNull(graph.findStartNode())
+        var anchor = insertion
+        var replacing = replace
+        var messageFieldId: String? = null
+        val task = activity.taskId
+        val overlay = RecorderOverlay(service, pkg, hint, graph.id, model, targets, message, search, onAdd = { new ->
+            val current = state.value.graph
+            val previous = checkNotNull(current.nodeById(anchor)) { "The insertion point was removed." }
+            check(current.id == graph.id && current.findStartNode()?.appPackageName == pkg) { "The draft changed." }
+            check(if (replacing) previous.isRecordedTap() else current.outgoingEdges(anchor).isEmpty()) {
+                "Choose a new insertion point in the editor."
+            }
+            val operation = (new as? ScreenMLNode)?.recordedMessage
+            val reserveLoop = message != null && message.count != 1 && operation?.send == false
+            val spacing = if (reserveLoop) 460f else 230f
+            val pos = if (replacing) previous.position else previous.position.copy(y = previous.position.y + spacing)
+            val stepId = if (replacing) anchor else new.id
+            val label = if (replacing) previous.label else "${new.label} ${current.nodes.count { it.isRecordedTap() } + 1}"
+            val step = when (new) {
+                is ScreenMLNode -> new.copy(id = stepId, position = pos, label = label)
+                is VisualTriggerNode -> new.copy(id = stepId, position = pos, label = label)
+                else -> error("Unsupported recorder operation")
+            }
+            val changed = current.withNode(step)
+            // Both app launch and a navigation tap can return before the destination draws its controls.
+            // Keep the settling time visible and editable on the guided flow's edges.
+            val pause = if (model != null && (previous is StartNode || previous.isRecordedTap())) {
+                EdgeCondition.WaitSeconds(1f)
+            } else null
+            var next = if (replacing) changed else changed.withEdge(FlowEdge(fromNodeId = anchor, toNodeId = stepId,
+                condition = if (operation?.send == true) null else pause))
+            // A partially recorded draft must never contain an active loop around text entry alone.
+            if (message != null && message.count != 1 && operation?.send == true) {
+                val field = checkNotNull(current.nodeById(requireNotNull(messageFieldId))) { "The recorded field was removed." }
+                val incoming = current.edges.single { it.toNodeId == field.id }
+                val loop = RepeatNode(position = field.position.copy(y = field.position.y - 230f),
+                    label = "Repeat message", repeatCount = message.count, delayBetweenMs = message.intervalMs)
+                next = next.withNode(loop).withEdge(incoming.copy(toNodeId = loop.id))
+                    .withEdge(FlowEdge(fromNodeId = loop.id, toNodeId = field.id))
+            }
+            repository.checkpoint(next)
+            pushUndo()
+            _state.update { it.copy(graph = next, isDirty = true) }
+            anchor = stepId
+            if (operation?.send == false) messageFieldId = stepId
+            replacing = false
+        }, onFinish = {
+            recorder = null
+            val manager = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
+            @Suppress("DEPRECATION")
+            manager.appTasks.firstOrNull { it.taskInfo?.id == task }?.moveToFront()
+        })
+        overlay.show()
+        try {
+            activity.startActivity(intent)
+            val next = if (start.appPackageName != pkg) graph.withNode(start.copy(appPackageName = pkg)) else graph
+            repository.checkpoint(next)
+            if (next != graph) pushUndo()
+            _state.update { it.copy(graph = next, isDirty = true, showNodeConfig = false) }
+            recordingDraft = true
+            recorder = overlay
+            overlay.onAppOpened()
+        } catch (e: Exception) { overlay.close(); throw e }
+    }
 
     fun loadFlow(flowId: String) {
         val graph = repository.load(flowId) ?: return
@@ -207,6 +330,7 @@ class FlowEditorViewModel(application: Application) : AndroidViewModel(applicati
         val graph = _state.value.graph
         val saved = repository.save(graph)
         _state.update { it.copy(graph = saved, isDirty = false) }
+        repository.clearDraft(graph.id)
         Log.d(TAG, "Flow saved: ${graph.name}")
     }
 

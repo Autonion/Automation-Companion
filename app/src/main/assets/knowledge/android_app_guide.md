@@ -9,7 +9,7 @@ Autonion Automation Companion is an Android application that enables intelligent
 Autonion has 8 core features. Here is a complete list:
 
 1. Omni-Chat (Unified Chatbot Interface) - The main interaction point. Accessible via the floating action button (FAB). Routes commands to the appropriate engine using on-device NLU.
-2. Semantic Automation - Smart multi-step task execution powered by LLM. Uses a step-by-step automation loop to interact with device UI. Supports Server LLM (Ollama), On-Device SLM (GGUF), and Cloud API inference modes.
+2. Semantic Automation - Guided flow recording with the model selected in Omni-Chat.
 3. Cross-Device Automation - Send commands from Android to a desktop computer with secure OTP-based pairing. Includes remote Desktop Flow triggering, clipboard sync, and rule-based automation. Requires the Autonion Desktop Agent (github.com/Autonion/Autonion-Agent).
 4. Gesture Recording and Playback - Record touch interactions (taps, swipes, long presses, drags) and replay them automatically. Coordinate-based replay.
 5. Flow Builder - Visual drag-and-drop automation workflow builder. Create flows with triggers, actions, conditions, and connections. Includes Screen Understanding nodes with YOLO+UI attribute, UI attribute-only, and OCR modes.
@@ -69,49 +69,14 @@ LLM settings inside Omni-Chat:
 - The connection auto-reconnects when the chat is reopened.
 
 ### Semantic Automation
-The AI-powered automation engine that understands natural language commands and helps you execute complex multi-step tasks on your device.
 
-How the Semantic Automation Engine works in detail:
-1. Goal Parsing: Your natural language command (e.g., "search for shoes under 2000 on Flipkart") is sent to the LLM. The LLM extracts structured data: the task type (search, open, enable, etc.), the target app (Flipkart), the search query (shoes under 2000), and the domain (flipkart.com).
-2. Pre-Actions: The engine launches the target app or opens system settings. If the target app is not installed, a dialog asks you to choose between Play Store, Browser fallback, or Cancel.
-3. Screen Loop (the Automation Loop): This is the core automation cycle that repeats up to 50 iterations:
-   - Step A: Capture the current screen via screenshot.
-   - Step B: Build a ScreenUIState from the accessibility tree. Elements include buttons, text fields, labels with their names, types, and bounding boxes. When a browser with the extension is active, DOM elements are used instead.
-   - Step C: Compare with the previous UI state for post-action verification. If the screen has not changed after an action, it counts as a failure.
-   - Step D: Determine the next step using a multi-tier fallback system (see Action Matching below).
-   - Step E: Perform the selected action (click, type, scroll, press key, finish).
-   - Step F: Wait 2.5 seconds for the screen to settle, then repeat.
-4. Completion: The loop stops when a FINISH action is reached, when the user cancels, or when max iterations (50) are reached.
+Semantic Automation opens assisted recording in Flow Builder on Android 14 and later. Choose an on-device model, an Ollama server, or a cloud model in Omni-Chat settings. Enter “Open YouTube and go to Shorts” and choose **Ask assistant**. Review the proposed app and ordered targets, edit them if needed, then confirm the app launch and first search.
 
-Action matching (multi-tier fallback):
-The engine tries these matching tiers in order until one succeeds:
-- Tier 0: Deterministic Task Planner - handles standard flows (search, play) without the LLM. Reserved for common patterns.
-- Tier 1 (Server LLM mode): Ollama server via REST API. Sends a system prompt, user prompt with screen elements, and step history. Receives structured JSON with the action type, target element index, and input text.
-- Tier 1 (Cloud API mode): Cloud LLM via OpenAI-compatible API. Supports OpenAI (GPT-4o), Google Gemini, Groq, DeepSeek, Mistral, Together AI, OpenRouter, Ollama Cloud, or any custom OpenAI-compatible endpoint. Same prompt format as Server LLM.
-- Tier 1 (Local SLM mode): On-device GGUF model (Qwen 2.5, Phi-3.5, Llama 3.2, Gemma 4, etc.) or legacy MediaPipe model. Runs directly on phone with no network. Slower than server/cloud but fully offline.
-- Tier 2: TFLite ML Model. A lightweight classification model for fast predictions. Biased toward common actions.
-- Tier 3: Rule-based heuristic fallback. Looks for keyword matches in element names (e.g., "search" -> click on search bar).
+The assistant highlights one control at a time. **Save, tap and continue** records the approved tap, tries it once and searches the resulting screen. If you perform a saved step yourself, choose **I completed this step · continue**. If the control is missing, you can describe it differently, show the assistant a visible control, or record an intermediate tap to reach it. **Remember this control** lets the recorder recognize a unique match in the same app on this device. You can forget those corrections in recorder setup.
 
-Safety features:
-- Anti-loop detection prevents the engine from typing the same text twice. Instead it will press Enter to submit.
-- Wrong-app detection checks if the foreground app matches the target. If not, it presses Back to return.
-- Maximum consecutive failure limit (3 failures) triggers an escape scroll to try to recover.
-- Maximum iteration limit (50) prevents infinite loops.
-- Users can stop automation anytime via the Stop button in Omni-Chat or the notification.
+For a message, review its text and repeat settings, open the app, then enter a chat name or choose a visible chat. The assistant locates the editable field and Send one at a time. You can try entering the text during recording. Saving Send adds it to the graph. Press **Run** to send. A repeating flow opens the recipient once, then repeats text entry and Send with the chosen delay between iterations. Replay checks the recorded chat title and draft.
 
-Supported command types:
-- Open apps: "open settings", "launch YouTube"
-- Search in apps: "search for shoes under 2000 on Flipkart", "find restaurants on Zomato"
-- Toggle settings: "turn off wifi", "enable bluetooth", "disable do not disturb"
-- Play media: "play music on Spotify"
-- Navigate within apps: "go to Instagram"
-- Multi-step tasks: "open WhatsApp and send message to Mom"
-- Web tasks: "search shoes on Amazon" (uses browser + extension)
-
-Requirements for Semantic Automation:
-- The Accessibility Service must be enabled in Android Settings > Accessibility > Autonion
-- At least one AI inference source must be configured: Server LLM (Ollama on your local network), Cloud API (any supported provider with an API key), or On-Device SLM (a downloaded GGUF model on your phone)
-- A compatible browser with the Autonion extension is needed for web automation tasks (Kiwi Browser, Lemur Browser, or Firefox Nightly are supported)
+Server and cloud modes disclose which control labels and context they send. Screenshots and image crops stay on the device. Saved flows replay locally with the model disconnected.
 
 ### NLU Intent Classifier (How Commands Are Routed)
 The Intent Classifier is the brain that decides what to do with every user message. It runs entirely on-device with no network calls.
@@ -123,9 +88,9 @@ Classification tiers:
 
 Intent types:
 - DIRECT_KEY_ACTION: Press a specific key or type text. Examples: "press enter", "type hello world"
-- DIRECT_TOGGLE: Turn a system setting on or off. Examples: "turn off wifi", "enable bluetooth"
+- DIRECT_TOGGLE: Open the guided recorder with the original toggle request.
 - SCHEDULED_ACTION: Repeat an action on a timer. Examples: "click next every 1 minute", "press space 5 times"
-- DEVICE_AUTOMATION: Complex on-device task using Semantic Automation. Examples: "search shoes on Flipkart", "open settings and enable dark mode"
+- DEVICE_AUTOMATION: Open the guided recorder with a task such as "open YouTube and go to Shorts".
 - CROSS_DEVICE: Command targeted at the desktop computer. Examples: "on my laptop open chrome", "on desktop open notepad"
 - FAQ: Question that matches the FAQ database. Detected via semantic similarity.
 - Q_AND_A: General knowledge question answered via RAG or LLM. Examples: "what features does this app have?", "how to set up Ollama?"
@@ -439,7 +404,7 @@ The FAQ Browser provides instant static answers for 150+ common questions. You c
 4. The Accessibility Service may disconnect due to battery optimization. See the Troubleshooting section below.
 
 ### Ollama Setup (for AI features)
-Ollama is a local LLM server that powers all AI features. You need this for Semantic Automation and enhanced Q&A answers.
+Ollama is a local LLM server that powers all AI features. Ollama is one option for enhanced Q&A answers.
 
 1. Install Ollama from https://ollama.ai on your PC (Windows, Mac, or Linux).
 2. Open a terminal and pull a model: ollama pull qwen3.5:4b (fast, about 3GB) or ollama pull qwen3.5:7b (more accurate, about 4GB).
@@ -477,7 +442,7 @@ Supported Cloud API providers:
 - Custom: Any OpenAI-compatible endpoint. Enter your own base URL.
 
 Step-by-step Cloud API setup:
-1. Open the AI Engine Hub: From the home screen, go to Semantic Automation and tap the gear/SLM Hub icon.
+1. Open the AI Engine Hub: Open Omni-Chat settings and choose the on-device inference mode.
 2. Switch to Cloud API mode: In the "Inference Engine" section, tap "Cloud API".
 3. A privacy disclaimer will appear since Cloud API sends screen data to external servers. Read and accept to proceed.
 4. Select your provider: Choose from the list of supported providers.
@@ -492,14 +457,14 @@ Important: Cloud API sends screen element data to external servers. This is the 
 To run AI models directly on your Android phone without any server, you can install an on-device Small Language Model (SLM). This is called Local SLM mode and it runs entirely on your phone with no network connection needed. The app supports two model formats: GGUF (via llama.cpp) and MediaPipe (.bin/.task).
 
 Step-by-step guide to install an SLM model on your mobile device:
-1. Open the AI Engine Hub: From the home screen, go to Semantic Automation and tap the gear/SLM Hub icon in the top-right corner. Alternatively, open Omni-Chat settings (gear icon in chat header) and switch to "On-Device SLM" mode to see instructions.
+1. Open the AI Engine Hub: Open Omni-Chat settings and switch to On-Device SLM.
 2. Check your device hardware: The AI Engine Hub shows your device's total RAM. Models require a minimum amount of RAM to run. 3B models need at least 4GB RAM. 7B models need at least 8GB RAM.
 3. Browse the model catalog: The AI Engine Hub lists available models with their size, RAM requirements, quantization type, and format (GGUF or MediaPipe). Models marked as "Recommended for your device" are the best fit for your hardware.
 4. Download the model file: Tap the "Download" button on a compatible model. For GGUF models, this opens HuggingFace where you can download the .gguf file. For MediaPipe models, this opens Kaggle. Download the model file to your phone's storage.
 5. Import the model: Go back to the AI Engine Hub in the app. Scroll down to the "Installed Models" section and tap "Import .gguf / .bin". Use the file picker to select the downloaded file. The app validates the file (for GGUF, it checks the magic header) and copies it into its internal storage.
 6. Set the model as active: After import, the model appears in the "Installed Models" list with a GGUF or TFLite format badge. Tap on it to set it as the active model. It will show an "ACTIVE" badge.
 7. Switch to On-Device SLM mode: In the "Inference Engine" section at the top of the AI Engine Hub, tap "On-Device SLM" to switch from Server LLM or Cloud API to local inference.
-8. Start using it: The SLM model is now ready. Go to Omni-Chat or Semantic Automation and give a command. The on-device model will process it locally.
+8. Start using it: The SLM model is now ready. Ask a question in Omni-Chat. The on-device model will process it locally.
 
 Available GGUF models (recommended):
 - Qwen 2.5 3B Instruct (Q4_K_M): Fast and capable. Best balance of speed and quality. About 2GB download from HuggingFace.

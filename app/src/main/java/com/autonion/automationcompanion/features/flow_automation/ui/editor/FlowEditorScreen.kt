@@ -62,9 +62,29 @@ import kotlinx.coroutines.delay
 @Composable
 fun FlowEditorScreen(
     viewModel: FlowEditorViewModel,
+    initialRecorderPrompt: String? = null,
     onBack: () -> Unit
 ) {
     val state by viewModel.state.collectAsState()
+    var showRecorder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialRecorderPrompt != null) }
+    var replaceId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val activity = androidx.activity.compose.LocalActivity.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner, viewModel) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.checkpointRecorder()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.closeRecorder()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if (activity?.isChangingConfigurations != true) viewModel.closeRecorder()
+        }
+    }
+    if (showRecorder) {
+        com.autonion.automationcompanion.features.flow_automation.recorder.RecorderSetup(
+            viewModel, initialRecorderPrompt.orEmpty(), replaceId) { showRecorder = false }
+    }
     val execState by viewModel.executionState.collectAsState()
     val isExecuting = execState is FlowExecutionState.Running
     val validationErrors by viewModel.validationErrors.collectAsState()
@@ -113,6 +133,11 @@ fun FlowEditorScreen(
         } else {
             android.widget.Toast.makeText(context, "Screen record permission is needed to run Vision and AI nodes", android.widget.Toast.LENGTH_LONG).show()
         }
+    }
+
+    BackHandler(enabled = viewModel.recordingDraft && !showRecorder && !state.showEdgeConfig && !state.showNodeConfig && !state.showNodePalette) {
+        if (state.isDirty) viewModel.saveFlow()
+        onBack()
     }
 
     // ── BackHandler: dismiss panels before exiting ──
@@ -431,6 +456,7 @@ fun FlowEditorScreen(
                                 viewModel.launchOverlayForNode(node)
                             }
                         },
+                        onRecordAgain = { replaceId = selectedNode.id; showRecorder = true },
                         onDone = { viewModel.finishNodeConfig(selectedNode.id) }
                     )
                 }
@@ -470,6 +496,9 @@ fun FlowEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.End
             ) {
+                if (!isExecuting) {
+                    FilledTonalButton(onClick = { replaceId = null; showRecorder = true }) { Text("Record with assistance") }
+                }
                 // Execute / Stop
                 FloatingActionButton(
                     onClick = {
@@ -571,6 +600,12 @@ fun FlowEditorScreen(
     )
 
     // ── Flow Validation Error Dialog ──
+    (execState as? FlowExecutionState.Error)?.let { error ->
+        AlertDialog(onDismissRequest = viewModel::dismissExecutionError, title = { Text("Flow stopped") },
+            text = { Text(error.message) }, confirmButton = {
+                TextButton(onClick = viewModel::dismissExecutionError) { Text("Review graph") }
+            })
+    }
     if (validationErrors.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { viewModel.clearValidationErrors() },

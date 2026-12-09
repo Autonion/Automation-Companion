@@ -27,6 +27,9 @@ internal class FlowGraphTraversal(
             pass?.visited?.add(node.id)
             val edges = graph.outgoingEdges(node.id)
             val result = executeWithRetries(node, edges)
+            if (result is NodeResult.Failure && node.isRecordedTap()) {
+                return FlowExecutionState.Error(node.id, "${node.label}: ${result.reason}")
+            }
             val edge = when (result) {
                 NodeResult.Success -> EdgeConditionEvaluator.resolveNextEdge(edges, context)
                 is NodeResult.NoImageMatch -> noMatchEdge(edges, result.contextKey)
@@ -66,7 +69,7 @@ internal class FlowGraphTraversal(
         while (true) {
             currentCoroutineContext().ensureActive()
             val result = executeNode(node)
-            if (result == NodeResult.Success || retry == null || retries >= retry.maxAttempts) return result
+            if (node.isRecordedTap() || result == NodeResult.Success || retry == null || retries >= retry.maxAttempts) return result
             retries++
             onRetry(node, retries, retry.maxAttempts)
             delay(retry.delayMs)

@@ -99,11 +99,7 @@ fun FlowBuilderMainScreen(
 
             // Load or create
             LaunchedEffect(flowId) {
-                if (flowId == "new") {
-                    editorViewModel.createNewFlow("Untitled Flow")
-                } else {
-                    editorViewModel.loadFlow(flowId)
-                }
+                editorViewModel.initialize(flowId)
             }
 
             FlowEditorScreen(

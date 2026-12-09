@@ -275,7 +275,7 @@ private fun CompactHomeLayout(
             StaggeredEntry(index = 6) {
                 ListCard(
                     title = "Semantic Automation",
-                    description = "Natural language automation — describe a task and run the requested steps.",
+                    description = "Describe a flow and record the taps you choose.",
                     icon = Icons.Default.AutoAwesome,
                     iconColor = Color.White,
                     iconContainerColor = AccentOrange,
@@ -468,7 +468,7 @@ private fun MediumHomeLayout(
             StaggeredEntry(index = 4) {
                 GridCard(
                     title = "Semantic Automation",
-                    description = "Natural language automation — describe a task and run the requested steps.",
+                    description = "Describe a flow and record the taps you choose.",
                     icon = Icons.Default.AutoAwesome,
                     iconColor = Color.White,
                     iconContainerColor = AccentOrange,
@@ -668,7 +668,7 @@ private fun ExpandedHomeLayout(
                 StaggeredEntry(index = 4) {
                     GridCard(
                         title = "Semantic Automation",
-                        description = "Describe a task and run the requested steps.",
+                        description = "Describe a flow and record the taps you choose.",
                         icon = Icons.Default.AutoAwesome,
                         iconColor = Color.White,
                         iconContainerColor = AccentOrange,

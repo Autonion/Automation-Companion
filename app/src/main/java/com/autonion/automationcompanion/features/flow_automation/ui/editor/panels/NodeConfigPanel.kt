@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor.panels
 
+import androidx.compose.ui.graphics.asImageBitmap
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedVisibility
@@ -44,6 +45,7 @@ fun NodeConfigPanel(
     onDeleteNode: () -> Unit,
     onLaunchOverlay: (FlowNode) -> Unit,
     onDone: () -> Unit,
+    onRecordAgain: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
@@ -137,7 +139,29 @@ fun NodeConfigPanel(
             Spacer(Modifier.height(12.dp))
 
             // Type-specific fields
-            when (node) {
+            if (node.isRecordedTap()) {
+                val target = when (node) {
+                    is ScreenMLNode -> node.recordedSelector?.let { selector ->
+                        listOfNotNull(selector.packageName, selector.title, selector.role, selector.resourceId, selector.parentId)
+                            .joinToString("\n")
+                    }
+                    is VisualTriggerNode -> node.recordedImage?.let {
+                        "Exact image match in ${it.packageName}\nSearch region (${node.searchRegionX}, ${node.searchRegionY}), ${node.searchRegionWidth} × ${node.searchRegionHeight}"
+                    }
+                    else -> null
+                }
+                Text(target.orEmpty(), color = editorColors.panelText)
+                val message = (node as? ScreenMLNode)?.recordedMessage
+                (node as? ScreenMLNode)?.recordedSearchQuery?.let { Text("Enter and submit search query “$it”") }
+                if (message != null) Text(
+                    (if (message.send) "Send" else "Enter") + " “${message.text}” in the chat “${message.title.label}”.",
+                    color = editorColors.panelText)
+                if (node is VisualTriggerNode) {
+                    val bitmap = remember(node.templateImagePath) { android.graphics.BitmapFactory.decodeFile(node.templateImagePath) }
+                    bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "Saved crop", Modifier.heightIn(max = 96.dp)) }
+                }
+                if (onRecordAgain != null && message == null) TextButton(onClick = onRecordAgain) { Text("Re-record tap") }
+            } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
                 is GestureNode -> GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is VisualTriggerNode -> VisualTriggerNodeConfig(node, onUpdateNode, onLaunchOverlay)
@@ -173,10 +197,27 @@ fun NodeConfigPanel(
 /**
  * Data class for an installed app's info used in the picker.
  */
-private data class AppItem(
+internal data class AppItem(
     val appName: String,
     val packageName: String
 )
+
+internal fun installedLaunchApps(context: android.content.Context): List<AppItem> {
+    val pm = context.packageManager
+    val mainIntent = android.content.Intent(android.content.Intent.ACTION_MAIN, null).apply {
+        addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    }
+    return pm.queryIntentActivities(mainIntent, 0)
+        .mapNotNull { resolveInfo ->
+            val pkgName = resolveInfo.activityInfo.packageName
+            val appName = resolveInfo.loadLabel(pm).toString()
+            // Exclude self
+            if (pkgName == context.packageName) null
+            else AppItem(appName, pkgName)
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.appName.lowercase() }
+}
 
 /**
  * Searchable app picker dropdown using ExposedDropdownMenuBox.
@@ -194,22 +235,7 @@ private fun AppPickerDropdown(
     val isDark = isSystemInDarkTheme()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val context = LocalContext.current
-    val installedApps = remember {
-        val pm = context.packageManager
-        val mainIntent = android.content.Intent(android.content.Intent.ACTION_MAIN, null).apply {
-            addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-        }
-        pm.queryIntentActivities(mainIntent, 0)
-            .mapNotNull { resolveInfo ->
-                val pkgName = resolveInfo.activityInfo.packageName
-                val appName = resolveInfo.loadLabel(pm).toString()
-                // Exclude self
-                if (pkgName == context.packageName) null
-                else AppItem(appName, pkgName)
-            }
-            .distinctBy { it.packageName }
-            .sortedBy { it.appName.lowercase() }
-    }
+    val installedApps = remember { installedLaunchApps(context) }
 
     var expanded by remember { mutableStateOf(false) }
     var searchQuery by remember(selectedPackage) {

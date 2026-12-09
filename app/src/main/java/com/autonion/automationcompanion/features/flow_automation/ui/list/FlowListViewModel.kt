@@ -21,7 +21,11 @@ class FlowListViewModel(application: Application) : AndroidViewModel(application
     private val _flows = MutableStateFlow<List<FlowGraph>>(emptyList())
     val flows: StateFlow<List<FlowGraph>> = _flows.asStateFlow()
 
+    private val _draft = MutableStateFlow<FlowGraph?>(null)
+    val draft = _draft.asStateFlow()
+
     fun refresh() {
+        _draft.value = repository.latestDraft()
         _flows.value = repository.listAll()
     }
 

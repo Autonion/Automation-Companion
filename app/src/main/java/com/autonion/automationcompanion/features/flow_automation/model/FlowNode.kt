@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.model
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedImage
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSelector
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -182,7 +184,8 @@ data class VisualTriggerNode(
     val searchRegionHeight: Int = 0,
     val outputContextKey: String = "match_result",
     /** Serialized VisionPreset JSON with regions and actions. */
-    val visionPresetJson: String = ""
+    val visionPresetJson: String = "",
+    val recordedImage: RecordedImage? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }
@@ -215,7 +218,11 @@ data class ScreenMLNode(
     /** Serialized automation steps JSON from CaptureEditor. */
     val automationStepsJson: String = "",
     /** Path to captured screenshot used during configuration. */
-    val captureImagePath: String = ""
+    val captureImagePath: String = "",
+    val recordedSelector: RecordedSelector? = null,
+    val recordedMessage: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedMessage? = null,
+    val recordedSearchQuery: String? = null,
+    val recordedSearchResult: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
@@ -333,7 +340,7 @@ data class InputNode(
 fun FlowNode.configurationWarning(): String? {
     return when (this) {
         is LaunchAppNode -> if (appPackageName.isBlank()) "No app selected" else null
-        is ScreenMLNode -> if (automationStepsJson.isBlank()) "No screen elements captured" else null
+        is ScreenMLNode -> if (recordedSelector == null && automationStepsJson.isBlank()) "No screen elements captured" else null
         is VisualTriggerNode -> if (visionPresetJson.isBlank() && templateImagePath.isBlank()) "No image template captured" else null
         is GestureNode -> if (recordedActionsJson.isBlank()) "No gesture recorded" else null
         is InputNode -> {
@@ -343,6 +350,9 @@ fun FlowNode.configurationWarning(): String? {
         else -> null
     }
 }
+
+fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null) ||
+    (this is VisualTriggerNode && recordedImage != null)
 
 fun FlowNode.isConfigured(): Boolean = configurationWarning() == null
 

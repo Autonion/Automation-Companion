@@ -348,14 +348,19 @@ class CloudApiLLMEngine private constructor(
      */
     suspend fun chatSimpleJson(
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        destination: String = baseUrl,
+        selectedModel: String = modelName,
+        maxTokens: Int = 512
     ): String? = withContext(Dispatchers.IO) {
         sendChatRequest(
             systemPrompt = "$systemPrompt\n\nReturn only valid JSON. Do not return markdown or comments outside the JSON object.",
             userPrompt = userPrompt,
             jsonMode = true,
-            maxTokens = 512,
-            temperature = 0.1
+            maxTokens = maxTokens,
+            temperature = 0.1,
+            destination = destination,
+            selectedModel = selectedModel
         )
     }
 
@@ -462,9 +467,13 @@ class CloudApiLLMEngine private constructor(
         userPrompt: String,
         jsonMode: Boolean,
         maxTokens: Int,
-        temperature: Double
+        temperature: Double,
+        destination: String = baseUrl,
+        selectedModel: String = modelName
     ): String? = withContext(Dispatchers.IO) {
-        if (!isConfigured) {
+        val key = apiKey
+        if (key.isBlank() || destination.isBlank() || selectedModel.isBlank() ||
+            baseUrl != destination || modelName != selectedModel) {
             Log.w(TAG, "Cloud API not configured")
             return@withContext null
         }
@@ -485,7 +494,7 @@ class CloudApiLLMEngine private constructor(
             })
 
             val body = JSONObject().apply {
-                put("model", modelName)
+                put("model", selectedModel)
                 put("messages", messagesArray)
                 put("max_tokens", maxTokens)
                 put("temperature", temperature)
@@ -497,8 +506,8 @@ class CloudApiLLMEngine private constructor(
             }
 
             val request = Request.Builder()
-                .url(baseUrl)
-                .addHeader("Authorization", "Bearer $apiKey")
+                .url(destination)
+                .addHeader("Authorization", "Bearer $key")
                 .addHeader("Content-Type", "application/json")
                 .post(body.toString().toRequestBody(jsonMediaType))
                 .build()
@@ -508,11 +517,7 @@ class CloudApiLLMEngine private constructor(
             val elapsed = System.currentTimeMillis() - startTime
 
             if (!response.isSuccessful) {
-                val errMsg = try {
-                    JSONObject(responseBody).optJSONObject("error")?.optString("message")
-                        ?: "HTTP ${response.code}"
-                } catch (_: Exception) { "HTTP ${response.code}" }
-                Log.e(TAG, "API error in ${elapsed}ms: $errMsg")
+                Log.e(TAG, "API error in ${elapsed}ms: HTTP ${response.code}")
 
                 // Auto-disconnect on auth errors
                 if (response.code == 401 || response.code == 403) {
@@ -547,7 +552,8 @@ class CloudApiLLMEngine private constructor(
             _errorMessage.value = "Request timed out"
             null
         } catch (e: Exception) {
-            Log.e(TAG, "Cloud API request failed: ${e.javaClass.simpleName}", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "Cloud API request failed: ${e.javaClass.simpleName}")
             null
         }
     }
