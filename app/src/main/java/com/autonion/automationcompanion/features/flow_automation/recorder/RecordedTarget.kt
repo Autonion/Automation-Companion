@@ -19,8 +19,50 @@ data class RecordedSelector(
     val title get() = chatRowName ?: description ?: text ?: resourceId?.substringAfterLast('/') ?: role.substringAfterLast('.')
 }
 
+private val labelSpacing = Regex("\\s+")
+private val tabPosition = Regex("""[,·]\s*tab\s+\d+\s+of\s+\d+$""")
+private val buttonRoles = setOf("android.widget.ImageButton", "android.widget.Button")
+private fun normalizedLabel(value: String?) = value?.trim()?.lowercase(java.util.Locale.ROOT)
+    ?.replace(labelSpacing, " ")?.replace(tabPosition, "")?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Return every equally strong candidate. Callers must resolve ambiguity before interacting. */
+internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = false,
+                                        observed: (T) -> RecordedSelector?): List<T> {
+    if (!identifiable) return emptyList()
+    val name = normalizedLabel(description ?: text)
+    val result = mutableListOf<T>()
+    var best = 0
+    for (candidate in candidates) {
+        val other = observed(candidate) ?: continue
+        if (other.packageName != packageName || other.chatRowName != chatRowName) continue
+        val idMatch = !resourceId.isNullOrBlank() && resourceId == other.resourceId
+        val labels = listOfNotNull(normalizedLabel(other.description), normalizedLabel(other.text))
+        val nameMatch = name != null && name in labels
+        val roleMatch = role == other.role
+        if (!roleMatch && !(idMatch && nameMatch) && !(nameMatch && role in buttonRoles && other.role in buttonRoles)) continue
+        // A recycled result row may keep its ID and accessibility description but show a different item.
+        if (!field && text != null && description != null && normalizedLabel(text) !in labels) continue
+        if (chatRowName == null && !nameMatch && !(idMatch && (name == null || field && labels.isEmpty()))) continue
+        val score = (if (other == this) 64 else 0) + (if (idMatch) 16 else 0) +
+            (if (nameMatch) 8 else 0) + (if (roleMatch) 4 else 0) +
+            (if (parentId != null && parentId == other.parentId) 2 else 0) +
+            (if (parentRole != null && parentRole == other.parentRole) 1 else 0)
+        if (score > best) { result.clear(); best = score }
+        if (score == best) result.add(candidate)
+    }
+    return result
+}
+
 @Serializable
 data class RecordedImage(val packageName: String, val displayWidth: Int, val displayHeight: Int)
+
+/** A null path means the ID and parent attributes were unique on the reviewed screen. */
+@Serializable
+data class RecordedTextSource(val packageName: String, val role: String, val resourceId: String?,
+                              val parentId: String?, val path: List<Int>? = null, val fromDescription: Boolean = false)
+
+@Serializable
+data class RecordedSwipe(val packageName: String, val direction: String)
 
 @Serializable
 data class RecordedChatTitle(val label: String, val role: String, val resourceId: String?)

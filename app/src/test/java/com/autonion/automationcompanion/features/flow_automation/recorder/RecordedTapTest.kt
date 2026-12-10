@@ -8,6 +8,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordedTapTest {
+    @Test fun reopenedControlsUseIdentityAndRejectAmbiguity() {
+        val search = RecordedSelector("video", "android.widget.Button", "id/search", "Search", null, "id/toolbar", "bar")
+        val other = search.copy(text = "Voice search")
+        val moved = search.copy(parentId = "id/header", parentRole = "wrapper", resourceId = "new/search",
+            role = "android.widget.ImageButton", text = null, description = "Search, tab 2 of 4")
+        fun matches(vararg visible: RecordedSelector) = search.resolve(visible.toList()) { it }
+        assertEquals(listOf(moved), matches(other, moved))
+        assertEquals(listOf(search), matches(moved, search))
+        assertEquals(2, matches(moved, moved).size)
+        assertTrue(matches(other, moved.copy(packageName = "other")).isEmpty())
+        assertEquals(listOf(search.copy(parentId = "other", text = null)),
+            search.resolve(listOf(search.copy(parentId = "other", text = null)), field = true) { it })
+        val item = search.copy(text = "Video A", description = "Play")
+        assertTrue(item.resolve(listOf(item.copy(text = "Video B"))) { it }.isEmpty())
+    }
+
+    @Test fun finalConditionEditsTheRecordedNodeInPlace() {
+        val field = RecordedSelector("pkg", "EditText", "id/search", "Search", null, null, null)
+        val rule = MissingTargetCondition(MissingTargetAction.WAIT, 2)
+        val query = ScreenMLNode(recordedSelector = field, recordedSearchQuery = "music")
+        val read = ScreenMLNode(recordedTextSource = RecordedTextSource("pkg", "Text", "id/result", null))
+        for (node in listOf(query, read, InputNode(recordedField = field), VisualTriggerNode(recordedImage = RecordedImage("pkg", 10, 10)))) {
+            val graph = FlowGraph(name = "Final condition", nodes = listOf(node))
+            val updated = graph.withNode(node.withMissingTargetCondition(rule))
+            val saved = Json.decodeFromString<FlowGraph>(Json.encodeToString(updated)).nodes.single()
+            assertEquals(node.id, saved.id)
+            assertEquals(rule, saved.missingTargetCondition)
+            assertEquals(node, saved.withMissingTargetCondition(null))
+        }
+        assertNull(DelayNode().conditionTarget)
+    }
     @Test fun partialNamesMatchWholeWordPrefixesOnlyDuringAuthoring() {
         assertTrue(RecorderHints.nameMatches(" guru ", "Dr. Guru Rao"))
         assertTrue(RecorderHints.nameMatches("GU R", "Ｇｕｒｕ-Rao"))
@@ -37,6 +68,8 @@ class RecordedTapTest {
             assertTrue(runCatching { ExactCropMatcher.uniqueOrigin(pixels,5,1,crop,3,1) }.isFailure)
         }
         assertTrue(runCatching { ExactCropMatcher.uniqueOrigin(intArrayOf(0,0),2,1,intArrayOf(0),1,1) }.isFailure)
+        assertNull(ExactCropMatcher.findUniqueOrigin(intArrayOf(1,0,1,0,1),5,1,crop,3,1))
+        assertTrue(runCatching { ExactCropMatcher.findUniqueOrigin(intArrayOf(1,2,1,2,1),5,1,crop,3,1) }.isFailure)
     }
 
     @Test fun exactSearchAgreesWithExhaustiveTwoDimensionalSearch() {
@@ -78,6 +111,13 @@ class RecordedTapTest {
         assertEquals(graph, Json.decodeFromString<FlowGraph>(Json.encodeToString(graph)))
         assertNull(Json.decodeFromString<ScreenMLNode>("{}").recordedSelector)
         assertNull(Json.decodeFromString<VisualTriggerNode>("{}").recordedImage)
+        assertNull(Json.decodeFromString<ScreenMLNode>("{}").ifMissing)
+        assertNull(Json.decodeFromString<VisualTriggerNode>("{}").ifMissing)
+        val condition = MissingTargetCondition(MissingTargetAction.SWIPE_UP, 2)
+        val configured = step.copy(ifMissing = condition)
+        assertEquals(condition, Json.decodeFromString<ScreenMLNode>(Json.encodeToString(configured)).missingTargetCondition)
+        assertTrue(runCatching { condition.copy(attempts = 0) }.isFailure)
+        assertTrue(runCatching { condition.copy(attempts = 11) }.isFailure)
         assertNull(step.configurationWarning())
         assertFalse(step.needsMediaProjection())
     }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
@@ -39,15 +40,51 @@ public class RecorderFixtureActivity extends Activity {
             return insets;
         });
         TextView counter = new TextView(this);
+        if (config.getInt("count", 1) == -3) {
+            if (getIntent().hasExtra("quote")) config.edit().putString("quote", getIntent().getStringExtra("quote")).commit();
+            EditText field = new EditText(this);
+            field.setId(android.R.id.input);
+            field.setSingleLine();
+            field.setHint("Search");
+            field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            field.setOnEditorActionListener((v, action, event) -> {
+                if (!"today's quote".contentEquals(field.getText())) return false;
+                layout.removeAllViews();
+                TextView quote = new TextView(this);
+                quote.setId(android.R.id.text1);
+                quote.setText(config.getString("quote", ""));
+                if ("A different quote".equals(quote.getText())) {
+                    layout.postDelayed(() -> layout.addView(quote), 1800);
+                } else {
+                    layout.addView(quote);
+                }
+                return true;
+            });
+            layout.addView(field);
+            setContentView(layout);
+            return;
+        }
         if (config.getInt("count", 1) == -2) {
+            if (getIntent().hasExtra("newToolbar")) config.edit().putBoolean("newToolbar", getIntent().getBooleanExtra("newToolbar", false)).commit();
             setContentView(layout);
             addControl(layout, "Home", () -> {
                 layout.removeAllViews();
-                addControl(layout, "Search", () -> showSearch(layout));
+                LinearLayout toolbar = layout;
+                if (config.getBoolean("newToolbar", false)) {
+                    toolbar = new LinearLayout(this);
+                    toolbar.setId(android.R.id.custom);
+                    layout.addView(toolbar);
+                    addControl(toolbar, "Voice search", () -> {});
+                }
+                addControl(toolbar, "Search", () -> showSearch(layout));
             });
             return;
         }
         counter.setText("Taps 0");
+        if (getIntent().hasExtra("revealAfterSwipes")) {
+            showSwipeFixture(layout, counter, getIntent().getIntExtra("revealAfterSwipes", 0));
+            return;
+        }
         if (config.getInt("count", 1) == -1) {
             for (String name : new String[]{"Guru Rao", "Guru Kumar", "Open recent conversation", "Fixture self chat"}) {
                 Button chat = new Button(this);
@@ -66,6 +103,8 @@ public class RecorderFixtureActivity extends Activity {
             button.setText("Bookmarks");
             button.setStateListAnimator(null);
             button.setElevation(0);
+            // Image tests compare this target across keyboard-focus and touch-mode launches.
+            if (android.os.Build.VERSION.SDK_INT >= 26) button.setDefaultFocusHighlightEnabled(false);
             button.setBackgroundColor(Color.rgb(32, 70, 104));
             button.setTextColor(Color.WHITE);
             button.setOnClickListener(view -> counter.setText("Taps " + ++taps));
@@ -81,6 +120,28 @@ public class RecorderFixtureActivity extends Activity {
         button.setText(name);
         button.setOnClickListener(v -> action.run());
         layout.addView(button);
+    }
+
+    private void showSwipeFixture(LinearLayout layout, TextView counter, int revealAfter) {
+        TextView swipeCounter = new TextView(this);
+        swipeCounter.setText("Swipes 0");
+        layout.addView(swipeCounter);
+        layout.addView(counter);
+        Runnable reveal = () -> addControl(layout, "Bookmarks", () -> counter.setText("Taps " + ++taps));
+        if (revealAfter == 0) reveal.run();
+        layout.setOnTouchListener(new android.view.View.OnTouchListener() {
+            private float startY;
+            private int swipes;
+            @Override public boolean onTouch(android.view.View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) startY = event.getY();
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && startY - event.getY() > 80) {
+                    swipeCounter.setText("Swipes " + ++swipes);
+                    if (swipes == revealAfter) reveal.run();
+                }
+                return true;
+            }
+        });
+        setContentView(layout);
     }
 
     private void showSearch(LinearLayout layout) {

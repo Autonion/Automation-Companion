@@ -35,11 +35,13 @@ class RecordedTapDeviceTest {
     } }
     private val fixtureRoot get() = automation.windows.firstOrNull { it.isFocused && it.root?.packageName == pkg }?.root
 
-    private fun open(count: Int = 1, secure: Boolean = false) {
+    private fun open(count: Int = 1, secure: Boolean = false, revealAfterSwipes: Int? = null) {
         val previousWindow = fixtureRoot?.windowId
         target.startActivity(Intent().setClassName(pkg, RecorderFixtureActivity::class.java.name)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            .putExtra("count", count).putExtra("secure", secure))
+            .putExtra("count", count).putExtra("secure", secure).apply {
+                if (revealAfterSwipes != null) putExtra("revealAfterSwipes", revealAfterSwipes)
+            })
         await { fixtureRoot?.let { it.windowId != previousWindow } == true && taps(0) }
         // The fixture tree can appear before Android delivers the final window event
         // for its launch animation. A pre-transition snapshot must be rejected.
@@ -57,6 +59,31 @@ class RecordedTapDeviceTest {
     }
 
     private fun taps(value: Int) = fixtureRoot?.findAccessibilityNodeInfosByText("Taps $value")?.isNotEmpty() == true
+
+    @Test fun missingTargetConditionRechecksOnlyUntilTheFirstMatchOrLimit() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        awaitRecorderTestService(automation)
+        fun swipes(value: Int) = fixtureRoot?.findAccessibilityNodeInfosByText("Swipes $value")?.isNotEmpty() == true
+        open(revealAfterSwipes = 0)
+        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text == "Bookmarks" }.selector
+        val node = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector,
+            ifMissing = MissingTargetCondition(MissingTargetAction.SWIPE_UP, 3))
+        val executor = ScreenMLNodeExecutor(target)
+        suspend fun run(step: ScreenMLNode = node) = executor.execute(step, FlowContext())
+
+        assertEquals(NodeResult.Success, run())
+        await { taps(1) && swipes(0) }
+        open(revealAfterSwipes = 2)
+        assertEquals(NodeResult.Success, run())
+        await { taps(1) && swipes(2) }
+        open(revealAfterSwipes = 3)
+        val capped = run(node.copy(ifMissing = MissingTargetCondition(MissingTargetAction.SWIPE_UP, 2)))
+        assertTrue(capped.toString(), capped is NodeResult.Failure && capped.reason.contains("Stopped after 2 swipes"))
+        assertTrue(taps(0) && swipes(2))
+        val waitOnly = run(node.copy(ifMissing = MissingTargetCondition(MissingTargetAction.WAIT, 1)))
+        assertTrue(waitOnly.toString(), waitOnly is NodeResult.Failure && waitOnly.reason.contains("Stopped after 1 retry"))
+        assertTrue(taps(0) && swipes(2))
+    }
 
     @Test fun realWindowDispatchIsUniqueAndBoundToTheSnapshot() = runBlocking {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
@@ -184,7 +211,8 @@ class RecordedTapDeviceTest {
         asset.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         bitmap.recycle()
         val node = VisualTriggerNode(templateImagePath = asset.path, recordedImage = RecordedImage(pkg,1080,2400),
-            threshold = 1f, searchRegionWidth = 1080, searchRegionHeight = 2400)
+            threshold = 1f, searchRegionWidth = 1080, searchRegionHeight = 2400,
+            ifMissing = MissingTargetCondition(MissingTargetAction.WAIT, 4))
         val start = StartNode(appPackageName = pkg)
         val graph = original.withNode(start).withNode(node).withEdge(FlowEdge(fromNodeId=start.id,toNodeId=node.id))
         val archive = File(target.cacheDir, "${original.id}.zip")
@@ -197,6 +225,7 @@ class RecordedTapDeviceTest {
             imported = repo.importFromUri(Uri.fromFile(archive))
             val restored = requireNotNull(imported).nodes.filterIsInstance<VisualTriggerNode>().single()
             assertEquals(node.recordedImage, restored.recordedImage)
+            assertEquals(node.ifMissing, restored.ifMissing)
             assertArrayEquals(asset.readBytes(), File(restored.templateImagePath).readBytes())
             assertNotEquals(asset.path, restored.templateImagePath)
         } finally {

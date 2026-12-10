@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.engine
 
-import com.autonion.automationcompanion.features.flow_automation.model.isRecordedTap
+import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
+import com.autonion.automationcompanion.features.flow_automation.model.GestureNode
+import com.autonion.automationcompanion.features.flow_automation.model.missingTargetCondition
+import com.autonion.automationcompanion.features.flow_automation.model.MissingTargetAction
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
@@ -166,8 +169,9 @@ class FlowExecutionService : Service() {
         if (screenCaptureProvider == null && reachable.any { it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection()) }) {
             DebugLogger.warning(applicationContext, DBG_CATEGORY, "No MediaProjection", "A reachable step needs screen capture. Run the flow with screen sharing enabled.", TAG)
         }
-        hasRecordedSteps = reachable.any { it.isRecordedTap() }
-        if (reachable.none { it is VisualTriggerNode && it.recordedImage != null }) showOverlay()
+        hasRecordedSteps = reachable.any { it.isRecordedInteraction() }
+        if (reachable.none { (it is VisualTriggerNode && it.recordedImage != null) ||
+            (it is GestureNode && it.recordedSwipe != null) || it.missingTargetCondition?.action == MissingTargetAction.SWIPE_UP }) showOverlay()
 
         // Observe state changes
         scope.launch {

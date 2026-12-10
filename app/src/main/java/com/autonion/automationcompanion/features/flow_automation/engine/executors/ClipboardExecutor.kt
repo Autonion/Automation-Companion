@@ -33,12 +33,17 @@ class ClipboardExecutor(private val appContext: Context?) : NodeExecutor {
 
                 when (clipboardNode.operation) {
                     ClipboardOperation.READ -> {
+                        if (clipboardNode.requireCurrentText) context.remove(clipboardNode.contextKey)
                         val clipData = clipboardManager.primaryClip
                         if (clipData != null && clipData.itemCount > 0) {
                             val text = clipData.getItemAt(0).coerceToText(ctx)?.toString() ?: ""
-                            Log.d(TAG, "Read from clipboard: '$text'")
+                            if (clipboardNode.requireCurrentText && text.isEmpty())
+                                return@withContext NodeResult.Failure("The clipboard contains no text.")
+                            Log.d(TAG, "Read text from clipboard")
                             context.put(clipboardNode.contextKey, text)
                             NodeResult.Success
+                        } else if (clipboardNode.requireCurrentText) {
+                            NodeResult.Failure("Android did not provide clipboard text at this step.")
                         } else if (context.contains(clipboardNode.contextKey)) {
                             Log.w(TAG, "Clipboard unavailable or empty; using existing context value for '${clipboardNode.contextKey}'")
                             NodeResult.Success
@@ -50,9 +55,11 @@ class ClipboardExecutor(private val appContext: Context?) : NodeExecutor {
                     }
                     ClipboardOperation.WRITE -> {
                         val textToWrite = resolveTextToWrite(clipboardNode, context)
+                        if (clipboardNode.requireCurrentText && textToWrite.isEmpty())
+                            return@withContext NodeResult.Failure("The flow has no text to copy.")
                         val clip = ClipData.newPlainText("automation", textToWrite)
                         clipboardManager.setPrimaryClip(clip)
-                        Log.d(TAG, "Wrote to clipboard: '$textToWrite'")
+                        Log.d(TAG, "Wrote text to clipboard")
                         NodeResult.Success
                     }
                 }

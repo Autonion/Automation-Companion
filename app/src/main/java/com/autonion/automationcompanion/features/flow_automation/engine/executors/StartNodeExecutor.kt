@@ -10,6 +10,9 @@ import com.autonion.automationcompanion.features.flow_automation.engine.NodeResu
 import com.autonion.automationcompanion.features.flow_automation.model.FlowContext
 import com.autonion.automationcompanion.features.flow_automation.model.FlowNode
 import com.autonion.automationcompanion.features.flow_automation.model.StartNode
+import com.autonion.automationcompanion.features.flow_automation.model.conditionTarget
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private const val TAG = "StartNodeExecutor"
@@ -44,9 +47,13 @@ class StartNodeExecutor(private val appContext: Context) : NodeExecutor {
             Log.d(TAG, "Launched app: $packageName")
             DebugLogger.success(appContext, LogCategory.FLOW_BUILDER, "App Launched", "Launched target app: $packageName", TAG)
 
-            // Small delay to let the app come to foreground
-            delay(1500)
+            val graph = context.graph
+            if (graph != null && graph.outgoingEdges(startNode.id).any { graph.nodeById(it.toNodeId)?.conditionTarget != null }) {
+                RecorderWindow.awaitForeground(packageName)
+            } else delay(1500)
             NodeResult.Success
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch app: ${e.message}")
             DebugLogger.error(appContext, LogCategory.FLOW_BUILDER, "App Launch Failed", "Failed to launch $packageName: ${e.message}", TAG)

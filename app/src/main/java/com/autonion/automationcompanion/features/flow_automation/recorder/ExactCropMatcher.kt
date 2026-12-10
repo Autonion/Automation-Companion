@@ -6,7 +6,10 @@ internal object ExactCropMatcher {
     private const val VERTICAL = 1000003L
     private const val HORIZONTAL = 1000033L
 
-    fun uniqueOrigin(pixels: IntArray, width: Int, height: Int, crop: IntArray, w: Int, h: Int): Int {
+    fun uniqueOrigin(pixels: IntArray, width: Int, height: Int, crop: IntArray, w: Int, h: Int): Int =
+        checkNotNull(findUniqueOrigin(pixels, width, height, crop, w, h)) { "The recorded image is missing." }
+
+    fun findUniqueOrigin(pixels: IntArray, width: Int, height: Int, crop: IntArray, w: Int, h: Int): Int? {
         require(width > 0 && height > 0 && pixels.size.toLong() == width.toLong() * height)
         require(w > 0 && h > 0 && crop.size.toLong() == w.toLong() * h)
         check(w <= width && h <= height) { "The crop exceeds the search region." }
@@ -43,7 +46,6 @@ internal object ExactCropMatcher {
                 columns[x] = (columns[x] - pixels[y * width + x] * verticalPower) * VERTICAL + pixels[(y + h) * width + x]
             }
         }
-        check(found >= 0) { "The recorded image is missing." }
-        return found
+        return found.takeIf { it >= 0 }
     }
 }

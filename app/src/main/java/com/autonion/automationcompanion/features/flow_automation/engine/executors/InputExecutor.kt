@@ -1,6 +1,10 @@
 package com.autonion.automationcompanion.features.flow_automation.engine.executors
 
 import android.util.Log
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.model.FlowContext
@@ -9,6 +13,8 @@ import com.autonion.automationcompanion.features.flow_automation.model.InputNode
 import com.autonion.automationcompanion.features.flow_automation.model.InputSource
 import com.autonion.automationcompanion.features.semantic_automation.core.AccessibilityTreeReader
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val TAG = "InputExecutor"
 
@@ -17,6 +23,36 @@ class InputExecutor : NodeExecutor {
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val inputNode = node as? InputNode
             ?: return NodeResult.Failure("Expected InputNode but got ${node::class.simpleName}")
+
+        inputNode.recordedField?.let { selector ->
+            val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
+            if (field.draft.isNotEmpty()) return NodeResult.Failure("The approved input field already contains text.")
+            val source = inputNode.inputSource
+            val expected = when (source) {
+                is InputSource.Static -> source.text
+                is InputSource.FromContext -> context.getString(source.key)
+                is InputSource.Clipboard -> null
+            }
+            if (source !is InputSource.Clipboard && expected.isNullOrEmpty()) return NodeResult.Failure("The flow has no text to insert.")
+            RecorderWindow.verify(selector.packageName, scan.stamp)
+            currentCoroutineContext().ensureActive()
+            val ok = if (source is InputSource.Clipboard) field.node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                else field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected)
+                })
+            if (!ok) return NodeResult.Failure("The selected field declined the input.")
+            delay(180)
+            val fresh = RecorderWindow.scan(selector.packageName)
+            val updated = fresh.field(selector)
+            if (fresh.stamp.id != scan.stamp.id || updated == null || updated.draft.isEmpty() ||
+                (expected != null && expected != updated.draft)) return NodeResult.Failure("Could not verify text in the selected field.")
+            if (inputNode.submitAfterInput) {
+                RecorderWindow.verify(selector.packageName, fresh.stamp)
+                if (!updated.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
+                    return NodeResult.Failure("The selected field declined the submit action.")
+            }
+            return NodeResult.Success
+        }
 
         if (!AccessibilityTreeReader.isAvailable()) {
             return NodeResult.Failure("AccessibilityService is not connected")

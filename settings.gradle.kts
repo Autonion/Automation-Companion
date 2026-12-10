@@ -24,4 +24,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "Automation Companion"
 include(":app")
- 

@@ -15,59 +15,121 @@ import kotlinx.coroutines.*
 import kotlin.coroutines.resume
 
 internal object RecordedTapRunner {
+    private class MissingTarget(val pkg: String, val stamp: WindowStamp, message: String) : IllegalStateException(message)
+
     suspend fun run(node: FlowNode, frames: FlowCaptureFrames? = null, expected: WindowStamp? = null,
-                    afterMs: Long = 0L, chatAfterTap: RecordedMessage? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
+                    afterMs: Long = 0L, chatAfterTap: RecordedMessage? = null,
+                    searchFieldAfter: RecordedSelector? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
         try {
-            when (node) {
-                is ScreenMLNode -> {
-                    val selector = requireNotNull(node.recordedSelector)
-                    check(selector.identifiable) { "Choose a control with a stable label or ID." }
-                    val message = node.recordedMessage
-                    val destination = chatAfterTap?.takeIf { expected == null && message == null && !it.send &&
-                        it.field.packageName == selector.packageName && it.title.label == selector.chatRowName }
-                    var scan = RecorderWindow.scan(selector.packageName, expected, (message ?: destination)?.title?.label)
-                    if (node.recordedSearchResult && expected == null) {
-                        val deadline = android.os.SystemClock.elapsedRealtime() + 6000L
-                        while (scan.controls.none { it.matches(selector) } && android.os.SystemClock.elapsedRealtime() < deadline) {
-                            delay(400)
-                            scan = RecorderWindow.scan(selector.packageName)
-                        }
-                    }
-                    if (node.recordedSearchQuery != null) {
-                        check(message == null) { "The recorded step has conflicting actions." }
-                        submitSearch(scan, selector, node.recordedSearchQuery)
-                    } else if (message != null && !message.send) {
-                        check(selector == message.field) { "The recorded text entry field is inconsistent." }
-                        enterText(scan, message)
-                        android.util.Log.d("RecorderGuide", "Verified approved text in the selected chat")
-                    } else {
-                        if (message != null) check(RecordedEditor.draft(scan, message) == MessageDraft.APPROVED) {
-                            "The selected chat does not contain the approved draft."
-                        }
-                        val matches = scan.controls.filter { it.matches(selector) }
-                        if (matches.isEmpty() && destination != null && scan.titles.count { it == destination.title } == 1 &&
-                            scan.field(destination.field) != null) {
-                            android.util.Log.d("RecorderGuide", "Verified that the recorded conversation is already open")
-                            return@withContext NodeResult.Success
-                        }
-                        check(matches.isNotEmpty()) {
-                            if (selector.chatRowName != null) "The recorded chat row is missing. Open the list where you selected the chat and run again."
-                            else "The recorded control is missing."
-                        }
-                        check(matches.size == 1) { "More than one control matches." }
-                        RecorderWindow.verify(selector.packageName, scan.stamp)
-                        ensureActive()
-                        check(matches.single().node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The control declined the tap." }
-                    }
-                }
-                is VisualTriggerNode -> imageTap(node, checkNotNull(frames) { "Screen sharing is required." }, expected, afterMs)
-                else -> error("Choose a recorded tap.")
+            whenMissing(node.missingTargetCondition, expected, afterMs) { stamp, freshAfter ->
+                performOnce(node, frames, stamp, freshAfter, chatAfterTap, searchFieldAfter)
             }
             NodeResult.Success
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             NodeResult.Failure(e.message ?: "The target could not be verified.")
+        }
+    }
+
+    private suspend fun <T> whenMissing(condition: MissingTargetCondition?, expected: WindowStamp?,
+                                        afterMs: Long, checkTarget: suspend (WindowStamp?, Long) -> T): T {
+        var stamp = expected
+        var freshAfter = afterMs
+        var attempts = 0
+        while (true) {
+            try {
+                return checkTarget(stamp, freshAfter)
+            } catch (missing: MissingTarget) {
+                if (condition == null) throw missing
+                if (attempts == condition.attempts) {
+                    val unit = if (condition.action == MissingTargetAction.SWIPE_UP) {
+                        if (attempts == 1) "swipe" else "swipes"
+                    } else if (attempts == 1) "retry" else "retries"
+                    error("${missing.message} Stopped after $attempts $unit.")
+                }
+                stamp = missing.stamp
+                RecorderWindow.verify(missing.pkg, missing.stamp)
+                currentCoroutineContext().ensureActive()
+                if (condition.action == MissingTargetAction.SWIPE_UP) swipeUp(missing.pkg, missing.stamp)
+                attempts++
+                delay(1000)
+                freshAfter = android.os.SystemClock.uptimeMillis()
+            }
+        }
+    }
+
+    /** Only discovery is retried. Input, submission and other effects run after this returns. */
+    suspend fun <T> findTarget(pkg: String, condition: MissingTargetCondition?, readText: Boolean = false,
+                               matches: (RecorderSnapshot) -> List<T>): Pair<RecorderSnapshot, T> =
+        withContext(Dispatchers.Main.immediate) {
+            whenMissing(condition, null, 0L) { stamp, _ ->
+                val scan = RecorderWindow.scan(pkg, stamp, readText = readText)
+                val hits = matches(scan)
+                if (hits.isEmpty()) throw MissingTarget(pkg, scan.stamp, "The recorded element is missing.")
+                check(hits.size == 1) { "More than one element matches." }
+                scan to hits.single()
+            }
+        }
+
+    private suspend fun performOnce(node: FlowNode, frames: FlowCaptureFrames?, expected: WindowStamp?,
+                                    afterMs: Long, chatAfterTap: RecordedMessage?, searchFieldAfter: RecordedSelector?) {
+        when (node) {
+            is GestureNode -> {
+                val swipe = requireNotNull(node.recordedSwipe)
+                val stamp = RecorderWindow.scan(swipe.packageName, expected).stamp
+                swipe(swipe.packageName, stamp, swipe.direction)
+            }
+            is ScreenMLNode -> {
+                val selector = requireNotNull(node.recordedSelector)
+                check(selector.identifiable) { "Choose a control with a stable label or ID." }
+                val message = node.recordedMessage
+                val destination = chatAfterTap?.takeIf { expected == null && message == null && !it.send &&
+                    it.field.packageName == selector.packageName && it.title.label == selector.chatRowName }
+                var scan = RecorderWindow.scan(selector.packageName, expected, (message ?: destination)?.title?.label)
+                val searchControl = node.recordedSearchQuery != null ||
+                    selector.title.equals("Search", ignoreCase = true)
+                fun stillLoading() = if (node.recordedSearchQuery != null) scan.matchingFields(selector).isEmpty()
+                    else scan.matchingControls(selector).isEmpty()
+                if ((node.recordedSearchResult || searchControl) && node.ifMissing == null && expected == null) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 6000L
+                    while (stillLoading() && searchFieldAfter?.let(scan::field) == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        delay(400)
+                        scan = RecorderWindow.scan(selector.packageName)
+                    }
+                }
+                if (node.recordedSearchQuery != null) {
+                    check(message == null) { "The recorded step has conflicting actions." }
+                    if (scan.matchingFields(selector).isEmpty()) throw MissingTarget(selector.packageName, scan.stamp, "The search field is missing.")
+                    submitSearch(scan, selector, node.recordedSearchQuery)
+                } else if (message != null && !message.send) {
+                    check(selector == message.field) { "The recorded text entry field is inconsistent." }
+                    check(scan.titles.count { it == message.title } == 1) { "The recorded chat title is missing or ambiguous." }
+                    if (scan.matchingFields(selector).isEmpty()) throw MissingTarget(selector.packageName, scan.stamp, "The message field is missing.")
+                    enterText(scan, message)
+                    android.util.Log.d("RecorderGuide", "Verified approved text in the selected chat")
+                } else {
+                    if (message != null) check(RecordedEditor.draft(scan, message) == MessageDraft.APPROVED) {
+                        "The selected chat does not contain the approved draft."
+                    }
+                    val matches = scan.matchingControls(selector)
+                    if (matches.isEmpty() && searchFieldAfter?.let(scan::field) != null) return
+                    if (matches.isEmpty() && destination != null && scan.titles.count { it == destination.title } == 1 &&
+                        scan.field(destination.field) != null) {
+                        android.util.Log.d("RecorderGuide", "Verified that the recorded conversation is already open")
+                        return
+                    }
+                    if (matches.isEmpty()) throw MissingTarget(selector.packageName, scan.stamp,
+                        if (selector.chatRowName != null) "The recorded chat row is missing. Open the list where you selected the chat and run again."
+                        else "The recorded control is missing.")
+                    check(matches.size == 1) { "More than one control matches." }
+                    RecorderWindow.verify(selector.packageName, scan.stamp)
+                    currentCoroutineContext().ensureActive()
+                    check(matches.single().node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The control declined the tap." }
+                }
+            }
+            is VisualTriggerNode -> imageTap(node, checkNotNull(frames) { "Screen sharing is required." }, expected, afterMs)
+            else -> error("Choose a recorded tap.")
         }
     }
 
@@ -165,6 +227,7 @@ internal object RecordedTapRunner {
     suspend fun appFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
                          area: Rect, afterMs: Long): Bitmap {
         check(RecorderWindow.imageBounds(pkg, stamp).contains(area)) { "The recorded search area is covered." }
+        frames.requestFreshFrame()
         val frame = withContext(Dispatchers.Default) {
             withTimeoutOrNull(3500L) {
                 var bitmap: Bitmap? = null
@@ -195,11 +258,14 @@ internal object RecordedTapRunner {
         }
     }
 
-    fun origin(frame: Bitmap, template: Bitmap): Int {
+    fun origin(frame: Bitmap, template: Bitmap): Int =
+        checkNotNull(findOrigin(frame, template)) { "The recorded image is missing." }
+
+    private fun findOrigin(frame: Bitmap, template: Bitmap): Int? {
         fun pixels(bitmap: Bitmap) = IntArray(bitmap.width * bitmap.height).also {
             bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         }
-        return ExactCropMatcher.uniqueOrigin(pixels(frame), frame.width, frame.height,
+        return ExactCropMatcher.findUniqueOrigin(pixels(frame), frame.width, frame.height,
             pixels(template), template.width, template.height)
     }
 
@@ -215,7 +281,7 @@ internal object RecordedTapRunner {
             withContext(Dispatchers.Default) {
                 val template = checkNotNull(BitmapFactory.decodeFile(node.templateImagePath)) { "The saved crop is missing." }
                 try {
-                    val offset = origin(frame, template)
+                    val offset = findOrigin(frame, template) ?: throw MissingTarget(image.packageName, stamp, "The recorded image is missing.")
                     Pair(area.left + offset % frame.width + template.width / 2f,
                         area.top + offset / frame.width + template.height / 2f)
                 } finally { template.recycle() }
@@ -223,9 +289,30 @@ internal object RecordedTapRunner {
         } finally { frame.recycle() }
         check(RecorderWindow.imageBounds(image.packageName, stamp).contains(area)) { "The target window changed." }
         currentCoroutineContext().ensureActive()
-        val service = checkNotNull(AccessibilityRouter.getService()) { "Accessibility disconnected." }
         val path = Path().apply { moveTo(center.first, center.second) }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0L, 50L)).build()
+        dispatch(path, 50L, "The tap was interrupted.")
+    }
+
+    private suspend fun swipeUp(pkg: String, stamp: WindowStamp) {
+        swipe(pkg, stamp, "up")
+    }
+
+    private suspend fun swipe(pkg: String, stamp: WindowStamp, direction: String) {
+        val area = RecorderWindow.imageBounds(pkg, stamp)
+        val dx = when (direction) { "right" -> 0.24f; "left" -> -0.24f; else -> 0f } * area.width()
+        val dy = when (direction) { "down" -> 0.24f; "up" -> -0.24f; else -> 0f } * area.height()
+        require(dx != 0f || dy != 0f) { "Unknown swipe direction." }
+        val path = Path().apply {
+            moveTo(area.exactCenterX() - dx, area.exactCenterY() - dy)
+            lineTo(area.exactCenterX() + dx, area.exactCenterY() + dy)
+        }
+        dispatch(path, 350L, "The swipe was interrupted.")
+    }
+
+    private suspend fun dispatch(path: Path, duration: Long, failure: String) {
+        currentCoroutineContext().ensureActive()
+        val service = checkNotNull(AccessibilityRouter.getService()) { "Accessibility disconnected." }
+        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0L, duration)).build()
         val completed = suspendCancellableCoroutine { continuation ->
             val callback = object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription) { continuation.resume(true) }
@@ -233,6 +320,6 @@ internal object RecordedTapRunner {
             }
             if (!service.dispatchGesture(gesture, callback, null)) continuation.resume(false)
         }
-        check(completed) { "The tap was interrupted." }
+        check(completed) { failure }
     }
 }

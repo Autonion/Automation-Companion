@@ -90,7 +90,7 @@ class FlowExecutionEngine(
     private fun prefillClipboardReadNodes(graph: FlowGraph, flowContext: FlowContext) {
         val readNodes = graph.nodes
             .filterIsInstance<ClipboardNode>()
-            .filter { it.operation == ClipboardOperation.READ }
+            .filter { it.operation == ClipboardOperation.READ && !it.requireCurrentText }
 
         if (readNodes.isEmpty()) return
 
@@ -149,8 +149,11 @@ class FlowExecutionEngine(
         _state.value = FlowExecutionState.Running(node.id, node.label)
         val executor = executors.getValue(node.nodeType)
         val result = try {
-            withTimeoutOrNull(node.timeoutMs) { executor.execute(node, context) }
-                ?: NodeResult.Failure("Timed out after ${node.timeoutMs}ms")
+            // A recorded condition can require another protected-window check and a fresh frame per attempt.
+            val recoveryMs = (node.missingTargetCondition?.attempts ?: 0) * 7_000L
+            val timeout = node.timeoutMs.coerceAtMost(Long.MAX_VALUE - recoveryMs) + recoveryMs
+            withTimeoutOrNull(timeout) { executor.execute(node, context) }
+                ?: NodeResult.Failure("Timed out after ${timeout}ms")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

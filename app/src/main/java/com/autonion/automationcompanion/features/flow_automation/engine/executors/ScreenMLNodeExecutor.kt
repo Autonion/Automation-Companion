@@ -5,6 +5,8 @@ import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindowChanged
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.ScreenCaptureProvider
@@ -50,7 +52,31 @@ class ScreenMLNodeExecutor(
         val mlNode = node as? ScreenMLNode
             ?: return NodeResult.Failure("Expected ScreenMLNode but got ${node::class.simpleName}")
 
-        if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode, chatAfterTap = context.graph?.messageAfterChat(mlNode))
+        if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode,
+            chatAfterTap = context.graph?.messageAfterChat(mlNode), searchFieldAfter = context.graph?.searchFieldAfter(mlNode))
+        mlNode.recordedTextSource?.let { source ->
+            context.remove(mlNode.outputContextKey)
+            if (mlNode.ifMissing != null) {
+                val (_, match) = RecordedTapRunner.findTarget(source.packageName, mlNode.ifMissing, readText = true) { it.matchingTexts(source) }
+                context.put(mlNode.outputContextKey, match.text)
+                return NodeResult.Success
+            }
+            // A submitted search can return before the result is rendered.
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            do {
+                val value = try {
+                    RecorderWindow.scan(source.packageName, readText = true).textAt(source)?.text
+                } catch (_: RecorderWindowChanged) {
+                    null
+                }
+                if (value != null) {
+                    context.put(mlNode.outputContextKey, value)
+                    return NodeResult.Success
+                }
+                kotlinx.coroutines.delay(400)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            return NodeResult.Failure("The approved text source did not appear or was ambiguous.")
+        }
 
         Log.d(TAG, "Screen ML: mode=${mlNode.mode}, outputKey=${mlNode.outputContextKey}")
 

@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor.panels
 
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
+import com.autonion.automationcompanion.features.flow_automation.recorder.MissingTargetConditionForm
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedVisibility
@@ -163,14 +166,49 @@ fun NodeConfigPanel(
                 if (onRecordAgain != null && message == null) TextButton(onClick = onRecordAgain) { Text("Re-record tap") }
             } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
-                is GestureNode -> GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
+                is GestureNode -> if (node.recordedSwipe != null) {
+                    Text("Swipe ${node.recordedSwipe.direction} in ${node.recordedSwipe.packageName}")
+                    listOf("up", "down", "left", "right").forEach { direction ->
+                        TextButton(onClick = { onUpdateNode(node.copy(recordedSwipe = node.recordedSwipe.copy(direction = direction))) }) {
+                            Text("Swipe $direction")
+                        }
+                    }
+                } else GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is VisualTriggerNode -> VisualTriggerNodeConfig(node, onUpdateNode, onLaunchOverlay)
-                is ScreenMLNode -> ScreenMLNodeConfig(node, onUpdateNode, onLaunchOverlay)
+                is ScreenMLNode -> if (node.recordedTextSource != null) {
+                    Text("Read current text from ${node.recordedTextSource.packageName}")
+                    Text(node.recordedTextSource.resourceId ?: "Selected position in the screen layout")
+                    Text("Flow value · ${node.outputContextKey}")
+                } else ScreenMLNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is DelayNode -> DelayNodeConfig(node, onUpdateNode)
                 is LaunchAppNode -> LaunchAppNodeConfig(node, onUpdateNode)
                 is RepeatNode -> RepeatNodeConfig(node, onUpdateNode)
                 is ClipboardNode -> ClipboardNodeConfig(node, onUpdateNode)
                 is InputNode -> InputNodeConfig(node, onUpdateNode)
+            }
+
+            if (node.conditionTarget != null) {
+                val condition = node.missingTargetCondition
+                condition?.let { Text(it.description, color = editorColors.panelText) }
+                var editing by remember(node.id) { mutableStateOf(false) }
+                TextButton(onClick = { editing = true }) { Text(if (condition == null) "Add condition" else "Edit condition") }
+                if (editing) {
+                    var form by remember { mutableStateOf<MissingTargetConditionForm?>(null) }
+                    fun applyCondition(value: MissingTargetCondition?) {
+                        onUpdateNode(node.withMissingTargetCondition(value))
+                        editing = false
+                    }
+                    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+                    AlertDialog(onDismissRequest = { editing = false }, title = { Text("If the target is missing") },
+                        text = {
+                            Column {
+                                AndroidView(factory = { MissingTargetConditionForm(it, condition, textColor).also { view -> form = view } })
+                                if (condition != null) TextButton(onClick = { applyCondition(null) }) { Text("Remove condition") }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { form?.let { applyCondition(it.condition) } }) { Text("Save") } },
+                        dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } })
+                }
             }
 
             Spacer(Modifier.height(20.dp))
@@ -539,6 +577,7 @@ private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Uni
 
 @Composable
 private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
+    node.recordedField?.let { Text("Selected field · ${it.title} in ${it.packageName}") }
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     

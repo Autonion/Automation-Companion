@@ -2,9 +2,25 @@ package com.autonion.automationcompanion.features.flow_automation.model
 
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedImage
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSelector
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSwipe
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTextSource
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
+
+@Serializable
+enum class MissingTargetAction { WAIT, SWIPE_UP }
+
+@Serializable
+data class MissingTargetCondition(val action: MissingTargetAction, val attempts: Int = 3) {
+    init { require(attempts in 1..MAX_ATTEMPTS) { "Choose between 1 and $MAX_ATTEMPTS attempts." } }
+    val description get() = when (action) {
+        MissingTargetAction.WAIT -> "If missing, wait 1 second and check again"
+        MissingTargetAction.SWIPE_UP -> "If missing, swipe up and check again"
+    } + " (up to $attempts ${if (attempts == 1) "time" else "times"})."
+
+    companion object { const val MAX_ATTEMPTS = 10 }
+}
 
 /**
  * The type discriminator for flow nodes.
@@ -152,7 +168,8 @@ data class GestureNode(
     val swipeEndY: Float? = null,
     val swipeEndX: Float? = null,
     /** Serialized List<Action> JSON from gesture recording overlay. */
-    val recordedActionsJson: String = ""
+    val recordedActionsJson: String = "",
+    val recordedSwipe: RecordedSwipe? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.GESTURE
 }
@@ -185,7 +202,8 @@ data class VisualTriggerNode(
     val outputContextKey: String = "match_result",
     /** Serialized VisionPreset JSON with regions and actions. */
     val visionPresetJson: String = "",
-    val recordedImage: RecordedImage? = null
+    val recordedImage: RecordedImage? = null,
+    val ifMissing: MissingTargetCondition? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }
@@ -222,7 +240,9 @@ data class ScreenMLNode(
     val recordedSelector: RecordedSelector? = null,
     val recordedMessage: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedMessage? = null,
     val recordedSearchQuery: String? = null,
-    val recordedSearchResult: Boolean = false
+    val recordedSearchResult: Boolean = false,
+    val ifMissing: MissingTargetCondition? = null,
+    val recordedTextSource: RecordedTextSource? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
@@ -265,7 +285,8 @@ data class LaunchAppNode(
     override val onFailureEdgeId: String? = null,
     override val timeoutMs: Long = 10_000L,
     val appPackageName: String = "",
-    val launchDelayMs: Long = 1500L
+    val launchDelayMs: Long = 1500L,
+    val awaitRecordedWindow: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.LAUNCH_APP
 }
@@ -307,7 +328,8 @@ data class ClipboardNode(
     override val timeoutMs: Long = 5_000L,
     val operation: ClipboardOperation = ClipboardOperation.READ,
     val contextKey: String = "clipboard_text",
-    val inputSource: InputSource = InputSource.FromContext("clipboard_text") // Used for WRITE operation
+    val inputSource: InputSource = InputSource.FromContext("clipboard_text"), // Used for WRITE operation
+    val requireCurrentText: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.CLIPBOARD
 }
@@ -329,7 +351,9 @@ data class InputNode(
     val submitAfterInput: Boolean = false,
     // By default, it sets text on the currently focused editable.
     // Future enhancements could allow specifying a target element ID.
-    val targetElementId: String? = null
+    val targetElementId: String? = null,
+    val recordedField: RecordedSelector? = null,
+    val ifMissing: MissingTargetCondition? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.INPUT
 }
@@ -340,9 +364,9 @@ data class InputNode(
 fun FlowNode.configurationWarning(): String? {
     return when (this) {
         is LaunchAppNode -> if (appPackageName.isBlank()) "No app selected" else null
-        is ScreenMLNode -> if (recordedSelector == null && automationStepsJson.isBlank()) "No screen elements captured" else null
+        is ScreenMLNode -> if (recordedTextSource == null && recordedSelector == null && automationStepsJson.isBlank()) "No screen elements captured" else null
         is VisualTriggerNode -> if (visionPresetJson.isBlank() && templateImagePath.isBlank()) "No image template captured" else null
-        is GestureNode -> if (recordedActionsJson.isBlank()) "No gesture recorded" else null
+        is GestureNode -> if (recordedSwipe == null && recordedActionsJson.isBlank()) "No gesture recorded" else null
         is InputNode -> {
             val source = inputSource
             if (source is InputSource.Static && source.text.isBlank()) "No input text provided" else null
@@ -353,6 +377,36 @@ fun FlowNode.configurationWarning(): String? {
 
 fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null) ||
     (this is VisualTriggerNode && recordedImage != null)
+
+internal fun FlowNode.isRecordedInteraction() = isRecordedTap() || (this is InputNode && recordedField != null) ||
+    (this is ScreenMLNode && recordedTextSource != null) || (this is GestureNode && recordedSwipe != null) ||
+    (this is LaunchAppNode && awaitRecordedWindow) || (this is ClipboardNode && requireCurrentText)
+
+internal val FlowNode.conditionTarget: String?
+    get() = when (this) {
+        is ScreenMLNode -> recordedSelector?.title ?: recordedTextSource?.let { label }
+        is VisualTriggerNode -> recordedImage?.let { "the selected image" }
+        is InputNode -> recordedField?.title
+        else -> null
+    }
+
+internal fun FlowNode.withMissingTargetCondition(value: MissingTargetCondition?): FlowNode {
+    require(conditionTarget != null)
+    return when (this) {
+        is ScreenMLNode -> copy(ifMissing = value)
+        is VisualTriggerNode -> copy(ifMissing = value)
+        is InputNode -> copy(ifMissing = value)
+        else -> error("Choose a recorded element.")
+    }
+}
+
+internal val FlowNode.missingTargetCondition: MissingTargetCondition?
+    get() = when (this) {
+        is ScreenMLNode -> ifMissing?.takeIf { conditionTarget != null }
+        is VisualTriggerNode -> ifMissing?.takeIf { recordedImage != null }
+        is InputNode -> ifMissing?.takeIf { recordedField != null }
+        else -> null
+    }
 
 fun FlowNode.isConfigured(): Boolean = configurationWarning() == null
 

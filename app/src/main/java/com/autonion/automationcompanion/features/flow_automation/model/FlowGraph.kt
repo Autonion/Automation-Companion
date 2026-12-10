@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.model
 
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedMessage
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSelector
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -38,15 +39,24 @@ data class FlowGraph(
     fun failureEdge(nodeId: String): FlowEdge? =
         edges.firstOrNull { it.fromNodeId == nodeId && it.isFailurePath }
 
+    private fun next(node: FlowNode): FlowNode? {
+        val edge = outgoingEdges(node.id).singleOrNull() ?: return null
+        if (edge.isFailurePath || (edge.condition != null && edge.condition !is EdgeCondition.WaitSeconds)) return null
+        return nodeById(edge.toNodeId)
+    }
+
+    internal fun searchFieldAfter(opener: ScreenMLNode): RecordedSelector? {
+        val target = opener.recordedSelector ?: return null
+        if (opener.recordedSearchQuery != null || opener.recordedMessage != null ||
+            !target.title.equals("Search", ignoreCase = true)) return null
+        val query = next(opener) as? ScreenMLNode ?: return null
+        return query.recordedSelector?.takeIf { query.recordedSearchQuery != null && it.packageName == target.packageName }
+    }
+
     /** Only an unambiguous recorded text step can establish that a chat tap has already reached its destination. */
     internal fun messageAfterChat(row: ScreenMLNode): RecordedMessage? {
         val selector = row.recordedSelector ?: return null
         val name = selector.chatRowName ?: return null
-        fun next(node: FlowNode): FlowNode? {
-            val edge = outgoingEdges(node.id).singleOrNull() ?: return null
-            if (edge.isFailurePath || (edge.condition != null && edge.condition !is EdgeCondition.WaitSeconds)) return null
-            return nodeById(edge.toNodeId)
-        }
         val successor = next(row)
         val entry = (if (successor is RepeatNode) next(successor) else successor) as? ScreenMLNode ?: return null
         return entry.recordedMessage?.takeIf {

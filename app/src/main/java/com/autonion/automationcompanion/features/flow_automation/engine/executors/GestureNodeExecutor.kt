@@ -24,6 +24,7 @@ class GestureNodeExecutor : NodeExecutor {
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val gestureNode = node as? GestureNode
             ?: return NodeResult.Failure("Expected GestureNode but got ${node::class.simpleName}")
+        gestureNode.recordedSwipe?.let { return com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner.run(gestureNode) }
 
         if (!VisionActionExecutor.isConnected()) {
             return NodeResult.Failure("AccessibilityService not connected")

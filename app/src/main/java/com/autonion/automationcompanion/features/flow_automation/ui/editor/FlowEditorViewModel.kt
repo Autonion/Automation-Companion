@@ -4,6 +4,7 @@ import com.autonion.automationcompanion.features.flow_automation.recorder.Record
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
 import com.autonion.automationcompanion.features.flow_automation.recorder.MessageRecording
 import com.autonion.automationcompanion.features.flow_automation.recorder.SearchRecording
+import com.autonion.automationcompanion.features.flow_automation.recorder.GuideStep
 import com.autonion.automationcompanion.AccessibilityRouter
 import android.app.Application
 import android.content.Intent
@@ -228,7 +229,8 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
 
     internal fun beginRecording(activity: android.app.Activity, pkg: String, hint: String, insertion: String,
                                 replace: Boolean, model: RecorderModel? = null, targets: List<String> = emptyList(),
-                                message: MessageRecording? = null, search: SearchRecording? = null) {
+                                message: MessageRecording? = null, search: SearchRecording? = null,
+                                steps: List<GuideStep> = emptyList(), destinations: Map<String, String> = emptyMap()) {
         check(recorder == null) { "A recording is already open." }
         val service = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility to record." }
         val intent = checkNotNull(activity.packageManager.getLaunchIntentForPackage(pkg)) { "Choose a launchable app." }
@@ -243,14 +245,22 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             }
         }
         val start = checkNotNull(graph.findStartNode())
+        val keepStart = graph.nodes.size > 1 && start.appPackageName != null
+        val expectedStart = if (keepStart) start.appPackageName else pkg
+        if (replace && keepStart) {
+            val old = graph.nodeById(insertion)
+            val recordedPkg = (old as? ScreenMLNode)?.recordedSelector?.packageName ?: (old as? VisualTriggerNode)?.recordedImage?.packageName
+            require(recordedPkg == pkg) { "Re-record this step in its original app, or append an app switch." }
+            require(steps.isEmpty()) { "Append a multi-step plan at an endpoint." }
+        }
         var anchor = insertion
         var replacing = replace
         var messageFieldId: String? = null
         val task = activity.taskId
-        val overlay = RecorderOverlay(service, pkg, hint, graph.id, model, targets, message, search, onAdd = { new ->
+        val overlay = RecorderOverlay(service, pkg, hint, graph.id, model, targets, message, search, steps, destinations, onAdd = { new ->
             val current = state.value.graph
             val previous = checkNotNull(current.nodeById(anchor)) { "The insertion point was removed." }
-            check(current.id == graph.id && current.findStartNode()?.appPackageName == pkg) { "The draft changed." }
+            check(current.id == graph.id && current.findStartNode()?.appPackageName == expectedStart) { "The draft changed." }
             check(if (replacing) previous.isRecordedTap() else current.outgoingEdges(anchor).isEmpty()) {
                 "Choose a new insertion point in the editor."
             }
@@ -260,9 +270,15 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             val pos = if (replacing) previous.position else previous.position.copy(y = previous.position.y + spacing)
             val stepId = if (replacing) anchor else new.id
             val label = if (replacing) previous.label else "${new.label} ${current.nodes.count { it.isRecordedTap() } + 1}"
-            val step = when (new) {
+            val step = if (steps.isNotEmpty() && !replacing) updateNodePosField(new, pos) else when (new) {
                 is ScreenMLNode -> new.copy(id = stepId, position = pos, label = label)
                 is VisualTriggerNode -> new.copy(id = stepId, position = pos, label = label)
+                is GestureNode -> new.copy(id = stepId, position = pos, label = label)
+                is DelayNode -> new.copy(id = stepId, position = pos, label = label)
+                is LaunchAppNode -> new.copy(id = stepId, position = pos, label = label)
+                is RepeatNode -> new.copy(id = stepId, position = pos, label = label)
+                is ClipboardNode -> new.copy(id = stepId, position = pos, label = label)
+                is InputNode -> new.copy(id = stepId, position = pos, label = label)
                 else -> error("Unsupported recorder operation")
             }
             val changed = current.withNode(step)
@@ -288,6 +304,16 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             anchor = stepId
             if (operation?.send == false) messageFieldId = stepId
             replacing = false
+            step
+        }, onConditionChange = { approved, rule ->
+            val current = state.value.graph
+            check(current.id == graph.id && current.nodeById(approved.id) == approved) { "The recorded step changed. Review it in the editor." }
+            val updated = approved.withMissingTargetCondition(rule)
+            val next = current.withNode(updated)
+            repository.checkpoint(next)
+            pushUndo()
+            _state.update { it.copy(graph = next, isDirty = true) }
+            updated
         }, onFinish = {
             recorder = null
             val manager = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
@@ -297,7 +323,14 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         overlay.show()
         try {
             activity.startActivity(intent)
-            val next = if (start.appPackageName != pkg) graph.withNode(start.copy(appPackageName = pkg)) else graph
+            val next = if (keepStart && !replace && (start.appPackageName != pkg || graph.nodes.any { it is LaunchAppNode })) {
+                val previous = requireNotNull(graph.nodeById(insertion))
+                check(graph.outgoingEdges(insertion).isEmpty()) { "Choose an endpoint for the app switch." }
+                val launch = LaunchAppNode(appPackageName = pkg, awaitRecordedWindow = true,
+                    position = previous.position.copy(y = previous.position.y + 230f))
+                anchor = launch.id
+                graph.withNode(launch).withEdge(FlowEdge(fromNodeId = insertion, toNodeId = launch.id))
+            } else if (!keepStart && start.appPackageName != pkg) graph.withNode(start.copy(appPackageName = pkg)) else graph
             repository.checkpoint(next)
             if (next != graph) pushUndo()
             _state.update { it.copy(graph = next, isDirty = true, showNodeConfig = false) }

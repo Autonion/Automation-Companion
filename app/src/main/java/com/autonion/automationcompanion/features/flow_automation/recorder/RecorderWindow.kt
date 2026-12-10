@@ -3,6 +3,7 @@ package com.autonion.automationcompanion.features.flow_automation.recorder
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -10,6 +11,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.autonion.automationcompanion.AccessibilityRouter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal data class WindowStamp(val id: Int, val generation: Long, val bounds: Rect, val width: Int, val height: Int)
@@ -22,16 +24,26 @@ internal data class RecorderControl(val selector: RecordedSelector, val bounds: 
         .any { Regex("(?i)(?:^|[^a-z])search(?:[^a-z]|$)").containsMatchIn(it) }
     fun isSearchBox() = isTextField && isSearchControl()
     fun rowSelector(): RecordedSelector? = rowName?.let { selector.copy(text = null, description = null, chatRowName = it) }
-    fun matches(target: RecordedSelector) = if (target.chatRowName == null) selector == target else rowSelector() == target
+    fun selectorFor(target: RecordedSelector) = if (target.chatRowName == null) selector else rowSelector()
 }
+internal data class VisibleText(val source: RecordedTextSource, val text: String, val bounds: Rect)
+
 internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<RecorderControl>,
                                     val fields: List<RecorderControl>, val titles: List<RecordedChatTitle>,
-                                    val headers: List<RecordedChatTitle>) {
-    fun field(target: RecordedSelector) = fields.singleOrNull {
-        // Some editors remove their hint when populated. Keep the structural ID and require a unique field.
-        if (!target.resourceId.isNullOrBlank()) it.selector.copy(text = target.text, description = target.description) == target
-        else it.selector == target
+                                    val headers: List<RecordedChatTitle>, val texts: List<VisibleText> = emptyList()) {
+    fun matchingTexts(source: RecordedTextSource): List<VisibleText> {
+        if (source.path != null) return texts.filter { it.source == source }
+        val matches = texts.filter { it.source.copy(parentId = source.parentId, path = null) == source }
+        return matches.filter { it.source.parentId == source.parentId }.ifEmpty { matches }
     }
+    fun textAt(source: RecordedTextSource) = matchingTexts(source).singleOrNull()
+    fun sourceFor(text: VisibleText): RecordedTextSource {
+        val byId = text.source.copy(path = null)
+        return if (byId.resourceId != null && textAt(byId) != null) byId else text.source
+    }
+    fun matchingControls(target: RecordedSelector) = target.resolve(controls) { it.selectorFor(target) }
+    fun matchingFields(target: RecordedSelector) = target.resolve(fields, field = true) { it.selector }
+    fun field(target: RecordedSelector) = matchingFields(target).singleOrNull()
     fun messageField(message: RecordedMessage): RecorderControl {
         check(titles.count { it == message.title } == 1) { "The recorded chat title is missing or ambiguous." }
         return checkNotNull(field(message.field)) { "The recorded message field is missing or ambiguous." }
@@ -49,6 +61,23 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
 /** All entry points are explicit scan, add, test or run requests. No event handler reads a tree. */
 internal object RecorderWindow {
     private fun service() = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility and try again." }
+
+    suspend fun awaitForeground(pkg: String) {
+        val ready = withTimeoutOrNull(8_000L) {
+            var previous: WindowStamp? = null
+            var since = SystemClock.uptimeMillis()
+            while (true) {
+                val current = runCatching { stamp(pkg) }.getOrNull()
+                val now = SystemClock.uptimeMillis()
+                if (current != previous) since = now
+                if (current != null && now - since >= 650L) break
+                previous = current
+                delay(100)
+            }
+            true
+        }
+        check(ready == true) { "The selected app did not reach the foreground. Open it and check this screen again." }
+    }
 
     fun stamp(pkg: String): WindowStamp {
         val service = service()
@@ -125,7 +154,7 @@ internal object RecorderWindow {
     }
 
     suspend fun scan(pkg: String, expected: WindowStamp? = null, chatTitle: String? = null,
-                     discoverChat: Boolean = false): RecorderSnapshot {
+                     discoverChat: Boolean = false, readText: Boolean = false): RecorderSnapshot {
         val current = verifiedWindow(pkg, expected)
         val root = service().windows.singleOrNull { it.id == current.id }?.root
         check(root != null && root.packageName == pkg) { "The app window is unavailable." }
@@ -133,6 +162,8 @@ internal object RecorderWindow {
         val fields = mutableListOf<RecorderControl>()
         val titles = mutableListOf<RecordedChatTitle>()
         val headers = mutableListOf<RecordedChatTitle>()
+        val texts = mutableListOf<VisibleText>()
+        val path = mutableListOf<Int>()
         var count = 0
         data class RowName(var label: String? = null, var score: Int = 0) {
             fun offer(value: String?, rank: Int) {
@@ -162,6 +193,12 @@ internal object RecorderWindow {
             val named = viewName.endsWith("name") || viewName.endsWith("title") || viewName.endsWith("subject")
             val header = inHeader || viewName.contains("toolbar") || viewName.contains("actionbar") || viewName.contains("action_bar")
             if (!editor) {
+                if (readText && (text != null || desc != null)) {
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    if (bounds.intersect(current.bounds)) texts.add(VisibleText(
+                        RecordedTextSource(pkg, role, id, parentId, path.toList(), text == null),
+                        text ?: requireNotNull(desc), bounds))
+                }
                 row?.offer(text, if (named) 4 else 2)
                 row?.offer(desc, if (named) 3 else 1)
                 if (discoverChat && (text != null || desc != null) && (node.isHeading || named || (header && text != null && !clickable))) {
@@ -176,7 +213,9 @@ internal object RecorderWindow {
             var childLabel: String? = null
             for (i in 0 until node.childCount) {
                 val child = checkNotNull(node.getChild(i)) { "Screen changed during capture. Try again." }
+                if (readText) path.add(i)
                 val childText = visit(child, id ?: parentId, role, depth + 1, row, header)
+                if (readText) path.removeAt(path.lastIndex)
                 if (childLabel == null) childLabel = childText
             }
             if (node.isEnabled && canSetText) {
@@ -200,7 +239,7 @@ internal object RecorderWindow {
         }
         visit(root, null, null, 0, null, false)
         verify(pkg, current)
-        return RecorderSnapshot(current, controls, fields, titles, headers)
+        return RecorderSnapshot(current, controls, fields, titles, headers, texts)
     }
 
     /** Restrict image authoring and dispatch to the unobscured application content. */

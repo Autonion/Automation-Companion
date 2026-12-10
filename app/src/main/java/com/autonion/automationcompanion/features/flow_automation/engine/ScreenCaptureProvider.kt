@@ -16,6 +16,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val TAG = "ScreenCaptureProvider"
 
 interface FlowCaptureFrames {
+    /** Request a new capture of a static display before a one-shot image check. */
+    fun requestFreshFrame() {}
     suspend fun captureFrame(timeoutMs: Long = 3000L): Bitmap?
     suspend fun <T> withLatestFrame(timeoutMs: Long = 3000L, block: (VisionFrame) -> T): T?
 }
@@ -94,6 +96,14 @@ class ScreenCaptureProvider(private val context: Context) : FlowCaptureFrames {
     }
 
     fun isActive(): Boolean = isStarted
+
+    override fun requestFreshFrame() {
+        val session = checkNotNull(projection) { "Screen sharing stopped." }
+        val metrics = getRealDisplayMetrics()
+        // Reattaching a fresh surface to the granted virtual display also drops queued
+        // frames from the previous screen. A static screen may never enqueue another on its own.
+        session.resizeCapture(metrics.width, metrics.height, metrics.densityDpi)
+    }
 
     private data class CaptureDisplayMetrics(
         val width: Int,

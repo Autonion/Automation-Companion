@@ -65,7 +65,7 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
 @Serializable
 internal data class RecorderRequest(val app: String, val targets: List<String>, val supported: Boolean,
                                    val intent: String = "navigation", val messageText: String? = null,
-                                   val query: String? = null)
+                                   val query: String? = null, val steps: List<GuideStep> = emptyList())
 
 /** The reviewed query is literal data. The result is selected from the live results screen. */
 internal data class SearchRecording(val query: String, val play: Boolean) {
@@ -148,10 +148,10 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         val actions = description.trim().replace(Regex("""["“][^"”]*["”]|‘[^’]*’|(?<!\w)'[^']*'(?!\w)"""), " literal ")
         val appPrefix = namedApp?.let { """|\b(?:in|on)\s+""" + Regex.escape(it) + """\s+""" }.orEmpty()
         val clause = """(?:^|[,;.!?]\s*|\b(?:and(?:\s+then)?|then|please|to|that|which|can\s+you)\s+""" + appPrefix + ")"
-        require(!Regex(clause + """(?:swipes?|scrolls?)\s+(?:up|down|left|right|through|to|until|every|on|the|for)\b""",
-            RegexOption.IGNORE_CASE).containsMatchIn(actions)) {
-            "This flow needs a swipe or scroll. Add a Gesture node in Flow Builder and a Repeat node if it should repeat."
-        }
+        val wantsGesture = Regex(clause + """(?:swipes?|scrolls?)\s+(?:up|down|left|right|through|to|until|every|on|the|for)\b""",
+            RegexOption.IGNORE_CASE).containsMatchIn(actions)
+        val needsPlan = Regex(clause + """(?:paste|copy|wait|switch\s+to|read\s+(?:the\s+)?clipboard)\b""",
+            RegexOption.IGNORE_CASE).containsMatchIn(actions)
         val raw = reply(
             """Identify the app and the user's task.
                Return JSON {"app":"app display name","targets":["first control","second control"],"supported":true}.
@@ -160,19 +160,34 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                For "play TITLE in APP" or "search for QUERY in APP" return {"app":"app display name","targets":[],"supported":true,"intent":"play","query":"literal title or query"}. Use intent "search" for search alone. Preserve the user's words. Do not turn typing into taps.
                An app launch alone has empty targets. Preserve all requested tap targets in order.
                For navigation such as 'go to Shorts', use 'Shorts'. Never invent intermediate taps.
-               If the request needs other actions or multiple apps, return {"app":"","targets":[],"supported":false}.""".trimIndent(),
+               For multiple apps, gestures, waits, copying text or general loops, propose an ordered plan for user review:
+               {"app":"starting app","targets":[],"supported":true,"intent":"plan","steps":[{"action":"TAP","value":"Search"}]}.
+               Actions: TAP (label), IMAGE (control to crop), QUERY (literal query; includes opening search), READ_TEXT (what text to capture),
+               OPEN_APP (destination display name), INPUT_TEXT (literal), INPUT_VALUE (latest read text), INPUT_CLIPBOARD, SWIPE (up/down/left/right),
+               WAIT (amount in whole seconds), REPEAT (amount, owns all following steps; 0 only if user wants until stopped),
+               READ_CLIPBOARD, WRITE_CLIPBOARD (literal value, or omit value to use latest read text).
+               For transferring a result use QUERY, READ_TEXT, OPEN_APP, INPUT_VALUE. Omit inferred taps when the screen must be inspected.
+               Never invent text or substitute an example for a live value. If this cannot express the request, set supported false.""".trimIndent(),
             description)
         // Smaller models sometimes reduce a quoted send request to just the app launch.
         val quoted = Regex("[\"“]([^\"”]+)[\"”]").findAll(description).singleOrNull()
         val literal = quoted?.groupValues?.get(1)
         val explicitSend = quoted != null && Regex("""\b(?:send|text|message)(?:\s+(?:a|the|this|message|text))*\s*$""",
             RegexOption.IGNORE_CASE).containsMatchIn(description.substring(0, quoted.range.first))
-        val literalSearch = namedApp?.let { explicitSearch(description, it) }
+        val literalSearch = namedApp?.takeUnless { needsPlan || wantsGesture }?.let { explicitSearch(description, it) }
+        explicitTransfer(description)?.let { return it }
+        if (!explicitSend) explicitOperations(description, namedApp)?.let { return it }
         val answer = try { decode<RecorderRequest>(raw) } catch (e: IllegalStateException) {
             if (literalSearch != null) return literalSearch
             if (!explicitSend || namedApp == null) throw e
             RecorderRequest(namedApp, emptyList(), true)
         }
+        if (answer.steps.isNotEmpty() || answer.intent == "plan") {
+            require(!wantsGesture || answer.steps.any { it.action == GuideAction.SWIPE }) { "The Gesture step is missing. Try specifying a direction." }
+            return answer.checkedPlan()
+        }
+        require(!wantsGesture) { "The model omitted the Gesture step. Ask for a swipe direction and review the plan." }
+        require(!needsPlan || explicitSend) { "The model returned only part of the flow. Describe the apps and actions in order." }
         if (literalSearch != null) return literalSearch
         if (answer.intent in setOf("search", "play") && !explicitSend) {
             val query = answer.query?.trim().orEmpty()
@@ -188,7 +203,7 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             return RecorderRequest(app, emptyList(), true, "message",
                 if (explicitSend) literal else answer.messageText?.takeIf { it.isNotEmpty() && description.contains(it) })
         }
-        require(answer.supported) { "I can guide navigation and messages in one app. Edit the request or open Flow Builder for other actions." }
+        require(answer.supported) { "I couldn’t turn the full request into Flow Builder steps. Name the apps and the actions in order." }
         require(answer.app.isNotBlank() && answer.app.length <= 120 && answer.targets.size <= 12 &&
             answer.targets.all { it.isNotBlank() && it.length <= 120 }) { "I couldn’t identify the app and controls. Try naming them in your request." }
         val targets = answer.targets.map { value ->

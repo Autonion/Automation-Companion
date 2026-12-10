@@ -22,14 +22,17 @@ import java.util.UUID
 /** Owned by one editor. Every capture, write and dispatch starts in a button listener. */
 internal class RecorderOverlay(
     private val service: AccessibilityService,
-    private val pkg: String,
+    private var pkg: String,
     private val manualHint: String,
     private val flowId: String,
     private val model: RecorderModel?,
     targets: List<String>,
     private val message: MessageRecording?,
     private val search: SearchRecording?,
-    private val onAdd: (FlowNode) -> Unit,
+    steps: List<GuideStep>,
+    destinations: Map<String, String>,
+    private val onAdd: (FlowNode) -> FlowNode,
+    private val onConditionChange: (FlowNode, MissingTargetCondition) -> FlowNode,
     private val onFinish: () -> Unit
 ) : AccessibilityFeature {
     companion object {
@@ -52,6 +55,9 @@ internal class RecorderOverlay(
     private var crop = Rect()
     private var status = ""
     private val assistant = model?.let { RecorderAssistant { system, input -> it.reply(service, system, input) } }
+    private val plan = if (steps.isEmpty()) null else GuidedPlanReview(service, steps, destinations,
+        { pkg }, { pkg = it }, requireNotNull(assistant), ::appendReviewed, { hidePanel() },
+        { node, stamp -> RecordedTapRunner.run(node, capture, stamp, hidePanel()) })
     private val targets = (search?.targets ?: if (message == null) targets else listOf("recipient", "message input", "Send")).toMutableList()
     private var stepIndex = 0
     private var recipient = ""
@@ -63,6 +69,10 @@ internal class RecorderOverlay(
     private var pendingNode: FlowNode? = null
     private var intermediate = false
     private var suggestedHome = false
+    private var lastElement: FlowNode? = null
+    private var observedRecovery: MissingTargetAction? = null
+    private var suggestedRecovery = MissingTargetAction.WAIT
+    private var resultAppearedAfterRetry = false
     private var rememberControl = false
     private var userIdentified = false
     private enum class Entry { CHAT_NAME, TARGET, ADD_TARGET }
@@ -108,6 +118,37 @@ internal class RecorderOverlay(
         }
     }.apply { addView(panel) }
 
+    private var collapsed = model != null
+    private val orb = TextView(service).apply {
+        text = "✦"
+        gravity = Gravity.CENTER
+        textSize = 24f
+        setTextColor(Color.WHITE)
+        background = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.rgb(91, 103, 226), Color.rgb(58, 52, 127))).apply { shape = 1 }
+        isFocusable = true
+        setOnClickListener { collapsed = !collapsed; sizePanel() }
+    }
+    private val cue = TextView(service).apply {
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(8), 0, dp(6), 0)
+        setOnClickListener { orb.performClick() }
+    }
+    private val dock = LinearLayout(service).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(Color.rgb(32, 39, 47))
+        addView(LinearLayout(service).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(orb, dp(48), dp(48))
+            addView(cue, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+        addView(scroll)
+    }
+
     private fun dp(value: Int) = (service.resources.displayMetrics.density * value).toInt()
 
     private fun params(width: Int, height: Int) = WindowManager.LayoutParams(width, height,
@@ -124,6 +165,7 @@ internal class RecorderOverlay(
 
     fun onAppOpened() {
         if (assistant == null) return
+        if (plan != null) { work { awaitTarget(); plan.inspect() }; return }
         if (targets.isEmpty()) {
             status = "The app is set as Start. Your flow is ready to review."
             render()
@@ -133,22 +175,7 @@ internal class RecorderOverlay(
         } else findWithModel(waitForLaunch = true)
     }
 
-    private suspend fun awaitTarget() {
-        val ready = withTimeoutOrNull(6000) {
-            var previous: WindowStamp? = null
-            var stableSince = SystemClock.uptimeMillis()
-            while (true) {
-                val current = runCatching { RecorderWindow.stamp(pkg) }.getOrNull()
-                val now = SystemClock.uptimeMillis()
-                if (current != previous) stableSince = now
-                if (current != null && now - stableSince >= 650) break
-                previous = current
-                delay(100)
-            }
-            true
-        }
-        check(ready == true) { "Open the selected app and try the search again." }
-    }
+    private suspend fun awaitTarget() = RecorderWindow.awaitForeground(pkg)
 
     private fun findWithModel(waitForLaunch: Boolean = false) = work { searchScreen(waitForLaunch) }
 
@@ -203,15 +230,22 @@ internal class RecorderOverlay(
                 fun results() = candidates.filter { !it.isTextField && requireNotNull(search).matchesResult(it.selector) &&
                     (it.selector to it.bounds) !in dismissedControls }
                 var matches = results()
+                val initiallyMissing = matches.isEmpty()
                 val deadline = SystemClock.elapsedRealtime() + 6000L
                 while (matches.isEmpty() && waitForLaunch && SystemClock.elapsedRealtime() < deadline) {
                     delay(400)
                     snapshot = RecorderWindow.scan(pkg)
                     matches = results()
                 }
+                resultAppearedAfterRetry = initiallyMissing && matches.isNotEmpty()
                 matchingChoices = matches.takeIf { it.isNotEmpty() }
-                status = if (matches.isEmpty()) "I couldn’t find a result matching “${search?.query}” yet. Retry after results load or show me a result."
-                    else "Which result should the flow play for “${search?.query}”?"
+                selected = matches.singleOrNull()
+                previewTap = selected != null
+                status = when (matches.size) {
+                    0 -> "I couldn’t find a result matching “${search?.query}” yet. Retry after results load or show me a result."
+                    1 -> "I found “${matches.single().selector.title}”. Save this result or add a condition for replay."
+                    else -> "Which result should the flow play for “${search?.query}”?"
+                }
                 return
             }
             val available = candidates.filter { (needsField || !it.isTextField) &&
@@ -290,7 +324,8 @@ internal class RecorderOverlay(
                 if (learned != null) check(RecorderCorrections.match(service, pkg, hint, this.candidates) != null) {
                     "The remembered control is no longer unique. Show me which one to use."
                 }
-                selected = this.candidates.singleOrNull { it.selector == proposal.selector && it.bounds == proposal.bounds }
+                val live = if (needsField) fresh.matchingFields(proposal.selector) else fresh.matchingControls(proposal.selector)
+                selected = live.singleOrNull() ?: live.singleOrNull { it.selector == proposal.selector && it.bounds == proposal.bounds }
                 check(selected != null) { "The suggested control changed. Try a fresh search." }
                 if (choosingRecipient && selected?.rowName != null) {
                     proposeRecipient(requireNotNull(selected))
@@ -339,7 +374,7 @@ internal class RecorderOverlay(
         browse = false
         status = message
         if (active === this) {
-            scroll.visibility = View.VISIBLE
+            dock.visibility = View.VISIBLE
             render()
         }
     }
@@ -352,7 +387,7 @@ internal class RecorderOverlay(
         scope.cancel()
         AccessibilityRouter.unregister(this)
         clearSelection()
-        runCatching { wm.removeViewImmediate(scroll) }
+        runCatching { wm.removeViewImmediate(dock) }
         service.stopService(Intent(service, RecorderProjectionService::class.java))
     }
 
@@ -367,12 +402,17 @@ internal class RecorderOverlay(
             catch (e: Exception) { clearSelection(); status = e.message ?: "Try a fresh scan." }
             finally {
                 if (active === this@RecorderOverlay && currentCoroutineContext().isActive) {
-                    scroll.visibility = View.VISIBLE
+                    job = null
+                    dock.visibility = View.VISIBLE
                     render()
                 }
             }
         }
         job = task
+        for (i in 0 until panel.childCount) {
+            val control = panel.getChildAt(i)
+            if (control is Button && control.tag != true) control.isEnabled = false
+        }
         task.start()
     }
 
@@ -388,6 +428,8 @@ internal class RecorderOverlay(
         panel.addView(Button(service).apply {
             text = value
             isAllCaps = false
+            tag = allowWhileBusy
+            isEnabled = allowWhileBusy || job?.isActive != true
             setOnClickListener { if (active === this@RecorderOverlay && version == renderVersion && (allowWhileBusy || job?.isActive != true)) press() }
         })
     }
@@ -418,7 +460,7 @@ internal class RecorderOverlay(
     private suspend fun confirmRecipient(control: RecorderControl, scan: RecorderSnapshot) {
         val target = selectorFor(control)
         val fresh = RecorderWindow.scan(pkg, scan.stamp)
-        check(fresh.controls.count { it.matches(target) } == 1) { "This chat changed or has a duplicate name. Choose it again." }
+        check(fresh.matchingControls(target).size == 1) { "This chat changed or has a duplicate name. Choose it again." }
         commit(ScreenMLNode(label = "Open chat", mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = target), fresh.stamp)
         continueGuidance(requireNotNull(saved))
     }
@@ -479,7 +521,7 @@ internal class RecorderOverlay(
     }
 
     private fun attachPanel() {
-        if (scroll.parent == null) wm.addView(scroll, params(minOf(dp(318), service.resources.displayMetrics.widthPixels), -2))
+        if (dock.parent == null) wm.addView(dock, params(minOf(dp(318), service.resources.displayMetrics.widthPixels), -2))
     }
 
     private fun render() {
@@ -487,11 +529,41 @@ internal class RecorderOverlay(
         renderVersion++
         panel.removeAllViews()
         removeHighlight()
+        val complete = assistant != null && entry == null && !pending && (plan?.complete ?: (stepIndex >= targets.size))
+        val finalElement = lastElement.takeIf { complete }
+        if (finalElement != null) {
+            val name = requireNotNull(finalElement.conditionTarget)
+            val existing = finalElement.missingTargetCondition
+            label(if (existing == null) "Add a condition for “$name”?" else "Condition for “$name”")
+            label(existing?.description ?: when (suggestedRecovery) {
+                MissingTargetAction.SWIPE_UP -> "You used a swipe to reach this element. Swipe up and check again if it’s missing on replay?"
+                MissingTargetAction.WAIT -> if (resultAppearedAfterRetry)
+                    "This result appeared after a recheck. Wait a second and check again if it’s missing on replay?"
+                    else "If the element takes time to appear, wait a second and check again on replay?"
+            })
+            button(if (existing == null) "Add condition" else "Edit condition") {
+                editCondition(name, { render() }, "Save replay condition", existing ?: MissingTargetCondition(suggestedRecovery)) { rule ->
+                    lastElement = onConditionChange(finalElement, rule)
+                    saved = saved?.let { (savedNode, stamp) -> savedNode.withMissingTargetCondition(rule) to stamp }
+                    status = "Condition saved."
+                }
+            }
+            button("Finish · review graph") { finish() }
+        }
         if (assistant != null && stepIndex < targets.size) label("Current step · $hint")
         if (status.isNotEmpty()) label(status)
         val image = frame
         val scan = snapshot
         val chosen = selected
+        if (plan != null && image == null) {
+            plan.draw({ label(it) }, { title, action -> button(title) { status = ""; work(action) } },
+                { button("Choose image crop") { requestImage(null, null) } },
+                { title, save -> button("Add condition") { editCondition(title, { render() }, "Save and tap", save = save) } })
+            if (finalElement == null) button("Finish · review graph") { finish() }
+            button(if (atTop) "Move controls to bottom" else "Move controls to top") { atTop = !atTop; render() }
+            sizePanel()
+            return
+        }
         when {
             entry != null -> enterTarget(requireNotNull(entry))
             searching -> button("Cancel search", allowWhileBusy = true) { reset("Search cancelled.") }
@@ -519,7 +591,7 @@ internal class RecorderOverlay(
                     work {
                         val fresh = RecorderWindow.scan(pkg, scan.stamp, discoverChat = true)
                         check(fresh.openChat(title.label) == title) { "The open chat changed. Check it again." }
-                        if (row != null) onAdd(ScreenMLNode(label = "Open chat", mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = row))
+                        if (row != null) appendReviewed(ScreenMLNode(label = "Open chat", mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = row))
                         previewedRecipient = null
                         recipient = title.label
                         intermediate = false
@@ -542,9 +614,13 @@ internal class RecorderOverlay(
                 else {
                     val target = selectorFor(chosen)
                     val unique = if (needsField) scan.field(target) != null && target.identifiable
-                        else target.identifiable && candidates.count { it.matches(target) } == 1
+                        else target.identifiable && scan.matchingControls(target).size == 1
                     if (unique && choosingRecipient && !intermediate && chosen.rowName != null)
                         button("Yes, open this chat") { work { confirmRecipient(chosen, scan) } }
+                    if (unique && assistant != null && !needsField && !sending) {
+                        button("Save step") { work { saveSelector(chosen, scan) } }
+                        button("Add condition") { editCondition(target.title, { render() }) { rule -> saveSelector(chosen, scan, rule) } }
+                    }
                     if (unique) button(if (needsField) "Preview text entry" else "UI element · preview") { selectorPreview(chosen, scan) }
                     else label("Choose a control with a unique label or ID.")
                     if (!needsField && (message == null || intermediate)) button("Image crop") { requestImage(chosen.bounds, scan.stamp) }
@@ -569,7 +645,9 @@ internal class RecorderOverlay(
                             proposeRecipient(candidate)
                         } else {
                             selected = candidate
-                            status = ""
+                            previewTap = searchResult
+                            userIdentified = searchResult
+                            status = if (searchResult) "Save “${candidate.selector.title}” or add a condition for replay." else ""
                         }
                         render()
                     }
@@ -625,19 +703,44 @@ internal class RecorderOverlay(
             }
         }
         if (scan != null && !searching) button("Cancel selection") { reset("") }
-        button("Finish · review graph", allowWhileBusy = searching) { finish() }
+        if (finalElement == null) button("Finish · review graph", allowWhileBusy = searching) { finish() }
         button(if (atTop) "Move controls to bottom" else "Move controls to top") {
             atTop = !atTop
             render()
         }
-        val size = (scroll.layoutParams as WindowManager.LayoutParams)
-        size.flags = if (entry != null) size.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        sizePanel()
+    }
+
+    private fun sizePanel() {
+        val size = dock.layoutParams as WindowManager.LayoutParams
+        val metrics = service.resources.displayMetrics
+        size.width = minOf(dp(if (collapsed) 220 else 318), metrics.widthPixels)
+        scroll.visibility = if (collapsed) View.GONE else View.VISIBLE
+        cue.text = if (collapsed) ((0 until panel.childCount).map { panel.getChildAt(it) }
+            .filterIsInstance<TextView>().firstOrNull { it !is Button && !it.text.startsWith("Current step") }?.text
+            ?: hint.ifBlank { "Review step" }) else "Flow assistant"
+        orb.contentDescription = if (collapsed) "Show assistant controls" else "Minimize assistant"
+        size.flags = if (entry != null && !collapsed) size.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             else size.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         size.gravity = (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.END
         panel.measure(View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
-        size.height = panel.measuredHeight.coerceAtMost(service.resources.displayMetrics.heightPixels * 2 / 3)
-        wm.updateViewLayout(scroll, size)
+        size.height = dp(48) + if (collapsed) 0 else minOf(panel.measuredHeight, dp(216), metrics.heightPixels / 3)
+        wm.updateViewLayout(dock, size)
         scroll.scrollTo(0, 0)
+    }
+
+    private fun editCondition(title: String, cancel: () -> Unit, saveLabel: String = "Save step with condition",
+                              initial: MissingTargetCondition? = null,
+                              save: suspend (MissingTargetCondition) -> Unit) {
+        renderVersion++
+        panel.removeAllViews()
+        label("If “$title” is missing during replay")
+        val form = MissingTargetConditionForm(service, initial, Color.WHITE)
+        panel.addView(form)
+        label("Stop the flow if the final check still can’t find it.")
+        button(saveLabel) { work { save(form.condition) } }
+        button("Cancel") { cancel() }
+        sizePanel()
     }
 
     private fun location(control: RecorderControl, stamp: WindowStamp): String {
@@ -676,44 +779,7 @@ internal class RecorderOverlay(
                 setOnCheckedChangeListener { _, checked -> rememberControl = checked }
             })
         }
-        suspend fun save() {
-            val fresh = RecorderWindow.scan(pkg, scan.stamp, recipient.takeIf { typing || sending }, discoverChat = typing)
-            check(if (needsField) fresh.field(s) != null else fresh.controls.count { it.matches(s) } == 1) {
-                "The selected control changed. Scan again."
-            }
-            val guarded = when {
-                typing -> {
-                    val title = fresh.headers.singleOrNull { it.label.equals(recipient, true) }
-                        ?.let { header -> fresh.titles.singleOrNull { it.role == header.role && it.resourceId == header.resourceId } }
-                        ?: fresh.titles.singleOrNull()
-                    checkNotNull(title) { "I need one visible title for this chat. Use Change expected chat title to enter its displayed name." }
-                    RecordedMessage(title, s, requireNotNull(message).text)
-                }
-                sending -> {
-                    val field = requireNotNull(recordedField)
-                    check(RecordedEditor.draft(fresh, field) == MessageDraft.APPROVED) {
-                        "Enter the approved text in the selected chat before saving Send."
-                    }
-                    field.copy(send = true)
-                }
-                else -> null
-            }
-            val learn = rememberControl
-            val target = hint
-            val node = ScreenMLNode(label = when {
-                searchField -> "Enter and submit search"
-                searchResult -> "Play selected result"
-                s.chatRowName != null -> "Open chat"
-                typing -> "Enter message"
-                sending -> "Send message"
-                else -> "Tap UI element"
-            },
-                mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = s, recordedMessage = guarded,
-                recordedSearchQuery = search?.query?.takeIf { searchField }, recordedSearchResult = searchResult)
-            commit(node, scan.stamp)
-            if (learn) RecorderCorrections.remember(service, target, s)
-            if (guarded != null && !guarded.send) recordedField = guarded
-        }
+        suspend fun save() = saveSelector(control, scan)
         if (assistant != null && nextHint != null) {
             button(if (searchField) "Save, search and find results" else if (typing) "Save, enter the text and continue" else "Save, tap and continue") {
                 work { save(); continueGuidance(requireNotNull(saved)) }
@@ -725,12 +791,76 @@ internal class RecorderOverlay(
             }
         }
         if (previewedRecipient != null) button("I’ve opened the chat") { inspectOpenChat() }
+        if (assistant != null && !needsField && !sending) button("Add condition") {
+            editCondition(s.title, { selectorPreview(control, scan) }) { rule -> saveSelector(control, scan, rule) }
+        }
         button("Cancel") { reset("") }
-        scroll.scrollTo(0, 0)
+        sizePanel()
+    }
+
+    private suspend fun saveSelector(control: RecorderControl, scan: RecorderSnapshot, condition: MissingTargetCondition? = null) {
+        val s = selectorFor(control)
+        val fresh = RecorderWindow.scan(pkg, scan.stamp, recipient.takeIf { typing || sending }, discoverChat = typing)
+        check(if (needsField) fresh.field(s) != null else fresh.matchingControls(s).size == 1) {
+            "The selected control changed. Scan again."
+        }
+        val guarded = when {
+            typing -> {
+                val title = fresh.headers.singleOrNull { it.label.equals(recipient, true) }
+                    ?.let { header -> fresh.titles.singleOrNull { it.role == header.role && it.resourceId == header.resourceId } }
+                    ?: fresh.titles.singleOrNull()
+                checkNotNull(title) { "I need one visible title for this chat. Use Change expected chat title to enter its displayed name." }
+                RecordedMessage(title, s, requireNotNull(message).text)
+            }
+            sending -> {
+                val field = requireNotNull(recordedField)
+                check(RecordedEditor.draft(fresh, field) == MessageDraft.APPROVED) {
+                    "Enter the approved text in the selected chat before saving Send."
+                }
+                field.copy(send = true)
+            }
+            else -> null
+        }
+        val learn = rememberControl
+        val target = hint
+        val node = ScreenMLNode(label = when {
+            searchField -> "Enter and submit search"
+            searchResult -> "Play selected result"
+            s.chatRowName != null -> "Open chat"
+            typing -> "Enter message"
+            sending -> "Send message"
+            else -> "Tap UI element"
+        },
+            mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = s, recordedMessage = guarded,
+            recordedSearchQuery = search?.query?.takeIf { searchField }, recordedSearchResult = searchResult,
+            ifMissing = condition)
+        commit(node, scan.stamp)
+        if (learn) RecorderCorrections.remember(service, target, s)
+        if (guarded != null && !guarded.send) recordedField = guarded
+    }
+
+    private fun appendReviewed(node: FlowNode) {
+        val stored = onAdd(node)
+        if (stored.conditionTarget != null) {
+            lastElement = stored
+            suggestedRecovery = observedRecovery ?: MissingTargetAction.WAIT
+            observedRecovery = null
+        } else when (stored) {
+            is GestureNode -> observedRecovery = if (stored.recordedSwipe?.direction == "up") MissingTargetAction.SWIPE_UP else null
+            is DelayNode -> observedRecovery = MissingTargetAction.WAIT
+            is LaunchAppNode -> observedRecovery = null
+            else -> Unit
+        }
     }
 
     private fun commit(node: FlowNode, stamp: WindowStamp) {
-        onAdd(node)
+        appendReviewed(node)
+        if (plan != null) {
+            clearSelection()
+            status = ""
+            plan.imageSaved(node, stamp)
+            return
+        }
         previewedRecipient = null
         clearSelection()
         saved = node to stamp
@@ -758,7 +888,7 @@ internal class RecorderOverlay(
             cropAfterGrant = selected?.takeIf { proposed != null }?.let { it.selector to Rect(it.bounds) }
             clearSelection()
             requestingGrant = true
-            scroll.visibility = View.GONE
+            dock.visibility = View.GONE
             try {
                 service.startActivity(Intent(service, FlowMediaProjectionActivity::class.java)
                     .setAction(FlowMediaProjectionActivity.ACTION_RECORD_CROP).putExtra("recorder", id)
@@ -791,7 +921,7 @@ internal class RecorderOverlay(
     private suspend fun hidePanel(): Long {
         removeHighlight()
         val time = SystemClock.uptimeMillis()
-        if (scroll.isAttachedToWindow) wm.removeViewImmediate(scroll)
+        if (dock.isAttachedToWindow) wm.removeViewImmediate(dock)
         delay(120)
         return time
     }
@@ -848,27 +978,29 @@ internal class RecorderOverlay(
                 })
             })
         }
-        button(if (assistant == null) "Add step" else "Yes, save this tap") {
-            work {
-                val rect = Rect(crop)
-                // The worker now owns the bitmap. A window change may clear the preview
-                // while matching or encoding is still reading it off the UI thread.
-                frame = null
-                panel.removeAllViews()
+        suspend fun saveCrop(condition: MissingTargetCondition?) {
+            val rect = Rect(crop)
+            // The worker now owns the bitmap. A window change may clear the preview
+            // while matching or encoding is still reading it off the UI thread.
+            frame = null
+            panel.removeAllViews()
+            try {
+                RecorderWindow.scan(pkg, scan.stamp)
+                val template = Bitmap.createBitmap(image, rect.left, rect.top, rect.width(), rect.height())
                 try {
-                    RecorderWindow.scan(pkg, scan.stamp)
-                    val template = Bitmap.createBitmap(image, rect.left, rect.top, rect.width(), rect.height())
-                    try {
-                        storeCrop(scan.stamp, image, template)
-                    } finally {
-                        if (template !== image) template.recycle()
-                    }
-                } finally { image.recycle() }
-            }
+                    storeCrop(scan.stamp, image, template, condition)
+                } finally {
+                    if (template !== image) template.recycle()
+                }
+            } finally { image.recycle() }
+        }
+        button(if (assistant == null) "Add step" else "Save step") { work { saveCrop(null) } }
+        if (assistant != null) button("Add condition") {
+            editCondition("this image", { render() }, save = ::saveCrop)
         }
     }
 
-    private suspend fun storeCrop(stamp: WindowStamp, image: Bitmap, template: Bitmap) {
+    private suspend fun storeCrop(stamp: WindowStamp, image: Bitmap, template: Bitmap, condition: MissingTargetCondition?) {
         withContext(Dispatchers.Default) { RecordedTapRunner.origin(image, template) }
         RecorderWindow.verify(pkg, stamp)
         val region = Rect(area)
@@ -883,7 +1015,7 @@ internal class RecorderOverlay(
             val step = VisualTriggerNode(label = "Tap image crop", templateImagePath = file.absolutePath,
                 threshold = 1f, searchRegionX = region.left, searchRegionY = region.top,
                 searchRegionWidth = region.width(), searchRegionHeight = region.height(),
-                recordedImage = RecordedImage(pkg, stamp.width, stamp.height))
+                recordedImage = RecordedImage(pkg, stamp.width, stamp.height), ifMissing = condition)
             commit(step, stamp)
         } catch (e: Exception) {
             file.delete()
