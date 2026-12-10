@@ -153,9 +153,11 @@ class FlowExecutionEngine(
             val recoveryMs = (node.missingTargetCondition?.attempts ?: 0) * 7_000L
             val timeout = node.timeoutMs.coerceAtMost(Long.MAX_VALUE - recoveryMs) + recoveryMs
             withTimeoutOrNull(timeout) { executor.execute(node, context) }
-                ?: NodeResult.Failure("Timed out after ${timeout}ms")
+                ?: NodeResult.Failure("Timed out after ${timeout}ms", allowRecovery = node !is VisualTriggerNode)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner.MissingTarget) {
+            context.graph?.missKey(node)?.let { NodeResult.NoImageMatch(it) } ?: NodeResult.Failure(e.message.orEmpty())
         } catch (e: Exception) {
             NodeResult.Failure(e.message ?: "Could not execute ${node.label}")
         }

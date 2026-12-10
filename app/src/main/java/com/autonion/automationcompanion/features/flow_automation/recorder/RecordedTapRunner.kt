@@ -15,11 +15,11 @@ import kotlinx.coroutines.*
 import kotlin.coroutines.resume
 
 internal object RecordedTapRunner {
-    private class MissingTarget(val pkg: String, val stamp: WindowStamp, message: String) : IllegalStateException(message)
+    internal class MissingTarget(val pkg: String, val stamp: WindowStamp, message: String) : IllegalStateException(message)
 
     suspend fun run(node: FlowNode, frames: FlowCaptureFrames? = null, expected: WindowStamp? = null,
                     afterMs: Long = 0L, chatAfterTap: RecordedMessage? = null,
-                    searchFieldAfter: RecordedSelector? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
+                    searchFieldAfter: RecordedSelector? = null, missKey: String? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
         try {
             whenMissing(node.missingTargetCondition, expected, afterMs) { stamp, freshAfter ->
                 performOnce(node, frames, stamp, freshAfter, chatAfterTap, searchFieldAfter)
@@ -27,6 +27,8 @@ internal object RecordedTapRunner {
             NodeResult.Success
         } catch (e: CancellationException) {
             throw e
+        } catch (e: MissingTarget) {
+            missKey?.let { NodeResult.NoImageMatch(it) } ?: NodeResult.Failure(e.message.orEmpty())
         } catch (e: Exception) {
             NodeResult.Failure(e.message ?: "The target could not be verified.")
         }
@@ -133,7 +135,7 @@ internal object RecordedTapRunner {
         }
     }
 
-    private suspend fun submitSearch(initial: RecorderSnapshot, target: RecordedSelector, query: String) {
+    internal suspend fun submitSearch(initial: RecorderSnapshot, target: RecordedSelector, query: String) {
         require(query.isNotBlank() && query.length <= 200) { "Review the recorded search query." }
         val pkg = target.packageName
         suspend fun refresh(): RecorderSnapshot {
@@ -258,8 +260,15 @@ internal object RecordedTapRunner {
         }
     }
 
-    fun origin(frame: Bitmap, template: Bitmap): Int =
-        checkNotNull(findOrigin(frame, template)) { "The recorded image is missing." }
+    /** Keep native editor and match coordinates display-relative, masking pixels outside the approved app. */
+    suspend fun displayFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp, area: Rect, afterMs: Long): Bitmap {
+        val frame = appFrame(frames, pkg, stamp, area, afterMs)
+        return try {
+            Bitmap.createBitmap(stamp.width, stamp.height, Bitmap.Config.ARGB_8888).also {
+                android.graphics.Canvas(it).drawBitmap(frame, area.left.toFloat(), area.top.toFloat(), null)
+            }
+        } finally { frame.recycle() }
+    }
 
     private fun findOrigin(frame: Bitmap, template: Bitmap): Int? {
         fun pixels(bitmap: Bitmap) = IntArray(bitmap.width * bitmap.height).also {

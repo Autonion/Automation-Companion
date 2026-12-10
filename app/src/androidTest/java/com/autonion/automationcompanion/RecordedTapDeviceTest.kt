@@ -2,6 +2,11 @@ package com.autonion.automationcompanion
 
 import android.app.UiAutomation
 import android.content.Intent
+import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.VisualTriggerNodeExecutor
+import com.autonion.automationcompanion.features.visual_trigger.core.VisionFrame
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -83,6 +88,74 @@ class RecordedTapDeviceTest {
         val waitOnly = run(node.copy(ifMissing = MissingTargetCondition(MissingTargetAction.WAIT, 1)))
         assertTrue(waitOnly.toString(), waitOnly is NodeResult.Failure && waitOnly.reason.contains("Stopped after 1 retry"))
         assertTrue(taps(0) && swipes(2))
+    }
+
+    @Test fun manualImageTapRechecksMovedTargetAndReportsInterruptedDispatch() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        awaitRecorderTestService(automation)
+        open()
+        val bounds = RecorderWindow.scan(pkg).controls.single { it.selector.title.equals("Bookmarks", true) }.bounds
+        // Simulate a scrolling target's first position. The stable frame places it
+        // on the real fixture button, so a stale tap cannot satisfy the counter.
+        val file = File.createTempFile("tap-template", ".png", target.cacheDir)
+        val template = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 64) for (x in 0 until 64)
+            template.setPixel(x, y, android.graphics.Color.rgb(x * 4, y * 4, (x xor y) * 4))
+        val left = bounds.centerX() - 32
+        val top = bounds.centerY() - 32
+        val w = left + 96
+        val h = top + 360
+        var captures = 0
+        val frames = object : FlowCaptureFrames {
+            override suspend fun captureFrame(timeoutMs: Long): Bitmap {
+                val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                result.eraseColor(android.graphics.Color.WHITE)
+                val y = if (captures++ == 0) top + 210 else top
+                android.graphics.Canvas(result).drawBitmap(template, null, android.graphics.Rect(left, y, left + 64, y + 64), null)
+                return result
+            }
+            override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? = null
+        }
+        try {
+            file.outputStream().use { template.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            val region = VisionRegion(1, left, top, 64, 64, file.path, color = 0,
+                searchX = 0, searchY = 0, searchWidth = w, searchHeight = h)
+            val preset = VisionPreset(name = "Moving list", regions = listOf(region))
+            val node = VisualTriggerNode(visionPresetJson = kotlinx.serialization.json.Json.encodeToString(preset))
+            val executor = VisualTriggerNodeExecutor(frames)
+            assertEquals(NodeResult.Success, executor.execute(node, FlowContext()))
+            await { taps(1) }
+            withRecorderServiceDisabled(automation) {
+                await { !AccessibilityRouter.isServiceConnected() }
+                val result = runBlocking { executor.execute(node, FlowContext()) }
+                assertTrue(result.toString(), result is NodeResult.Failure && !result.allowRecovery)
+                assertTrue(taps(1))
+            }
+        } finally { file.delete(); template.recycle() }
+    }
+
+    @Test fun editableSwipeBranchRechecksTheScreenAndTapsOnce() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        awaitRecorderTestService(automation)
+        open(revealAfterSwipes = 0)
+        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text == "Bookmarks" }.selector
+        val check = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector)
+        val graph = FlowGraph(name = "Swipe to Bookmarks", nodes = listOf(check))
+            .addRecovery(check, pkg, MissingTargetAction.SWIPE_UP)
+        val context = FlowContext(graph)
+        open(revealAfterSwipes = 2)
+        val ml = ScreenMLNodeExecutor(target)
+        val gesture = com.autonion.automationcompanion.features.flow_automation.engine.executors.GestureNodeExecutor()
+        val result = FlowGraphTraversal(graph, context, { node ->
+            when (node) {
+                is ScreenMLNode -> ml.execute(node, context)
+                is GestureNode -> gesture.execute(node, context)
+                is RepeatNode -> NodeResult.Success
+                else -> error("Unexpected recovery node: $node")
+            }
+        }).run(check)
+        assertEquals(FlowExecutionState.Completed, result)
+        await { taps(1) && fixtureRoot?.findAccessibilityNodeInfosByText("Swipes 2")?.isNotEmpty() == true }
     }
 
     @Test fun realWindowDispatchIsUniqueAndBoundToTheSnapshot() = runBlocking {

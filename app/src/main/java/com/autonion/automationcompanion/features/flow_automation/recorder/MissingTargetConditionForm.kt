@@ -7,7 +7,7 @@ import android.widget.*
 import com.autonion.automationcompanion.features.flow_automation.model.MissingTargetAction
 import com.autonion.automationcompanion.features.flow_automation.model.MissingTargetCondition
 
-/** Shared by the recorder overlay and the saved node editor. No keyboard covers the target. */
+/** Edits the inline condition of a previously saved flow. */
 internal class MissingTargetConditionForm(context: Context, initial: MissingTargetCondition?, color: Int) : LinearLayout(context) {
     var condition = initial ?: MissingTargetCondition(MissingTargetAction.SWIPE_UP)
         private set

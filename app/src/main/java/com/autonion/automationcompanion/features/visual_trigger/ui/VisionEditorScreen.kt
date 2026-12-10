@@ -208,6 +208,7 @@ fun VisionEditorScreen(
     onCancel: () -> Unit,
     onRecapture: () -> Unit,
     flowVisionJson: String? = null,
+    proposedRegion: Rect? = null,
     viewModel: VisionEditorViewModel = viewModel()
 ) {
     val initialized = rememberSaveable { mutableStateOf(false) }
@@ -224,7 +225,7 @@ fun VisionEditorScreen(
             if (appendPresetId != null) {
                 viewModel.prepareForAppend(appendPresetId)
             }
-            viewModel.loadImage(imagePath)
+            viewModel.loadImage(imagePath, proposedRegion)
         }
         initialized.value = true
     }

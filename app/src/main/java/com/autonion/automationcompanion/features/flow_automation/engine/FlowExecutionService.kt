@@ -170,7 +170,7 @@ class FlowExecutionService : Service() {
             DebugLogger.warning(applicationContext, DBG_CATEGORY, "No MediaProjection", "A reachable step needs screen capture. Run the flow with screen sharing enabled.", TAG)
         }
         hasRecordedSteps = reachable.any { it.isRecordedInteraction() }
-        if (reachable.none { (it is VisualTriggerNode && it.recordedImage != null) ||
+        if (reachable.none { (it is VisualTriggerNode && (it.recordedImage != null || it.assistedPackage != null)) ||
             (it is GestureNode && it.recordedSwipe != null) || it.missingTargetCondition?.action == MissingTargetAction.SWIPE_UP }) showOverlay()
 
         // Observe state changes

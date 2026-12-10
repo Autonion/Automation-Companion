@@ -37,13 +37,13 @@ object VisionActionExecutor : AccessibilityFeature {
 
     fun maxConcurrentTapCount(): Int = GestureDescription.getMaxStrokeCount()
 
-    suspend fun execute(action: VisionAction, point: PointF): Boolean {
+    suspend fun execute(action: VisionAction, point: PointF, bounds: android.graphics.Rect? = null): Boolean {
         val service = serviceRef?.get() ?: return false
         
         return when (action) {
             is VisionAction.Click -> dispatchClick(service, point)
             is VisionAction.LongClick -> dispatchLongClick(service, point)
-            is VisionAction.Scroll -> dispatchScroll(service, point, action.direction)
+            is VisionAction.Scroll -> dispatchScroll(service, point, action.direction, bounds)
         }
     }
 
@@ -101,12 +101,14 @@ object VisionActionExecutor : AccessibilityFeature {
         return dispatchGesture(service, gesture)
     }
     
-    private suspend fun dispatchScroll(service: AccessibilityService, point: PointF, direction: com.autonion.automationcompanion.features.visual_trigger.models.ScrollDirection): Boolean {
+    private suspend fun dispatchScroll(service: AccessibilityService, point: PointF, direction: com.autonion.automationcompanion.features.visual_trigger.models.ScrollDirection, bounds: android.graphics.Rect?): Boolean {
         val path = Path()
         val startX = point.x
         val startY = point.y
         val displayHeight = service.resources.displayMetrics.heightPixels.toFloat()
-        val distance = displayHeight * 0.5f
+        val distance = if (bounds == null) displayHeight * 0.5f else minOf(displayHeight * 0.5f,
+            2f * minOf(startY - bounds.top, bounds.bottom - 1 - startY))
+        if (distance <= 0) return false
 
         // "Scroll Down" means reveal bottom -> Swipe UP
         // "Scroll Up" means reveal top -> Swipe DOWN

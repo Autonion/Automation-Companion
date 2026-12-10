@@ -141,6 +141,21 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         catch (_: IllegalArgumentException) { error("I couldn’t read the model’s answer. Try again or choose manually.") }
     }
 
+    suspend fun interpretBranch(description: String): BranchDescription {
+        require(description.isNotBlank() && description.length <= 400)
+        BranchDescription.common(description)?.let { return it }
+        val answer = decode<BranchDescription>(reply(
+            """Translate one requested Flow Builder branch to JSON.
+            {"whenResult":"MISSING","value":"","action":"OPEN_APP","argument":"Notes","recheck":false,"attempts":null}
+            whenResult: MISSING, FOUND, CONTAINS, NOT_CONTAINS, EQUALS, NOT_EQUALS (value is literal output text).
+            action: OPEN_APP (argument is the exact app name), SWIPE (up/down/left/right), WAIT (whole seconds),
+            CHOOSE_NODE (user will configure the action in the node palette), or UNSUPPORTED.
+            Recheck only if requested. attempts is null unless a positive retry limit was explicitly requested.
+            Preserve literal values. Do not invent steps, retry limits or app names. Use UNSUPPORTED if unclear.""".trimIndent(),
+            description))
+        return answer.validated()
+    }
+
     suspend fun interpret(description: String, namedApp: String? = null): RecorderRequest {
         require(description.isNotBlank() && description.length <= 2000) { "Describe your flow in 1–2000 characters." }
         // These operations have graph nodes but no general assisted-authoring step.

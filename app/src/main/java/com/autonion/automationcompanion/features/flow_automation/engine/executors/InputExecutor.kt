@@ -26,6 +26,11 @@ class InputExecutor : NodeExecutor {
 
         inputNode.recordedField?.let { selector ->
             val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
+            val literal = inputNode.inputSource as? InputSource.Static
+            if (inputNode.submitAfterInput && literal != null && literal.text.length in 1..200) {
+                RecordedTapRunner.submitSearch(scan, selector, literal.text)
+                return NodeResult.Success
+            }
             if (field.draft.isNotEmpty()) return NodeResult.Failure("The approved input field already contains text.")
             val source = inputNode.inputSource
             val expected = when (source) {

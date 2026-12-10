@@ -202,6 +202,7 @@ data class VisualTriggerNode(
     val outputContextKey: String = "match_result",
     /** Serialized VisionPreset JSON with regions and actions. */
     val visionPresetJson: String = "",
+    val assistedPackage: String? = null,
     val recordedImage: RecordedImage? = null,
     val ifMissing: MissingTargetCondition? = null
 ) : FlowNode() {
@@ -376,7 +377,7 @@ fun FlowNode.configurationWarning(): String? {
 }
 
 fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null) ||
-    (this is VisualTriggerNode && recordedImage != null)
+    (this is VisualTriggerNode && (recordedImage != null || assistedPackage != null))
 
 internal fun FlowNode.isRecordedInteraction() = isRecordedTap() || (this is InputNode && recordedField != null) ||
     (this is ScreenMLNode && recordedTextSource != null) || (this is GestureNode && recordedSwipe != null) ||
@@ -384,9 +385,10 @@ internal fun FlowNode.isRecordedInteraction() = isRecordedTap() || (this is Inpu
 
 internal val FlowNode.conditionTarget: String?
     get() = when (this) {
-        is ScreenMLNode -> recordedSelector?.title ?: recordedTextSource?.let { label }
-        is VisualTriggerNode -> recordedImage?.let { "the selected image" }
+        is ScreenMLNode -> recordedSelector?.title ?: label.takeIf { recordedTextSource != null || mode == ScreenMLMode.OCR || automationStepsJson.isNotBlank() }
+        is VisualTriggerNode -> if (recordedImage != null || assistedPackage != null || visionPresetJson.isNotBlank() || templateImagePath.isNotBlank()) "the selected image" else null
         is InputNode -> recordedField?.title
+        is ClipboardNode -> label.takeIf { operation == ClipboardOperation.READ }
         else -> null
     }
 

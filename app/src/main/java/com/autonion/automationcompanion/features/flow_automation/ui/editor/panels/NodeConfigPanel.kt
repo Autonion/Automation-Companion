@@ -49,6 +49,7 @@ fun NodeConfigPanel(
     onLaunchOverlay: (FlowNode) -> Unit,
     onDone: () -> Unit,
     onRecordAgain: (() -> Unit)? = null,
+    onAddRecovery: ((MissingTargetAction) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
@@ -142,11 +143,10 @@ fun NodeConfigPanel(
             Spacer(Modifier.height(12.dp))
 
             // Type-specific fields
-            if (node.isRecordedTap()) {
+            if (node.isRecordedTap() && !(node is VisualTriggerNode && node.visionPresetJson.isNotEmpty())) {
                 val target = when (node) {
                     is ScreenMLNode -> node.recordedSelector?.let { selector ->
-                        listOfNotNull(selector.packageName, selector.title, selector.role, selector.resourceId, selector.parentId)
-                            .joinToString("\n")
+                        "Selected element · " + selector.title + "\n" + selector.packageName
                     }
                     is VisualTriggerNode -> node.recordedImage?.let {
                         "Exact image match in ${it.packageName}\nSearch region (${node.searchRegionX}, ${node.searchRegionY}), ${node.searchRegionWidth} × ${node.searchRegionHeight}"
@@ -155,7 +155,10 @@ fun NodeConfigPanel(
                 }
                 Text(target.orEmpty(), color = editorColors.panelText)
                 val message = (node as? ScreenMLNode)?.recordedMessage
-                (node as? ScreenMLNode)?.recordedSearchQuery?.let { Text("Enter and submit search query “$it”") }
+                (node as? ScreenMLNode)?.recordedSearchQuery?.let { query ->
+                    OutlinedTextField(value = query, onValueChange = { onUpdateNode(node.copy(recordedSearchQuery = it)) },
+                        label = { Text("Search query") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                }
                 if (message != null) Text(
                     (if (message.send) "Send" else "Enter") + " “${message.text}” in the chat “${message.title.label}”.",
                     color = editorColors.panelText)
@@ -163,17 +166,10 @@ fun NodeConfigPanel(
                     val bitmap = remember(node.templateImagePath) { android.graphics.BitmapFactory.decodeFile(node.templateImagePath) }
                     bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "Saved crop", Modifier.heightIn(max = 96.dp)) }
                 }
-                if (onRecordAgain != null && message == null) TextButton(onClick = onRecordAgain) { Text("Re-record tap") }
+                if (onRecordAgain != null && message == null && (node as? ScreenMLNode)?.recordedSearchQuery == null) TextButton(onClick = onRecordAgain) { Text("Select target again") }
             } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
-                is GestureNode -> if (node.recordedSwipe != null) {
-                    Text("Swipe ${node.recordedSwipe.direction} in ${node.recordedSwipe.packageName}")
-                    listOf("up", "down", "left", "right").forEach { direction ->
-                        TextButton(onClick = { onUpdateNode(node.copy(recordedSwipe = node.recordedSwipe.copy(direction = direction))) }) {
-                            Text("Swipe $direction")
-                        }
-                    }
-                } else GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
+                is GestureNode -> GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is VisualTriggerNode -> VisualTriggerNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is ScreenMLNode -> if (node.recordedTextSource != null) {
                     Text("Read current text from ${node.recordedTextSource.packageName}")
@@ -187,11 +183,20 @@ fun NodeConfigPanel(
                 is InputNode -> InputNodeConfig(node, onUpdateNode)
             }
 
-            if (node.conditionTarget != null) {
-                val condition = node.missingTargetCondition
-                condition?.let { Text(it.description, color = editorColors.panelText) }
+            if (onAddRecovery != null && node.conditionTarget != null && node.missingTargetCondition == null) {
+                var adding by remember(node.id) { mutableStateOf(false) }
+                TextButton(onClick = { adding = true }) { Text("Add missing-target branch") }
+                DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
+                    MissingTargetAction.entries.forEach { action ->
+                        DropdownMenuItem(text = { Text(if (action == MissingTargetAction.WAIT) "Wait and check again" else "Swipe up and check again") },
+                            onClick = { adding = false; onAddRecovery(action) })
+                    }
+                }
+            }
+            node.missingTargetCondition?.let { condition ->
+                Text(condition.description, color = editorColors.panelText)
                 var editing by remember(node.id) { mutableStateOf(false) }
-                TextButton(onClick = { editing = true }) { Text(if (condition == null) "Add condition" else "Edit condition") }
+                TextButton(onClick = { editing = true }) { Text("Edit saved condition") }
                 if (editing) {
                     var form by remember { mutableStateOf<MissingTargetConditionForm?>(null) }
                     fun applyCondition(value: MissingTargetCondition?) {
@@ -203,7 +208,7 @@ fun NodeConfigPanel(
                         text = {
                             Column {
                                 AndroidView(factory = { MissingTargetConditionForm(it, condition, textColor).also { view -> form = view } })
-                                if (condition != null) TextButton(onClick = { applyCondition(null) }) { Text("Remove condition") }
+                                TextButton(onClick = { applyCondition(null) }) { Text("Remove condition") }
                             }
                         },
                         confirmButton = { TextButton(onClick = { form?.let { applyCondition(it.condition) } }) { Text("Save") } },
@@ -577,7 +582,9 @@ private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Uni
 
 @Composable
 private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
-    node.recordedField?.let { Text("Selected field · ${it.title} in ${it.packageName}") }
+    node.recordedField?.let {
+        Text(if (it.requiresFocus) "Field focused by the image tap in " + it.packageName else "Selected field · " + it.title + " in " + it.packageName)
+    }
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     
@@ -688,6 +695,18 @@ private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, o
         shape = RoundedCornerShape(12.dp)
     ) {
         Text(if (node.recordedActionsJson.isEmpty()) "Record Gesture" else "Re-record Gesture", color = Color.White, fontWeight = FontWeight.SemiBold)
+    }
+
+    node.recordedSwipe?.let { swipe ->
+        Text("Swipe direction", color = editorColors.panelText)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (direction in listOf("up", "down", "left", "right")) {
+                FilterChip(selected = direction == swipe.direction, label = { Text(direction.replaceFirstChar { it.uppercase() }) },
+                    onClick = { onUpdate(node.copy(label = "Swipe $direction", recordedSwipe = swipe.copy(direction = direction))) })
+            }
+        }
+        Text("Relative to the window of ${swipe.packageName}", color = editorColors.panelDimText)
+        return
     }
 
     // ── Collapsible Advanced Settings ──

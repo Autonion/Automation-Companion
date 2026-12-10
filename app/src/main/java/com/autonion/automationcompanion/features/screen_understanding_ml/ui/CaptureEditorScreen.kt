@@ -101,7 +101,7 @@ internal fun CaptureEditorScreen(
                     }
             }
             Text(if (model.scanning) "Finding ${if (model.mode == EditorDisplayMode.TEXT) "text" else "elements"}…"
-                else "Tap a target to select · Pinch to zoom · Hold for settings",
+                else if (model.pickingTarget) "Tap the element to use · Pinch to zoom" else "Tap a target to select · Pinch to zoom · Hold for settings",
                 color = Color.LightGray, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp))
             if (model.mode == EditorDisplayMode.ELEMENTS && model.missingAccessibilityData) {
                 Text("Additional accessibility elements weren't saved with this capture. Recapture to include them.",
@@ -130,18 +130,19 @@ internal fun CaptureEditorScreen(
             EditorToolAction("Recapture", Icons.Default.CameraAlt, enabled = !model.saving && !model.loading) { model.recapture(onRecapture) },
             EditorToolAction("Fit image", Icons.Default.FitScreen, enabled = model.bitmap != null) { fitRevision++ },
             EditorToolAction("Run behavior", Icons.Default.Settings, enabled = !model.saving) { showRunSettings = true },
-            EditorToolAction("Save", Icons.Default.Check, enabled = model.canSave, tint = MlEditorAccent) { model.save(onSaved) }
+            EditorToolAction(if (model.pickingTarget) "Use element" else "Save", Icons.Default.Check, enabled = model.canSave, tint = MlEditorAccent) { model.save(onSaved) }
         )
         VisionEditorToolbar(
             modifier = if (landscape) Modifier.align(Alignment.CenterEnd).width(104.dp).fillMaxHeight()
                 else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(toolbarHeight),
-            landscape = landscape, primary = primary,
-            target = listOf(
+            landscape = landscape, primary = if (model.pickingTarget) listOf(primary.first(), primary.last()) else primary,
+            target = if (model.pickingTarget) emptyList() else listOf(
                 EditorToolAction("Selected elements", Icons.Default.FormatListNumbered) { showTargets = true },
                 EditorToolAction("Target settings", Icons.Default.Tune, enabled = model.selected != null && !model.saving) { showSettings = true }
             ),
             targetLabel = model.selected?.let { "Target #${model.steps.indexOf(it) + 1}" } ?: "${model.steps.size} targets selected",
-            searchLabel = model.selected?.actionType?.editorLabel ?: "Select a target to configure",
+            searchLabel = if (model.pickingTarget) model.selected?.anchor?.text.orEmpty()
+                else model.selected?.actionType?.editorLabel ?: "Select a target to configure",
             page = model.pageIndex, pages = model.pages.size,
             onPage = { model.select(null); model.navigate(it) }
         )
@@ -279,61 +280,81 @@ private fun CaptureCanvas(bitmap: Bitmap, model: CaptureEditorViewModel, fitRevi
         return (model.pageSteps.map { it.anchor } + currentCandidates).distinctBy { it.id }
             .filter { it.bounds.contains(point.x, point.y) }.minByOrNull { it.bounds.width() * it.bounds.height() }
     }
-    Canvas(Modifier.fillMaxSize().onSizeChanged { canvasSize = it }
-        .semantics {
-            contentDescription = "Captured screen"
-            stateDescription = "${model.pageSteps.size} selected targets; zoom $zoom"
-            customActions = model.pageSteps.map { step ->
-                CustomAccessibilityAction("Select target #${model.steps.indexOf(step) + 1}") { model.select(step.id); true }
+    Box(Modifier.fillMaxSize().onSizeChanged { canvasSize = it }) {
+        Canvas(Modifier.fillMaxSize()
+            .semantics {
+                contentDescription = "Captured screen"
+                stateDescription = "${model.pageSteps.size} selected targets; zoom $zoom"
+                customActions = model.pageSteps.map { step ->
+                    CustomAccessibilityAction("Select target #${model.steps.indexOf(step) + 1}") { model.select(step.id); true }
+                }
             }
-        }
-        .pointerInput(bitmap, fitRevision) {
-            detectTapGestures(onTap = { offset -> hit(offset)?.let { model.add(it) } ?: model.select(null) },
-                onLongPress = { offset -> hit(offset)?.let { model.add(it); onSettings() } })
-        }
-        .pointerInput(bitmap, fitRevision, canvasSize) {
-            detectTransformGestures { centroid, delta, zoomChange, _ ->
-                val oldScale = fit * zoom
-                val oldOrigin = Offset((canvasSize.width - bitmap.width * oldScale) / 2f, (canvasSize.height - bitmap.height * oldScale) / 2f) + pan
-                val point = (centroid - oldOrigin) / oldScale
-                zoom = (zoom * zoomChange).coerceIn(1f, 6f)
-                val newScale = fit * zoom
-                val centered = Offset((canvasSize.width - bitmap.width * newScale) / 2f, (canvasSize.height - bitmap.height * newScale) / 2f)
-                val next = centroid + delta - point * newScale - centered
-                val maxX = ((bitmap.width * newScale - canvasSize.width) / 2f).coerceAtLeast(0f) + canvasSize.width * 0.1f
-                val maxY = ((bitmap.height * newScale - canvasSize.height) / 2f).coerceAtLeast(0f) + canvasSize.height * 0.1f
-                pan = Offset(next.x.coerceIn(-maxX, maxX), next.y.coerceIn(-maxY, maxY))
+            .pointerInput(bitmap, fitRevision) {
+                detectTapGestures(onTap = { offset -> hit(offset)?.let { model.add(it) } ?: model.select(null) },
+                    onLongPress = { offset -> hit(offset)?.let { model.add(it); if (!model.pickingTarget) onSettings() } })
             }
-        }) {
-        if (canvasSize.width == 0 || canvasSize.height == 0) return@Canvas
-        clipRect {
-            withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
-                drawImage(image)
-                candidates.forEach { element ->
-                    if (model.pageSteps.none { it.anchor.id == element.id }) {
-                        val b = element.bounds
+            .pointerInput(bitmap, fitRevision, canvasSize) {
+                detectTransformGestures { centroid, delta, zoomChange, _ ->
+                    val oldScale = fit * zoom
+                    val oldOrigin = Offset((canvasSize.width - bitmap.width * oldScale) / 2f, (canvasSize.height - bitmap.height * oldScale) / 2f) + pan
+                    val point = (centroid - oldOrigin) / oldScale
+                    zoom = (zoom * zoomChange).coerceIn(1f, 6f)
+                    val newScale = fit * zoom
+                    val centered = Offset((canvasSize.width - bitmap.width * newScale) / 2f, (canvasSize.height - bitmap.height * newScale) / 2f)
+                    val next = centroid + delta - point * newScale - centered
+                    val maxX = ((bitmap.width * newScale - canvasSize.width) / 2f).coerceAtLeast(0f) + canvasSize.width * 0.1f
+                    val maxY = ((bitmap.height * newScale - canvasSize.height) / 2f).coerceAtLeast(0f) + canvasSize.height * 0.1f
+                    pan = Offset(next.x.coerceIn(-maxX, maxX), next.y.coerceIn(-maxY, maxY))
+                }
+            }) {
+            if (canvasSize.width == 0 || canvasSize.height == 0) return@Canvas
+            clipRect {
+                withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
+                    drawImage(image)
+                    candidates.forEach { element ->
+                        if (model.pageSteps.none { it.anchor.id == element.id }) {
+                            val b = element.bounds
+                            val position = Offset(b.left, b.top)
+                            val size = Size(b.width(), b.height())
+                            // Both edges remain visible regardless of the captured app's theme or zoom.
+                            drawRect(Color(0xFF15171C), position, size, style = Stroke(2.5.dp.toPx() / scale))
+                            drawRect(Color.White, position, size, style = Stroke(1.dp.toPx() / scale))
+                        }
+                    }
+                    model.pageSteps.forEach { step ->
+                        val b = step.anchor.bounds
+                        val focused = model.selectedId == step.id
                         val position = Offset(b.left, b.top)
-                        val size = Size(b.width(), b.height())
-                        // Both edges remain visible regardless of the captured app's theme or zoom.
-                        drawRect(Color(0xFF15171C), position, size, style = Stroke(2.5.dp.toPx() / scale))
-                        drawRect(Color.White, position, size, style = Stroke(1.dp.toPx() / scale))
+                        val size = Size(b.width().coerceAtLeast(1f), b.height().coerceAtLeast(1f))
+                        drawRect(MlEditorAccent.copy(alpha = if (focused) 0.22f else 0.08f), position, size)
+                        if (focused) drawRect(Color.White, position, size, style = Stroke(5f / scale))
+                        drawRect(MlEditorAccent, position, size, style = Stroke((if (focused) 3f else 2f) / scale,
+                            pathEffect = if (step.isOptional) PathEffect.dashPathEffect(floatArrayOf(8f / scale, 5f / scale)) else null))
+                        val radius = minOf(12.dp.toPx() / scale, minOf(bitmap.width, bitmap.height) / 2f)
+                        val center = Offset((b.left + radius).coerceIn(radius, bitmap.width - radius), b.top.coerceIn(radius, bitmap.height - radius))
+                        drawCircle(MlEditorAccent, radius, center)
+                        drawContext.canvas.nativeCanvas.drawText("${model.steps.indexOf(step) + 1}", center.x, center.y + 4.sp.toPx() / scale,
+                            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; textSize = 12.sp.toPx() / scale; textAlign = Paint.Align.CENTER; isFakeBoldText = true })
                     }
                 }
-                model.pageSteps.forEach { step ->
-                    val b = step.anchor.bounds
-                    val focused = model.selectedId == step.id
-                    val position = Offset(b.left, b.top)
-                    val size = Size(b.width().coerceAtLeast(1f), b.height().coerceAtLeast(1f))
-                    drawRect(MlEditorAccent.copy(alpha = if (focused) 0.22f else 0.08f), position, size)
-                    if (focused) drawRect(Color.White, position, size, style = Stroke(5f / scale))
-                    drawRect(MlEditorAccent, position, size, style = Stroke((if (focused) 3f else 2f) / scale,
-                        pathEffect = if (step.isOptional) PathEffect.dashPathEffect(floatArrayOf(8f / scale, 5f / scale)) else null))
-                    val radius = minOf(12.dp.toPx() / scale, minOf(bitmap.width, bitmap.height) / 2f)
-                    val center = Offset((b.left + radius).coerceIn(radius, bitmap.width - radius), b.top.coerceIn(radius, bitmap.height - radius))
-                    drawCircle(MlEditorAccent, radius, center)
-                    drawContext.canvas.nativeCanvas.drawText("${model.steps.indexOf(step) + 1}", center.x, center.y + 4.sp.toPx() / scale,
-                        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; textSize = 12.sp.toPx() / scale; textAlign = Paint.Align.CENTER; isFakeBoldText = true })
-                }
+            }
+        }
+        if (model.pickingTarget) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            for (element in candidates) {
+                val bounds = element.bounds
+                val left = (origin.x + bounds.left * scale).coerceIn(0f, canvasSize.width.toFloat())
+                val top = (origin.y + bounds.top * scale).coerceIn(0f, canvasSize.height.toFloat())
+                val right = (origin.x + bounds.right * scale).coerceIn(left, canvasSize.width.toFloat())
+                val bottom = (origin.y + bounds.bottom * scale).coerceIn(top, canvasSize.height.toFloat())
+                if (right <= left || bottom <= top) continue
+                // Give screen readers the same spatial targets as the screenshot's touch hit test.
+                Box(Modifier.absoluteOffset { androidx.compose.ui.unit.IntOffset(left.toInt(), top.toInt()) }
+                    .size(with(density) { (right - left).toDp() }, with(density) { (bottom - top).toDp() })
+                    .semantics {
+                        contentDescription = element.text ?: element.label
+                        onClick(label = "Select element") { model.add(element); true }
+                    })
             }
         }
     }

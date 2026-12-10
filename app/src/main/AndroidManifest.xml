@@ -170,6 +170,11 @@
 
         <!-- Flow Automation Engine -->
         <activity
+            android:name=".features.flow_automation.ui.editor.RecorderNodePickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+
+        <activity
             android:name=".features.flow_automation.ui.FlowMediaProjectionActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

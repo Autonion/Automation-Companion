@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.screen_understanding_ml.ui
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderNodeEditor
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -60,6 +61,7 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
     var error by mutableStateOf<String?>(null)
     var dirty by mutableStateOf(false); private set
     var canUndo by mutableStateOf(false); private set
+    var pickingTarget = false; private set
     var standaloneEdit = false; private set
     var flowMode = false; private set
     var a11yOnly = false; private set
@@ -69,12 +71,13 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
     val selected get() = steps.find { it.id == selectedId }
     internal val page get() = pages.getOrNull(pageIndex)
     internal val pageSteps get() = steps.filter { it.captureKey == page?.key }
-    val canSave get() = !loading && !saving && steps.isNotEmpty() && name.isNotBlank() &&
+    val canSave get() = !loading && !saving && (!pickingTarget || selected != null) && steps.isNotEmpty() && name.isNotBlank() &&
         steps.none { (it.anchor.source == "ocr" || it.anchor.label.equals("Text", true)) && it.anchor.text.isNullOrBlank() }
 
     fun load(intent: Intent) {
         if (initialized) return
         initialized = true
+        pickingTarget = intent.hasExtra(RecorderNodeEditor.SESSION)
         standaloneEdit = intent.hasExtra("PRESET_ID")
         flowMode = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
         a11yOnly = intent.getBooleanExtra("A11Y_ONLY_MODE", false)
@@ -82,7 +85,7 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
             try {
                 original = if (standaloneEdit) withContext(Dispatchers.IO) {
                     repository.getPreset(intent.getStringExtra("PRESET_ID")!!) ?: error("Preset no longer exists")
-                } else ScreenUnderstandingService.instance?.getEditorPreset()
+                } else if (pickingTarget) null else ScreenUnderstandingService.instance?.getEditorPreset()
                 name = saved["name"] ?: original?.name ?: intent.getStringExtra("PRESET_NAME") ?: "Untitled"
                 executionMode = saved.get<String>("executionMode")?.let(ExecutionMode::valueOf)
                     ?: original?.executionMode ?: ExecutionMode.STRICT
@@ -242,7 +245,8 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
             (it.anchor.source == element.source && it.anchor.bounds == element.bounds)
         }?.let { select(it.id); return }
         val image = bitmap ?: return
-        change(steps + AutomationStep(UUID.randomUUID().toString(), steps.size, element.label,
+        val before = if (pickingTarget) emptyList() else steps
+        change(before + AutomationStep(UUID.randomUUID().toString(), before.size, element.label,
             anchor = element, captureScreenWidth = image.width.toFloat(), captureScreenHeight = image.height.toFloat(),
             captureImagePath = page?.path, captureMetadataPath = page?.metadataPath))
         select(steps.last().id)
@@ -293,6 +297,7 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
 
     fun save(onSaved: () -> Unit) {
         if (!canSave) return
+        if (pickingTarget) { onSaved(); return }
         viewModelScope.launch {
             saving = true
             try {

@@ -27,6 +27,7 @@ public class RecorderFixtureActivity extends Activity {
         SharedPreferences config = getSharedPreferences("fixture", MODE_PRIVATE);
         if (getIntent().hasExtra("count")) {
             config.edit().putInt("count", getIntent().getIntExtra("count", 1))
+                    .putBoolean("hideSelectedResult", getIntent().getBooleanExtra("hideSelectedResult", false))
                     .putBoolean("secure", getIntent().getBooleanExtra("secure", false)).commit();
         }
         if (config.getBoolean("secure", false)) {
@@ -157,6 +158,7 @@ public class RecorderFixtureActivity extends Activity {
             if (action != EditorInfo.IME_ACTION_SEARCH || !"one piece song".contentEquals(field.getText())) return false;
             layout.removeAllViews();
             for (String title : new String[] {"One Piece - Opening Theme", "One Piece - Instrumental"}) {
+                if (title.endsWith("Instrumental") && getSharedPreferences("fixture", MODE_PRIVATE).getBoolean("hideSelectedResult", false)) continue;
                 addControl(layout, title, () -> {
                     layout.removeAllViews();
                     TextView playing = new TextView(this);

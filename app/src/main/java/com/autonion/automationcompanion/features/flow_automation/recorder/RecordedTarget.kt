@@ -13,7 +13,9 @@ data class RecordedSelector(
     val parentId: String?,
     val parentRole: String?,
     /** Full visible name the user approved on a clickable chat row. */
-    val chatRowName: String? = null
+    val chatRowName: String? = null,
+    /** A preceding approved image tap focuses an editable field with no unique tree identity. */
+    val requiresFocus: Boolean = false
 ) {
     val identifiable get() = listOf(chatRowName, resourceId, text, description).any { !it.isNullOrBlank() }
     val title get() = chatRowName ?: description ?: text ?: resourceId?.substringAfterLast('/') ?: role.substringAfterLast('.')

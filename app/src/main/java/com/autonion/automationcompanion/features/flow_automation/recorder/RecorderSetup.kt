@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
+import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorViewModel
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorScreen
@@ -36,16 +38,20 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     val apps = remember { installedLaunchApps(activity) }
     val labels = remember(apps) { apps.map { it.appName to it.packageName } }
     var prompt by rememberSaveable { mutableStateOf(initialPrompt) }
-    var pkg by rememberSaveable { mutableStateOf(RecorderHints.packageFor(prompt, labels) ?: start.appPackageName.orEmpty()) }
-    var hint by rememberSaveable { mutableStateOf(RecorderHints.control(prompt)) }
+    val previous = replaceId?.let(graph::nodeById)
+    val selector = (previous as? ScreenMLNode)?.recordedSelector
+    val visual = previous as? VisualTriggerNode
+    var pkg by rememberSaveable { mutableStateOf(selector?.packageName ?: visual?.assistedPackage ?: visual?.recordedImage?.packageName
+        ?: RecorderHints.packageFor(prompt, labels) ?: start.appPackageName.orEmpty()) }
+    var hint by rememberSaveable { mutableStateOf(selector?.title ?: RecorderHints.control(prompt)) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
-    val ends = graph.reachableNodes().filter { graph.outgoingEdges(it.id).isEmpty() }
+    val ends = graph.reachableNodes().filter { graph.hasOpenSuccessPort(it.id) }
     var anchor by rememberSaveable { mutableStateOf(replaceId ?: ends.singleOrNull()?.id) }
     var error by rememberSaveable { mutableStateOf("") }
     val model = remember(activity) { RecorderModel.selected(activity) }
     val scope = rememberCoroutineScope()
-    var manual by rememberSaveable { mutableStateOf(false) }
+    var manual by rememberSaveable { mutableStateOf(replaceId != null) }
     var reviewed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var editProposal by remember { mutableStateOf(false) }
@@ -117,7 +123,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         else "I’ll find the search field and help you submit this query.")
                 } else if (guided && reviewed && editProposal && targets.isNotEmpty()) Text(targets.joinToString(" → "))
                 if (choosing) {
-                    Text("Accessibility checks the chosen window and reads visible labels, IDs and roles to identify your target. Approved selectors and crops are saved with the flow.")
+                    Text("Accessibility reads visible labels, IDs and roles from the chosen app. Screen Understanding shows a temporary snapshot on this device so you can select an element. Visual Trigger saves the screenshot and selected image regions with the flow.")
                     if (guided && messaging) Text("The flow stores your approved chat title and message. If the message box shows a prompt, Accessibility checks the focused editor’s text on this device before typing. It verifies the draft before sending. Controls you choose to remember stay on this device.")
                     if (guided) {
                         Text(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."

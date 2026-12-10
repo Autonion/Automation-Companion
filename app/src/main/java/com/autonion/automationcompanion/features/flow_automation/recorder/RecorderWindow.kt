@@ -42,7 +42,13 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
         return if (byId.resourceId != null && textAt(byId) != null) byId else text.source
     }
     fun matchingControls(target: RecordedSelector) = target.resolve(controls) { it.selectorFor(target) }
-    fun matchingFields(target: RecordedSelector) = target.resolve(fields, field = true) { it.selector }
+    fun matchingFields(target: RecordedSelector) = if (target.requiresFocus) fields.filter {
+        it.node.isFocused && it.selector.packageName == target.packageName && it.selector.role == target.role
+    } else target.resolve(fields, field = true) { it.selector }
+
+    fun fieldAfterImageTap(): RecorderControl? = fields.singleOrNull { it.node.isFocused }?.let { field ->
+        if (this.field(field.selector) != null) field else field.copy(selector = field.selector.copy(requiresFocus = true))
+    }
     fun field(target: RecordedSelector) = matchingFields(target).singleOrNull()
     fun messageField(message: RecordedMessage): RecorderControl {
         check(titles.count { it == message.title } == 1) { "The recorded chat title is missing or ambiguous." }
@@ -122,6 +128,38 @@ internal object RecorderWindow {
                 override fun onFailure(errorCode: Int) { continuation.resume(errorCode) }
             })
         }
+    }
+
+    /** Capture only the approved app window for the on-device element editor. */
+    suspend fun editorBitmap(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
+        delay(550) // Android throttles screenshots after the preceding window check.
+        verify(pkg, stamp)
+        val service = service()
+        val bitmap = suspendCancellableCoroutine<android.graphics.Bitmap> { continuation ->
+            service.takeScreenshotOfWindow(stamp.id, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    result.hardwareBuffer.use { buffer ->
+                        val hardware = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        val copy = hardware?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        hardware?.recycle()
+                        if (copy == null) continuation.resumeWith(Result.failure(IllegalStateException("Could not read the app window.")))
+                        else continuation.resume(copy) { _, value, _ -> value.recycle() }
+                    }
+                }
+                override fun onFailure(errorCode: Int) {
+                    continuation.resumeWith(Result.failure(IllegalStateException("Could not capture the selected window ($errorCode).")))
+                }
+            })
+        }
+        try {
+            verify(pkg, stamp)
+            if (bitmap.width == stamp.width && bitmap.height == stamp.height) return bitmap
+            check(bitmap.width == stamp.bounds.width() && bitmap.height == stamp.bounds.height()) { "Window size changed. Open the editor again." }
+            return android.graphics.Bitmap.createBitmap(stamp.width, stamp.height, android.graphics.Bitmap.Config.ARGB_8888).also {
+                android.graphics.Canvas(it).drawBitmap(bitmap, stamp.bounds.left.toFloat(), stamp.bounds.top.toFloat(), null)
+                bitmap.recycle()
+            }
+        } catch (e: Exception) { bitmap.recycle(); throw e }
     }
 
     private suspend fun verifiedWindow(pkg: String, expected: WindowStamp?): WindowStamp {

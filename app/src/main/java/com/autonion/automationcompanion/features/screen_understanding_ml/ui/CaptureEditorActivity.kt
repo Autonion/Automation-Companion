@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.screen_understanding_ml.ui
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderNodeEditor
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -11,10 +12,21 @@ import com.autonion.automationcompanion.ui.theme.AppTheme
 
 class CaptureEditorActivity : ComponentActivity() {
     private lateinit var model: CaptureEditorViewModel
-    private val ownsCaptureSession get() = !intent.hasExtra("PRESET_ID")
+    private var pickedId: String? = null
+    private val ownsCaptureSession get() = !intent.hasExtra("PRESET_ID") && !intent.hasExtra(RecorderNodeEditor.SESSION)
+
+    private var recording: kotlinx.coroutines.DisposableHandle? = null
+
+    override fun onDestroy() {
+        recording?.dispose()
+        if (isFinishing) RecorderNodeEditor.finish(intent.getStringExtra(RecorderNodeEditor.SESSION), pickedId)
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recording = RecorderNodeEditor.bind(this)
+        if (isFinishing) return
         model = ViewModelProvider(this)[CaptureEditorViewModel::class.java]
         model.load(intent)
         setEdgeToEdgeContent {
@@ -22,7 +34,8 @@ class CaptureEditorActivity : ComponentActivity() {
                 CaptureEditorScreen(model,
                     onCancel = { finish() },
                     onSaved = {
-                        Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+                        if (model.pickingTarget) pickedId = model.selected?.anchor?.id
+                        else Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
                         if (ownsCaptureSession) moveTaskToBack(true)
                         finish()
                     },

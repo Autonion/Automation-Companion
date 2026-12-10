@@ -21,14 +21,23 @@ internal class FlowGraphTraversal(
     suspend fun run(start: FlowNode): FlowExecutionState {
         var current: FlowNode? = start
         var pass: RepeatPass? = null
+        var recovering: String? = null
+        var attempts = 0L
         while (current != null) {
             currentCoroutineContext().ensureActive()
             val node = current
-            pass?.visited?.add(node.id)
+            if (recovering == null) pass?.visited?.add(node.id)
             val edges = graph.outgoingEdges(node.id)
             val result = executeWithRetries(node, edges)
-            if (result is NodeResult.Failure && node.isRecordedInteraction()) {
+            if (result is NodeResult.Failure && (!result.allowRecovery || node.isRecordedInteraction())) {
                 return FlowExecutionState.Error(node.id, "${node.label}: ${result.reason}")
+            }
+            if (node.isRecordedInteraction()) {
+                when (result) {
+                    NodeResult.Success -> graph.missKey(node)?.let { context.put("${it}_found", true) }
+                    is NodeResult.NoImageMatch -> context.put("${result.contextKey}_found", false)
+                    else -> Unit
+                }
             }
             val edge = when (result) {
                 NodeResult.Success -> EdgeConditionEvaluator.resolveNextEdge(edges, context)
@@ -37,10 +46,30 @@ internal class FlowGraphTraversal(
                     ?: return FlowExecutionState.Error(node.id, result.reason)
             }
 
+            if (edge == null && result is NodeResult.NoImageMatch &&
+                (node.isRecordedInteraction() || node is VisualTriggerNode && node.visionPresetJson.isNotBlank())) {
+                return FlowExecutionState.Error(node.id, "${node.label}: The selected target is missing.")
+            }
             if (edge?.condition is EdgeCondition.StopExecution) return FlowExecutionState.Completed
             if (edge != null) EdgeConditionEvaluator.applyEdgeDelay(edge)
             current = edge?.let { graph.nodeById(it.toNodeId) }
 
+            if (result is NodeResult.NoImageMatch && (edge?.isFailurePath == true || edge?.condition is EdgeCondition.IfNotImageFound) &&
+                current is RepeatNode && graph.recoveryReturn(current, node.id) != null) {
+                if (current.repeatCount < 0 || current.repeatCount != 0 && attempts >= current.repeatCount) {
+                    return FlowExecutionState.Error(node.id, "${node.label}: Target missing after $attempts attempts.")
+                }
+                if (attempts > 0) delay(current.delayBetweenMs)
+                recovering = node.id
+                onIteration(current, ++attempts)
+            } else if (result is NodeResult.NoImageMatch && edge?.isFailurePath == true &&
+                current != null && graph.recoveryReturn(current, node.id) != null) {
+                recovering = node.id
+            } else if (node.id == recovering) {
+                recovering = null
+                attempts = 0
+            }
+            if (recovering != null) continue
             if (pass == null) {
                 // Repeat owns its downstream chain. As in saved flows, Repeat nodes within
                 // that chain are traversed as ordinary nodes.
@@ -69,7 +98,7 @@ internal class FlowGraphTraversal(
         while (true) {
             currentCoroutineContext().ensureActive()
             val result = executeNode(node)
-            if (node.isRecordedInteraction() || result == NodeResult.Success || retry == null || retries >= retry.maxAttempts) return result
+            if (result is NodeResult.Failure && !result.allowRecovery || node.isRecordedInteraction() || result == NodeResult.Success || retry == null || retries >= retry.maxAttempts) return result
             retries++
             onRetry(node, retries, retry.maxAttempts)
             delay(retry.delayMs)

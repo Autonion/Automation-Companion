@@ -308,7 +308,6 @@ fun NodePalette(
                                 Button(
                                     onClick = {
                                         onAddNode(targetNode.nodeType)
-                                        onDismiss()
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = displayColor,

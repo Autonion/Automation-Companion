@@ -73,7 +73,7 @@ fun FlowEditorScreen(
     DisposableEffect(owner, viewModel) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.checkpointRecorder()
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.closeRecorder()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && !viewModel.state.value.selectingRecordedNode) viewModel.closeRecorder()
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
@@ -456,6 +456,7 @@ fun FlowEditorScreen(
                                 viewModel.launchOverlayForNode(node)
                             }
                         },
+                        onAddRecovery = if (state.graph.missKey(selectedNode) == null) { action -> viewModel.addRecovery(selectedNode, action) } else null,
                         onRecordAgain = { replaceId = selectedNode.id; showRecorder = true },
                         onDone = { viewModel.finishNodeConfig(selectedNode.id) }
                     )

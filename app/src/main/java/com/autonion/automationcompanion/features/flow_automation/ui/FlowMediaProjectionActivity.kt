@@ -196,7 +196,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                     showDialog = showMediaProjectionDisclosure,
                     title = "Screen Capture Required",
                     description = if (intent.action == ACTION_RECORD_CROP) {
-                        "Share the full display to select an image in the chosen app. Only the crop you add is saved with the flow. Finish recording to end sharing."
+                        "The Visual Trigger editor uses a capture of the selected app. Saving stores its image and target regions with this flow on your device. Finish recording to end sharing."
                     } else if (requiresFullScreenCapture) {
                         "Autonion needs to capture your screen to detect visual elements and execute automation flows. Because this flow switches apps, Android will request the entire display. Screen content is processed locally and is not stored or shared."
                     } else {

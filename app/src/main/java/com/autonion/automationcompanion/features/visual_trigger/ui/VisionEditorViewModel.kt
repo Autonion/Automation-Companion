@@ -112,7 +112,7 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
     // All regions across all pages (for saving)
     private val allRegions = mutableListOf<TempRegion>()
 
-    fun loadImage(path: String) {
+    fun loadImage(path: String, proposedRegion: Rect? = null) {
         currentImagePath = path
         viewModelScope.launch {
             val (fullRes, display) = withContext(Dispatchers.IO) {
@@ -124,6 +124,7 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
             _fullResWidth.value = fullRes?.width ?: 0
             _fullResHeight.value = fullRes?.height ?: 0
             _displayBitmap.value = display
+            if (fullRes != null && proposedRegion != null && Rect(0, 0, fullRes.width, fullRes.height).contains(proposedRegion)) addRegion(proposedRegion)
         }
     }
 

@@ -53,10 +53,10 @@ class ScreenMLNodeExecutor(
             ?: return NodeResult.Failure("Expected ScreenMLNode but got ${node::class.simpleName}")
 
         if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode,
-            chatAfterTap = context.graph?.messageAfterChat(mlNode), searchFieldAfter = context.graph?.searchFieldAfter(mlNode))
+            chatAfterTap = context.graph?.messageAfterChat(mlNode), searchFieldAfter = context.graph?.searchFieldAfter(mlNode), missKey = context.graph?.missKey(mlNode))
         mlNode.recordedTextSource?.let { source ->
             context.remove(mlNode.outputContextKey)
-            if (mlNode.ifMissing != null) {
+            if (mlNode.ifMissing != null || context.graph?.missKey(mlNode) != null) {
                 val (_, match) = RecordedTapRunner.findTarget(source.packageName, mlNode.ifMissing, readText = true) { it.matchingTexts(source) }
                 context.put(mlNode.outputContextKey, match.text)
                 return NodeResult.Success
