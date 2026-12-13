@@ -53,7 +53,7 @@ class ScreenMLNodeExecutor(
             ?: return NodeResult.Failure("Expected ScreenMLNode but got ${node::class.simpleName}")
 
         if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode,
-            chatAfterTap = context.graph?.messageAfterChat(mlNode), searchFieldAfter = context.graph?.searchFieldAfter(mlNode), missKey = context.graph?.missKey(mlNode))
+            chatAfterTap = context.graph?.messageAfterChat(mlNode), context = context, missKey = context.graph?.missKey(mlNode))
         mlNode.recordedTextSource?.let { source ->
             context.remove(mlNode.outputContextKey)
             if (mlNode.ifMissing != null || context.graph?.missKey(mlNode) != null) {

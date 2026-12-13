@@ -8,7 +8,8 @@ internal data class AssistedBranch(
     val whenResult: BranchWhen = BranchWhen.MISSING,
     val value: String = "",
     val recheck: Boolean = false,
-    val attempts: Int? = null
+    val attempts: Int? = null,
+    val nextStep: FlowNode? = null
 )
 
 internal fun FlowNode.atPosition(pos: NodePosition): FlowNode = when (this) {

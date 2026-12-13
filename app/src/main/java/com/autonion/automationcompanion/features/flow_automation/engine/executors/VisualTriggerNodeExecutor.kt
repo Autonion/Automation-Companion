@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindowChanged
 import com.autonion.automationcompanion.features.flow_automation.recorder.WindowStamp
 import android.graphics.PointF
 import android.util.Log
@@ -144,6 +145,8 @@ class VisualTriggerNodeExecutor(
     }
 
     private class AppWindow(val pkg: String, val stamp: WindowStamp) {
+        var dispatchStarted = false
+        fun dispatchBounds(point: PointF) = verify(point).also { dispatchStarted = true }
         fun bounds(): Rect = RecorderWindow.imageBounds(pkg, stamp)
         fun verify(point: PointF): Rect = bounds().also {
             check(it.contains(point.x.toInt(), point.y.toInt())) { "The target is outside the selected app." }
@@ -158,12 +161,13 @@ class VisualTriggerNodeExecutor(
 
     private suspend fun matchStatic(initial: Bitmap, provider: FlowCaptureFrames, app: AppWindow?): Array<MatchResultNative> {
         var hits = VisionNativeBridge.match(initial)
-        repeat(2) {
+        val deadline = SystemClock.uptimeMillis() + if (app == null) 200L else 2_000L
+        do {
             if (hits.any { it.matched }) return hits
             kotlinx.coroutines.delay(100)
             val frame = checkNotNull(capture(provider, app)) { "Could not recheck the image on screen." }
             hits = try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
-        }
+        } while (SystemClock.uptimeMillis() < deadline)
         return hits
     }
 
@@ -195,106 +199,125 @@ class VisualTriggerNodeExecutor(
 
     private suspend fun executePreset(node: VisualTriggerNode, provider: FlowCaptureFrames, context: FlowContext): NodeResult {
         try {
-            val app = node.assistedPackage?.let { AppWindow(it, RecorderWindow.scan(it).stamp) }
             val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)
-            if (preset.regions.isEmpty()) return NodeResult.Failure("No image regions configured")
-            Log.d(TAG, "Playing back VisionPreset: ${preset.name} with ${preset.regions.size} regions, mode: ${preset.executionMode}")
-
-            if (preset.executionMode == ExecutionMode.DETECT_ONLY) {
-                if (preset.regions.any { it.matchMode == VisionMatchMode.MOVING }) {
-                    return executeMovingPreset(node, preset, provider, context, app)
-                }
-                return executeDetectOnlyPreset(node, preset, provider, context, app)
-            }
-            
-            var acted = false
-            var scannedRegion = false
-            for (region in preset.regions) {
-                val templateBitmap = BitmapFactory.decodeFile(region.templatePath)
-                if (templateBitmap == null) {
-                    Log.e(TAG, "Failed to decode region template: ${region.templatePath}")
-                    if (app != null || preset.executionMode == ExecutionMode.MANDATORY_SEQUENTIAL) {
-                        return NodeResult.Failure("Failed to decode region template")
-                    }
-                    continue
-                }
-                
-                // Allow UI to update
-                kotlinx.coroutines.delay(200)
-                
-                val screenBitmap = try { capture(provider, app) } catch (e: Exception) {
-                    templateBitmap.recycle()
-                    throw e
-                }
-                if (screenBitmap == null) {
-                    templateBitmap.recycle()
-                    return NodeResult.Failure("Failed to capture screen frame")
-                }
-                
+            val pkg = node.assistedPackage ?: return executePresetOnce(node, preset, provider, context, null)
+            repeat(3) { attempt ->
+                var app: AppWindow? = null
                 try {
-                    VisionNativeBridge.clearTemplates()
-                    val searchRect = region.toSearchRect()
-                    VisionNativeBridge.addTemplate(
-                        region.id,
-                        templateBitmap,
-                        searchRect.left,
-                        searchRect.top,
-                        searchRect.width(),
-                        searchRect.height(),
-                        region.matchThreshold,
-                        allowFullscreenFallback = region.customSearchRect() == null,
-                        trackRoiToMatch = region.customSearchRect() == null
-                    )
-                    val results = matchStatic(screenBitmap, provider, app)
-                    scannedRegion = true
-                    val match = results.firstOrNull { it.id == region.id }
-                    
-                    if (match != null && match.matched) {
-                        val initial = PointF(match.x + match.width / 2f, match.y + match.height / 2f)
-                        val point = settledPoints(provider, app, listOf(region to initial)).single()
-                        val cx = point.x
-                        val cy = point.y
-                        Log.d(TAG, "Region ${region.id} matched at ($cx, $cy) score: ${match.score}")
-                        
-                        context.put("${node.outputContextKey}_found", true)
-                        context.remove("${node.outputContextKey}_count")
-                        context.put("${node.outputContextKey}_x", cx)
-                        context.put("${node.outputContextKey}_y", cy)
-                        context.put("${node.outputContextKey}_width", match.width)
-                        context.put("${node.outputContextKey}_height", match.height)
-                        context.put("${node.outputContextKey}_score", match.score)
-                        context.put(node.outputContextKey, "${cx},${cy}")
-                        
-                        val success = VisionActionExecutor.execute(region.action, point, app?.verify(point))
-                        check(success) { "The image action was interrupted." }
-                        acted = true
-
-                        // Add delay to let UI settle before next region
-                        kotlinx.coroutines.delay(500)
-                    } else {
-                        val score = match?.score ?: 0f
-                        Log.d(TAG, "Region ${region.id} not found above threshold (score=$score, need≥${region.matchThreshold})")
-                        if (preset.executionMode == ExecutionMode.MANDATORY_SEQUENTIAL) {
-                            if (acted) return NodeResult.Failure("A later image was missing after an action completed.")
-                            return recordMiss(context, node.outputContextKey)
-                        }
-                        // OPTIONAL_SEQUENTIAL: continue to next region
-                    }
-                } finally {
-                    templateBitmap.recycle()
-                    screenBitmap.recycle()
-                    VisionNativeBridge.clearTemplates()
+                    RecorderWindow.awaitForeground(pkg, forImage = true)
+                    app = AppWindow(pkg, RecorderWindow.scan(pkg).stamp)
+                    val result = executePresetOnce(node, preset, provider, context, app)
+                    if (result is NodeResult.NoImageMatch) app.bounds()
+                    return result
+                } catch (changed: RecorderWindowChanged) {
+                    clearMatchOutput(context, node.outputContextKey)
+                    if (app?.dispatchStarted == true || attempt == 2) throw changed
+                    Log.d(TAG, "App window changed before dispatch; acquiring a fresh observation")
                 }
             }
-            
-            if (scannedRegion && !acted) return recordMiss(context, node.outputContextKey)
-            return if (scannedRegion) NodeResult.Success else NodeResult.Failure("No region templates could be decoded")
+            error("The results window did not settle.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed playing back preset", e)
             return NodeResult.Failure(e.message ?: "Could not execute the vision preset")
         }
+    }
+
+    private suspend fun executePresetOnce(node: VisualTriggerNode, preset: VisionPreset, provider: FlowCaptureFrames,
+                                          context: FlowContext, app: AppWindow?): NodeResult {
+        if (preset.regions.isEmpty()) return NodeResult.Failure("No image regions configured")
+        Log.d(TAG, "Playing back VisionPreset: ${preset.name} with ${preset.regions.size} regions, mode: ${preset.executionMode}")
+
+        if (preset.executionMode == ExecutionMode.DETECT_ONLY) {
+            if (preset.regions.any { it.matchMode == VisionMatchMode.MOVING }) {
+                return executeMovingPreset(node, preset, provider, context, app)
+            }
+            return executeDetectOnlyPreset(node, preset, provider, context, app)
+        }
+
+        var acted = false
+        var scannedRegion = false
+        for (region in preset.regions) {
+            val templateBitmap = BitmapFactory.decodeFile(region.templatePath)
+            if (templateBitmap == null) {
+                Log.e(TAG, "Failed to decode region template: ${region.templatePath}")
+                if (app != null || preset.executionMode == ExecutionMode.MANDATORY_SEQUENTIAL) {
+                    return NodeResult.Failure("Failed to decode region template")
+                }
+                continue
+            }
+
+            // Allow UI to update
+            kotlinx.coroutines.delay(200)
+
+            val screenBitmap = try { capture(provider, app) } catch (e: Exception) {
+                templateBitmap.recycle()
+                throw e
+            }
+            if (screenBitmap == null) {
+                templateBitmap.recycle()
+                return NodeResult.Failure("Failed to capture screen frame")
+            }
+
+            try {
+                VisionNativeBridge.clearTemplates()
+                val searchRect = region.toSearchRect()
+                VisionNativeBridge.addTemplate(
+                    region.id,
+                    templateBitmap,
+                    searchRect.left,
+                    searchRect.top,
+                    searchRect.width(),
+                    searchRect.height(),
+                    region.matchThreshold,
+                    allowFullscreenFallback = region.customSearchRect() == null,
+                    trackRoiToMatch = region.customSearchRect() == null
+                )
+                val results = matchStatic(screenBitmap, provider, app)
+                scannedRegion = true
+                val match = results.firstOrNull { it.id == region.id }
+
+                if (match != null && match.matched) {
+                    val initial = PointF(match.x + match.width / 2f, match.y + match.height / 2f)
+                    val point = settledPoints(provider, app, listOf(region to initial)).single()
+                    val cx = point.x
+                    val cy = point.y
+                    Log.d(TAG, "Region ${region.id} matched at ($cx, $cy) score: ${match.score}")
+
+                    context.put("${node.outputContextKey}_found", true)
+                    context.remove("${node.outputContextKey}_count")
+                    context.put("${node.outputContextKey}_x", cx)
+                    context.put("${node.outputContextKey}_y", cy)
+                    context.put("${node.outputContextKey}_width", match.width)
+                    context.put("${node.outputContextKey}_height", match.height)
+                    context.put("${node.outputContextKey}_score", match.score)
+                    context.put(node.outputContextKey, "${cx},${cy}")
+
+                    val success = VisionActionExecutor.execute(region.action, point, app?.dispatchBounds(point))
+                    check(success) { "The image action was interrupted." }
+                    acted = true
+
+                    // Add delay to let UI settle before next region
+                    kotlinx.coroutines.delay(500)
+                } else {
+                    val score = match?.score ?: 0f
+                    Log.d(TAG, "Region ${region.id} not found above threshold (score=$score, need≥${region.matchThreshold})")
+                    if (preset.executionMode == ExecutionMode.MANDATORY_SEQUENTIAL) {
+                        if (acted) return NodeResult.Failure("A later image was missing after an action completed.")
+                        return recordMiss(context, node.outputContextKey)
+                    }
+                    // OPTIONAL_SEQUENTIAL: continue to next region
+                }
+            } finally {
+                templateBitmap.recycle()
+                screenBitmap.recycle()
+                VisionNativeBridge.clearTemplates()
+            }
+        }
+
+        if (scannedRegion && !acted) return recordMiss(context, node.outputContextKey)
+        return if (scannedRegion) NodeResult.Success else NodeResult.Failure("No region templates could be decoded")
     }
 
     private suspend fun executeDetectOnlyPreset(
@@ -385,6 +408,7 @@ class VisualTriggerNodeExecutor(
                 check(concurrentTaps.size <= maxConcurrentTaps) { "Too many simultaneous taps for this device." }
                 val points = settledPoints(provider, app, concurrentTaps)
                 points.forEach { app?.verify(it) }
+                app?.dispatchStarted = true
                 check(VisionActionExecutor.executeMultiTap(points)) { "The image taps were interrupted." }
                 storePoint(context, node.outputContextKey, points.last())
                 sequentialActions.removeAll(concurrentTaps.toSet())
@@ -392,7 +416,7 @@ class VisualTriggerNodeExecutor(
 
             for (target in sequentialActions) {
                 val point = settledPoints(provider, app, listOf(target)).single()
-                check(VisionActionExecutor.execute(target.first.action, point, app?.verify(point))) {
+                check(VisionActionExecutor.execute(target.first.action, point, app?.dispatchBounds(point))) {
                     "The image action was interrupted."
                 }
                 storePoint(context, node.outputContextKey, point)
@@ -470,6 +494,7 @@ class VisualTriggerNodeExecutor(
                         }
                         if (taps.isEmpty()) return@withContext
                         taps.forEach { (_, point) -> app?.verify(point) }
+                        app?.dispatchStarted = true
                         if (VisionActionExecutor.executeMultiTap(taps.map { it.second }, 32)) {
                             tapped += taps.size
                             val (hit, point) = taps.first()
@@ -488,7 +513,7 @@ class VisualTriggerNodeExecutor(
                         region.matchMode == VisionMatchMode.STATIC && region.action !is VisionAction.Click } }) {
                     val region = byId.getValue(hit.id)
                     val point = PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
-                    check(VisionActionExecutor.execute(region.action, point, app?.verify(point))) { "The image action was interrupted." }
+                    check(VisionActionExecutor.execute(region.action, point, app?.dispatchBounds(point))) { "The image action was interrupted." }
                     tapped++
                 }
                 if (tapped > 0) {

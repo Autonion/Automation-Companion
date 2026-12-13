@@ -57,12 +57,14 @@ class FlowRepository(private val context: Context) {
 
     private fun draftFile(id: String) = AtomicFile(File(context.filesDir, "flow_drafts/$id.json"))
 
+    private fun decodeGraph(text: String) = json.decodeFromString<FlowGraph>(text).upgradeLaunchSearches()
+
     fun checkpoint(graph: FlowGraph) {
         draftFile(graph.id).writeBytes(json.encodeToString(graph).toByteArray())
     }
 
     fun draft(id: String): FlowGraph? = runCatching {
-        json.decodeFromString<FlowGraph>(draftFile(id).readFully().decodeToString())
+        decodeGraph(draftFile(id).readFully().decodeToString())
     }.getOrNull()
 
     fun latestDraft(): FlowGraph? = File(context.filesDir, "flow_drafts").listFiles()
@@ -127,7 +129,7 @@ class FlowRepository(private val context: Context) {
         val file = File(flowsDir, "$id.json")
         if (!file.exists()) return null
         return try {
-            json.decodeFromString<FlowGraph>(BackupImagePaths.removeExpiredOverlayPreviews(file.readText()))
+            decodeGraph(BackupImagePaths.removeExpiredOverlayPreviews(file.readText()))
         } catch (e: Exception) {
             null
         }
@@ -139,7 +141,7 @@ class FlowRepository(private val context: Context) {
             ?.filter { it.extension == "json" }
             ?.mapNotNull { file ->
                 try {
-                    json.decodeFromString<FlowGraph>(file.readText())
+                    decodeGraph(file.readText())
                 } catch (e: Exception) {
                     null
                 }
@@ -330,7 +332,7 @@ class FlowRepository(private val context: Context) {
                 return null
             }
 
-            val imported = json.decodeFromString<FlowGraph>(flowJsonText!!)
+            val imported = decodeGraph(flowJsonText!!)
             Log.d(TAG, "Import: deserialized flow '${imported.name}' with ${imported.nodes.size} nodes, ${imported.edges.size} edges")
 
             // Log edge conditions for diagnostics
@@ -361,7 +363,7 @@ class FlowRepository(private val context: Context) {
     // ─── Legacy JSON Import ──────────────────────────────────────────────
 
     private fun importFromJson(text: String): FlowGraph? {
-        val imported = json.decodeFromString<FlowGraph>(text)
+        val imported = decodeGraph(text)
         return finalizeImport(imported)
     }
 

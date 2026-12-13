@@ -243,7 +243,8 @@ data class ScreenMLNode(
     val recordedSearchQuery: String? = null,
     val recordedSearchResult: Boolean = false,
     val ifMissing: MissingTargetCondition? = null,
-    val recordedTextSource: RecordedTextSource? = null
+    val recordedTextSource: RecordedTextSource? = null,
+    val reopenSearch: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
@@ -354,7 +355,8 @@ data class InputNode(
     // Future enhancements could allow specifying a target element ID.
     val targetElementId: String? = null,
     val recordedField: RecordedSelector? = null,
-    val ifMissing: MissingTargetCondition? = null
+    val ifMissing: MissingTargetCondition? = null,
+    val replaceSearchQuery: String? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.INPUT
 }

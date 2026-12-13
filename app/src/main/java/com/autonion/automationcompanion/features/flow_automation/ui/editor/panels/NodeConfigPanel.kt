@@ -154,6 +154,11 @@ fun NodeConfigPanel(
                     else -> null
                 }
                 Text(target.orEmpty(), color = editorColors.panelText)
+                (node as? ScreenMLNode)?.reopenSearch?.let {
+                    Text(it.previousQuery?.let { query -> "Reopen the recorded search field for “$query” if needed." }
+                        ?: "Use the recorded field if it is open. Otherwise tap the app’s Search button.",
+                        color = editorColors.panelText)
+                }
                 val message = (node as? ScreenMLNode)?.recordedMessage
                 (node as? ScreenMLNode)?.recordedSearchQuery?.let { query ->
                     OutlinedTextField(value = query, onValueChange = { onUpdateNode(node.copy(recordedSearchQuery = it)) },
@@ -582,6 +587,9 @@ private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Uni
 
 @Composable
 private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
+    if (node.submitAfterInput && node.inputSource is InputSource.Static) node.replaceSearchQuery?.let {
+        Text("This search can replace the previous query “$it”.")
+    }
     node.recordedField?.let {
         Text(if (it.requiresFocus) "Field focused by the image tap in " + it.packageName else "Selected field · " + it.title + " in " + it.packageName)
     }

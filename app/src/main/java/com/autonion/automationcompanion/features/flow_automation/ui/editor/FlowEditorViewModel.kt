@@ -298,7 +298,9 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             }
             val operation = (new as? ScreenMLNode)?.recordedMessage
             val reserveLoop = message != null && message.count != 1 && operation?.send == false
-            val spacing = if (reserveLoop) 460f else 230f
+            val reserveSearch = new is InputNode && new.submitAfterInput && new.replaceSearchQuery == null &&
+                (previous is StartNode || previous is LaunchAppNode)
+            val spacing = NodeDimensions.ROW_STEP * if (reserveLoop || reserveSearch) 2 else 1
             val pos = if (replacing) previous.position else previous.position.copy(y = previous.position.y + spacing)
             val stepId = if (replacing) anchor else new.id
             val label = if (replacing) previous.label else new.label
@@ -325,12 +327,15 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             if (message != null && message.count != 1 && operation?.send == true) {
                 val field = checkNotNull(current.nodeById(requireNotNull(messageFieldId))) { "The recorded field was removed." }
                 val incoming = current.incomingSteps(field.id).single()
-                val loop = RepeatNode(position = field.position.copy(y = field.position.y - 230f),
+                val loop = RepeatNode(position = field.position.copy(y = field.position.y - NodeDimensions.ROW_STEP),
                     label = "Repeat message", repeatCount = message.count, delayBetweenMs = message.intervalMs)
                 next = next.withNode(loop).withEdge(incoming.copy(toNodeId = loop.id))
                     .withEdge(FlowEdge(fromNodeId = loop.id, toNodeId = field.id))
             }
-            val committed = recovery?.let { next.addBranch(step, it) } ?: next
+            val branched = recovery?.let { next.addBranch(step, it) } ?: next
+            val committed = if (step is InputNode && step.submitAfterInput && (search != null || steps.isNotEmpty())) {
+                branched.withLaunchSearchOpener(step)
+            } else branched
             repository.checkpoint(committed)
             pushUndo()
             _state.update { it.copy(graph = committed, isDirty = true) }
@@ -346,6 +351,10 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             pushUndo()
             _state.update { it.copy(graph = next, isDirty = true) }
             approved
+        }, searchBranchSteps = { source, targetPackage, query ->
+            val current = state.value.graph
+            val branchPackage = source?.let(current::nodeById)?.let { pkgForRecovery(it, targetPackage) } ?: targetPackage
+            current.searchBranchSteps(source ?: anchor, branchPackage, query)
         }, onChooseNode = { live -> chooseRecorderNode(service, live) }, onFinish = {
             recorder = null
             val manager = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
@@ -359,7 +368,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
                 val previous = requireNotNull(graph.nodeById(insertion))
                 check(graph.hasOpenSuccessPort(insertion)) { "Choose an endpoint for the app switch." }
                 val launch = LaunchAppNode(appPackageName = pkg, awaitRecordedWindow = true,
-                    position = previous.position.copy(y = previous.position.y + 230f))
+                    position = previous.position.copy(y = previous.position.y + NodeDimensions.ROW_STEP))
                 anchor = launch.id
                 graph.withNode(launch).withEdge(FlowEdge(fromNodeId = insertion, toNodeId = launch.id))
             } else if (!keepStart && start.appPackageName != pkg) graph.withNode(start.copy(appPackageName = pkg)) else graph

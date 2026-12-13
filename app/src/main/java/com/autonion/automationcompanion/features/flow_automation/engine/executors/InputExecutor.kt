@@ -25,12 +25,14 @@ class InputExecutor : NodeExecutor {
             ?: return NodeResult.Failure("Expected InputNode but got ${node::class.simpleName}")
 
         inputNode.recordedField?.let { selector ->
-            val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
             val literal = inputNode.inputSource as? InputSource.Static
             if (inputNode.submitAfterInput && literal != null && literal.text.length in 1..200) {
-                RecordedTapRunner.submitSearch(scan, selector, literal.text)
+                val scan = RecordedTapRunner.awaitSearchField(selector, inputNode.ifMissing, (inputNode.timeoutMs - 2_000L).coerceIn(0L, 6_000L))
+                val reopened = context.consumeOpenedFallback(inputNode.id, scan.stamp.id)
+                RecordedTapRunner.submitSearch(scan, selector, literal.text, inputNode.replaceSearchQuery ?: reopened)
                 return NodeResult.Success
             }
+            val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
             if (field.draft.isNotEmpty()) return NodeResult.Failure("The approved input field already contains text.")
             val source = inputNode.inputSource
             val expected = when (source) {

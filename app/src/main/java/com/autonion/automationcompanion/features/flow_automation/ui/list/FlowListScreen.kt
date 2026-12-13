@@ -14,6 +14,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -98,8 +100,15 @@ fun FlowListScreen(
         exportingFlowId = null
     }
 
-    LaunchedEffect(Unit) {
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(viewModel) {
+        val previousFirst = viewModel.flows.value.firstOrNull()?.id
         viewModel.refresh()
+        // Stable keys otherwise keep the old card at the top, hiding a newly saved flow above it.
+        if (previousFirst != null && previousFirst != viewModel.flows.value.firstOrNull()?.id) {
+            if (tablet) gridState.requestScrollToItem(0) else listState.requestScrollToItem(0)
+        }
     }
 
     AuroraBackground {
@@ -199,6 +208,7 @@ fun FlowListScreen(
 
                     if (tablet) {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(2),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = horizontalPad, top = 12.dp, end = horizontalPad, bottom = 88.dp),
@@ -229,6 +239,7 @@ fun FlowListScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 88.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)

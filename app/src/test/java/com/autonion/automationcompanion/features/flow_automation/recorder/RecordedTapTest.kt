@@ -8,6 +8,132 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordedTapTest {
+    @Test fun oldLaunchSearchAddsOneEditableOpenerAndKeepsOtherConnections() {
+        val start = StartNode(appPackageName = "catalog")
+        val field = RecordedSelector("catalog", "EditText", "id/input", "Search", null, null, null)
+        val input = InputNode(label = "Enter and submit search", recordedField = field,
+            submitAfterInput = true, inputSource = InputSource.Static("luffy"))
+        val image = VisualTriggerNode(assistedPackage = "catalog")
+        val connect = FlowEdge(fromNodeId = start.id, toNodeId = input.id, condition = EdgeCondition.WaitSeconds(1f))
+        val next = FlowEdge(fromNodeId = input.id, toNodeId = image.id)
+        val old = FlowGraph(name = "Search", nodes = listOf(start, input, image), edges = listOf(connect, next))
+        val updated = old.upgradeLaunchSearches()
+        val open = updated.nodes.filterIsInstance<ScreenMLNode>().single()
+        assertTrue(open.position.x >= NodeDimensions.WIDTH)
+        assertEquals(field, open.reopenSearch?.field)
+        assertEquals(connect.copy(toNodeId = open.id), updated.edgeById(connect.id))
+        assertEquals(next, updated.edgeById(next.id))
+        assertEquals(listOf(input.id), updated.outgoingEdges(open.id).map { it.toNodeId })
+        assertEquals(old.updatedAt, updated.updatedAt)
+        assertEquals(updated, Json.decodeFromString<FlowGraph>(Json.encodeToString(updated)).upgradeLaunchSearches())
+        assertEquals(open.id, old.upgradeLaunchSearches().nodes.filterIsInstance<ScreenMLNode>().single().id)
+        for (other in listOf(input.copy(label = "Submit form"), input.copy(submitAfterInput = false),
+            input.copy(recordedField = field.copy(packageName = "other")), input.copy(recordedField = field.copy(requiresFocus = true)))) {
+            val graph = old.withNode(other)
+            assertSame(graph, graph.upgradeLaunchSearches())
+        }
+        val conditioned = old.withEdge(FlowEdge(fromNodeId = input.id, toNodeId = image.id, isFailurePath = true))
+        assertSame(conditioned, conditioned.upgradeLaunchSearches())
+    }
+
+    @Test fun searchCanResumeOnResultsWithoutTappingASameNamedResultOrOverwritingADraft() {
+        val field = RecordedSelector("catalog", "EditText", "id/search_edit_text", "Search", null, null, null)
+        val bar = field.copy(role = "TextView", resourceId = "id/search_query", text = "one piece", parentId = "id/search_box")
+        val input = InputNode(recordedField = field, submitAfterInput = true, inputSource = InputSource.Static("one piece"))
+        val auto = ScreenMLNode(recordedSelector = field, reopenSearch = RecordedSearchField(field))
+        val button = ScreenMLNode(recordedSelector = field.copy(role = "Button", resourceId = "id/menu_search"))
+        for (open in listOf(auto, button)) {
+            val graph = FlowGraph(name = "Search", nodes = listOf(open, input),
+                edges = listOf(FlowEdge(fromNodeId = open.id, toNodeId = input.id)))
+            val search = requireNotNull(graph.searchFieldAfter(open))
+            assertTrue(search.matchesQueryBar(bar))
+            assertTrue(search.matchesQueryBar(bar.copy(resourceId = null, parentId = null, description = "Edit search")))
+            assertFalse(search.matchesQueryBar(bar.copy(resourceId = null, parentId = null, description = "Search results")))
+            assertFalse(search.matchesQueryBar(bar.copy(resourceId = "id/result", parentId = "id/search_results")))
+            assertFalse(search.matchesQueryBar(bar.copy(packageName = "other")))
+            assertFalse(search.matchesQueryBar(bar.copy(text = "different")))
+            val edited = graph.withNode(input.copy(inputSource = InputSource.Static("updated")))
+            assertFalse(requireNotNull(edited.searchFieldAfter(open)).matchesQueryBar(bar))
+            assertNull((graph.nodeById(input.id) as InputNode).replaceSearchQuery)
+        }
+    }
+
+    @Test fun legacySearchFallbackOnlyRecoversAnUnambiguousSameFieldBranch() {
+        val field = RecordedSelector("catalog", "EditText", "id/search", "Search", null, null, null)
+        val first = InputNode(recordedField = field, submitAfterInput = true, inputSource = InputSource.Static("one piece"))
+        val image = VisualTriggerNode(assistedPackage = "catalog")
+        val reopen = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = field, label = "Reopen search")
+        val second = InputNode(label = "Search for “luffy”", recordedField = field, submitAfterInput = true,
+            inputSource = InputSource.Static("luffy"))
+        val legacy = FlowGraph(name = "Search", nodes = listOf(first, image, reopen, second), edges = listOf(
+            FlowEdge(fromNodeId = first.id, toNodeId = image.id),
+            FlowEdge(fromNodeId = image.id, toNodeId = reopen.id, isFailurePath = true),
+            FlowEdge(fromNodeId = reopen.id, toNodeId = second.id)))
+        val repaired = legacy.upgradeLaunchSearches()
+        assertEquals(RecordedSearchField(field, "one piece"), (repaired.nodeById(reopen.id) as ScreenMLNode).reopenSearch)
+        assertEquals(second.copy(replaceSearchQuery = "one piece"), repaired.nodeById(second.id))
+        assertEquals(legacy.edges, repaired.edges)
+        assertSame(repaired, repaired.upgradeLaunchSearches())
+        for (graph in listOf(legacy.withNode(first.copy(recordedField = field.copy(resourceId = "id/other"))),
+            legacy.withNode(image.copy(assistedPackage = "another")), legacy.withNode(second.copy(label = "My input")),
+            legacy.withEdge(FlowEdge(fromNodeId = first.id, toNodeId = second.id)))) {
+            assertSame(graph, graph.upgradeLaunchSearches())
+        }
+    }
+
+    @Test fun missingImageCanReopenTheSameAppsSearchAndSubmitADifferentQueryOnce() {
+        val selector = RecordedSelector("catalog", "Button", null, null, "Search", null, null)
+        val field = selector.copy(role = "EditText", resourceId = "id/query", description = null)
+        val open = ScreenMLNode(recordedSelector = selector)
+        val input = InputNode(recordedField = field, submitAfterInput = true, inputSource = InputSource.Static("one piece"))
+        val image = VisualTriggerNode(assistedPackage = "catalog")
+        val normal = DelayNode()
+        val graph = FlowGraph(name = "Catalog", nodes = listOf(open, input, image, normal),
+            edges = listOf(open to input, input to image, image to normal).map { (a,b) -> FlowEdge(fromNodeId = a.id, toNodeId = b.id) })
+        val (reopen, submit) = graph.searchBranchSteps(image.id, "catalog", "luffy")
+        val saved = Json.decodeFromString<FlowGraph>(Json.encodeToString(graph.addBranch(image, AssistedBranch(reopen, nextStep = submit))))
+        assertEquals(reopen.id, saved.failureEdge(image.id)?.toNodeId)
+        assertEquals(normal.id, saved.outgoingEdges(image.id).single { !it.isFailurePath }.toNodeId)
+        assertEquals(submit.id, saved.outgoingEdges(reopen.id).single().toNodeId)
+        val branchStart = requireNotNull(saved.nodeById(reopen.id)).position
+        val branchEnd = requireNotNull(saved.nodeById(submit.id)).position
+        assertTrue(branchStart.x >= image.position.x + NodeDimensions.WIDTH)
+        assertTrue(branchStart.y > image.position.y + NodeDimensions.HEIGHT)
+        assertTrue(branchEnd.y > branchStart.y + NodeDimensions.HEIGHT)
+        assertTrue(saved.outgoingEdges(submit.id).isEmpty())
+        assertEquals(selector, reopen.recordedSelector)
+        assertEquals("one piece", saved.searchFieldAfter(reopen)?.previousQuery)
+        val fallback = requireNotNull(saved.fallbackForReplay(open))
+        assertEquals(SearchFallback(input.id, "luffy"), fallback)
+        assertNull(saved.fallbackForReplay(reopen))
+        assertNull(saved.withNode(submit.copy(replaceSearchQuery = null)).fallbackForReplay(open))
+        assertNull(saved.withNode(submit.copy(recordedField = field.copy(packageName = "another"))).fallbackForReplay(open))
+        assertEquals(field, submit.recordedField)
+        assertEquals("one piece", submit.replaceSearchQuery)
+        assertEquals(InputSource.Static("luffy"), submit.inputSource)
+        assertTrue(runCatching { graph.searchBranchSteps(image.id, "another.app", "luffy") }.isFailure)
+        val switched = LaunchAppNode(appPackageName = "catalog")
+        val other = graph.withNode(switched).withEdge(FlowEdge(fromNodeId = image.id, toNodeId = switched.id))
+        assertTrue(runCatching { other.searchBranchSteps(switched.id, "catalog", "luffy") }.isFailure)
+        val merged = graph.withEdge(FlowEdge(fromNodeId = normal.id, toNodeId = image.id))
+        assertTrue(runCatching { merged.searchBranchSteps(image.id, "catalog", "luffy") }.isFailure)
+    }
+
+    @Test fun aReopenedFallbackAppliesOnlyToTheSameInputAndWindowOnce() {
+        val context = FlowContext()
+        val fallback = SearchFallback("start search", "second query")
+        context.rememberOpenedFallback(fallback, 4)
+        assertNull(context.consumeOpenedFallback("start search", 5))
+        context.rememberOpenedFallback(fallback, 4)
+        assertNull(context.consumeOpenedFallback("other", 4))
+        context.rememberOpenedFallback(fallback, 4)
+        assertEquals("second query", context.consumeOpenedFallback("start search", 4))
+        assertNull(context.consumeOpenedFallback("start search", 4))
+        context.rememberOpenedFallback(fallback, 4)
+        context.clear()
+        assertNull(context.consumeOpenedFallback("start search", 4))
+    }
+
     @Test fun recoveryUsesEditableNodesAndResumesTheOuterRepeat() = runBlocking {
         val target = ScreenMLNode(recordedSelector = RecordedSelector("app", "Button", "id/play", "Play", null, null, null))
         val outer = RepeatNode(repeatCount = 2, delayBetweenMs = 0)
@@ -131,6 +257,22 @@ class RecordedTapTest {
         assertNull(routes.last().condition)
     }
 
+    @Test fun selectedNavigationTabsNeedUniqueIdentityAndAnUnchangedLabel() {
+        val tab = RecordedSelector("news", "FrameLayout", "news:id/navigation_updates", null, "Updates", null, "ViewGroup")
+        val selected = tab.copy(text = "Updates")
+        assertTrue(tab.isActiveTab(listOf(selected)))
+        assertTrue(tab.copy(resourceId = "id/home", parentId = "id/bottom_nav").let { it.isActiveTab(listOf(it)) })
+        assertFalse(tab.isActiveTab(listOf(selected, selected)))
+        assertFalse(tab.isActiveTab(listOf(selected.copy(packageName = "other"))))
+        assertFalse(tab.isActiveTab(listOf(tab.copy(description = "Messages"))))
+        assertFalse(tab.isActiveTab(listOf(tab.copy(resourceId = "news:id/page_title"))))
+        assertFalse(tab.isActiveTab(emptyList()))
+        for (other in listOf(tab.copy(resourceId = "id/list_row"), tab.copy(chatRowName = "Updates"),
+            tab.copy(resourceId = null), tab.copy(description = null))) {
+            assertFalse(other.isActiveTab(listOf(other)))
+        }
+    }
+
     @Test fun reopenedControlsUseIdentityAndRejectAmbiguity() {
         val search = RecordedSelector("video", "android.widget.Button", "id/search", "Search", null, "id/toolbar", "bar")
         val other = search.copy(text = "Voice search")
@@ -176,7 +318,9 @@ class RecordedTapTest {
 
     @Test fun localHintsHandleAmbiguityAndRankOnlyObservedControls() {
         val apps = listOf("Podcast" to "audio.app", "Podcast Lite" to "lite.app")
-        assertNull(RecorderHints.packageFor("Open Podcast Lite and tap Later", apps))
+        assertEquals("lite.app", RecorderHints.packageFor("Open Podcast Lite and tap Later", apps))
+        assertNull(RecorderHints.packageFor("Open Podcast Lite then open Podcast", apps))
+        assertNull(RecorderHints.packageFor("Open Podcast Lite", apps + ("Podcast Lite" to "another.app")))
         assertEquals("audio.app", RecorderHints.packageFor("Open Podcast and tap Later", apps))
         assertEquals("Shorts", RecorderHints.control("Create a flow that opens YouTube and goes to Shorts"))
         val selector = RecordedSelector("audio.app", "Button", null, "Later", null, null, null)

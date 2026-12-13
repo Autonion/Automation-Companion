@@ -57,6 +57,10 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     var editProposal by remember { mutableStateOf(false) }
     var targetLines by remember { mutableStateOf("") }
     var messaging by remember { mutableStateOf(false) }
+    var chatOnly by remember { mutableStateOf(false) }
+    val messageOptions = remember(prompt, pkg) {
+        messageInstructions(prompt, apps.firstOrNull { it.packageName == pkg }?.appName)
+    }
     var searchIntent by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var steps by remember { mutableStateOf(emptyList<GuideStep>()) }
@@ -110,16 +114,20 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         }
                     }
                     Text("You approve each step on screen. Text selected for transfer is read locally on each run.")
+                } else if (guided && reviewed && chatOnly) {
+                    Text("I’ll ask you to confirm the chat with ${messageOptions.recipient}. You can add an unsent draft afterwards.")
                 } else if (guided && reviewed && messaging) {
-                    Text("After opening the app, I’ll ask which chat to use, then help you find the message field and Send.")
+                    Text(if (messageOptions.draftOnly) "I’ll help you choose the chat and enter a draft. The flow will stop before Send."
+                        else "I’ll help you choose the chat, message field and Send button.")
                     OutlinedTextField(messageText, { messageText = it }, label = { Text("Message to enter") })
-                    OutlinedTextField(repeats, { repeats = it }, label = { Text("Number of sends (0 runs until stopped)") }, singleLine = true)
+                    if (!messageOptions.draftOnly) OutlinedTextField(repeats, { repeats = it }, label = { Text("Number of sends (0 runs until stopped)") }, singleLine = true)
                     if (count != 1) OutlinedTextField(interval, { interval = it },
-                        label = { Text("Seconds between messages") }, singleLine = true)
+                        label = { Text("Pause between messages (seconds)") }, singleLine = true)
                     if (count == null) Text("How many messages should the saved flow send?")
                 } else if (guided && reviewed && searchIntent.isNotEmpty()) {
                     OutlinedTextField(query, { query = it }, label = { Text("Search query") }, singleLine = true)
                     Text(if (searchIntent == "play") "I’ll find Search, enter this query, and ask which result to play."
+                        else if (searchIntent == "select") "I’ll submit the search and ask which result to open."
                         else "I’ll find the search field and help you submit this query.")
                 } else if (guided && reviewed && editProposal && targets.isNotEmpty()) Text(targets.joinToString(" → "))
                 if (choosing) {
@@ -156,7 +164,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         TextButton(onClick = { pkg = app.packageName; picking = false }) { Text("${app.appName} · ${app.packageName}") }
                     }
                 }
-                if (guided && reviewed && editProposal && !messaging && searchIntent.isEmpty()) {
+                if (guided && reviewed && editProposal && !messaging && !chatOnly && searchIntent.isEmpty()) {
                     OutlinedTextField(targetLines, { targetLines = it }, label = { Text("Controls to find, in order") })
                     if (targets.isEmpty()) Text("I’ll record the app launch.")
                 } else if (!guided) OutlinedTextField(hint, { hint = it }, label = { Text("Control to find") }, singleLine = true)
@@ -192,16 +200,17 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                             labels.singleOrNull { it.first.equals(step.value, true) }?.let { destinations[step.value] = it.second }
                         }
                         messaging = request.intent == "message"
-                        searchIntent = request.intent.takeIf { it == "search" || it == "play" }.orEmpty()
+                        chatOnly = request.intent == "chat" && namedApp != null &&
+                            prompt.opensChatOnly(namedApp, messageInstructions(prompt, namedApp).recipient)
+                        searchIntent = request.intent.takeIf { it in setOf("search", "play", "select") }.orEmpty()
                         query = request.query.orEmpty()
                         if (messaging) {
                             messageText = request.messageText.orEmpty()
-                            val timing = Regex("""\bevery\s+(\d+(?:\.\d+)?)\s*(?:s\b|secs?\b|seconds?\b)""", RegexOption.IGNORE_CASE).find(prompt)
-                            interval = timing?.groupValues?.get(1).orEmpty()
-                            repeats = Regex("""\b(\d+)\s+times\b""", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.get(1)
-                                ?: if (Regex("""\b(?:every|repeat|repeatedly)\b""", RegexOption.IGNORE_CASE).containsMatchIn(prompt)) "" else "1"
+                            interval = messageOptions.seconds
+                            repeats = messageOptions.count
                         }
-                        pkg = labels.filter { it.first.equals(request.app, true) }.singleOrNull()?.second
+                        pkg = namedPackage?.takeIf { namedApp?.contains(request.app, ignoreCase = true) == true }
+                            ?: labels.singleOrNull { it.first.equals(request.app, true) }?.second
                             ?: RecorderHints.packageFor(request.app, labels)
                             // A model can shorten the app name even when the user typed its full installed label.
                             ?: RecorderHints.packageFor(prompt, labels.filter { it.first.contains(request.app, true) }).orEmpty()
@@ -222,9 +231,12 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 else try {
                     editor.beginRecording(activity, pkg, hint.trim(), requireNotNull(anchor), replaceId != null,
-                        model.takeIf { guided }, targets, if (guided && messaging)
-                            MessageRecording(messageText, requireNotNull(count), if (count == 1) 0L else (requireNotNull(seconds) * 1000).toLong()) else null,
-                        if (guided && searchIntent.isNotEmpty()) SearchRecording(query.trim(), searchIntent == "play") else null,
+                        model.takeIf { guided }, targets, if (guided && chatOnly)
+                            MessageRecording("", 1, 0, draftOnly = true, recipient = messageOptions.recipient)
+                        else if (guided && messaging)
+                            MessageRecording(messageText, requireNotNull(count), if (count == 1) 0L else (requireNotNull(seconds) * 1000).toLong(),
+                                messageOptions.draftOnly, messageOptions.recipient) else null,
+                        if (guided && searchIntent.isNotEmpty()) SearchRecording(query.trim(), searchIntent == "play", searchIntent != "search") else null,
                         if (guided) steps else emptyList(), destinations.toMap())
                     dismiss()
                 } catch (e: Exception) { error = e.message ?: "Could not open the selected app." }
@@ -232,7 +244,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 Text(when {
                     !connected -> "Enable Accessibility"
                     guided && pkg.isBlank() -> "Choose an installed app"
-                    guided && messaging -> "Yes, open $name and choose a chat"
+                    guided && (messaging || chatOnly) -> "Yes, open $name and choose a chat"
                     guided && steps.isNotEmpty() -> "Yes, open $name and review steps"
                     guided && searchIntent.isNotEmpty() -> "Yes, open $name and find Search"
                     guided && targets.isNotEmpty() -> "Yes, open $name and find ${targets.first()}"

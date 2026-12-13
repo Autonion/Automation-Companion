@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal data class WindowStamp(val id: Int, val generation: Long, val bounds: Rect, val width: Int, val height: Int)
-internal class RecorderWindowChanged : IllegalStateException("The screen changed. Find the control again.")
+internal class RecorderWindowChanged(message: String = "The screen changed. Find the control again.") : IllegalStateException(message)
 internal data class RecorderControl(val selector: RecordedSelector, val bounds: Rect, val node: AccessibilityNodeInfo,
                                     val rowName: String? = null) {
     val isTextField get() = node.isEditable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -30,7 +30,8 @@ internal data class VisibleText(val source: RecordedTextSource, val text: String
 
 internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<RecorderControl>,
                                     val fields: List<RecorderControl>, val titles: List<RecordedChatTitle>,
-                                    val headers: List<RecordedChatTitle>, val texts: List<VisibleText> = emptyList()) {
+                                    val headers: List<RecordedChatTitle>, val texts: List<VisibleText> = emptyList(),
+                                    val selectedItems: List<RecordedSelector> = emptyList()) {
     fun matchingTexts(source: RecordedTextSource): List<VisibleText> {
         if (source.path != null) return texts.filter { it.source == source }
         val matches = texts.filter { it.source.copy(parentId = source.parentId, path = null) == source }
@@ -45,6 +46,13 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
     fun matchingFields(target: RecordedSelector) = if (target.requiresFocus) fields.filter {
         it.node.isFocused && it.selector.packageName == target.packageName && it.selector.role == target.role
     } else target.resolve(fields, field = true) { it.selector }
+
+    /** A search hint can change after launch or after typing. An unchanged ID and editable role still identify the field. */
+    fun searchFields(target: RecordedSelector): List<RecorderControl> = matchingFields(target).ifEmpty {
+        if (target.requiresFocus || target.resourceId.isNullOrBlank()) emptyList() else fields.filter {
+            it.selector.packageName == target.packageName && it.selector.resourceId == target.resourceId && it.selector.role == target.role
+        }
+    }
 
     fun fieldAfterImageTap(): RecorderControl? = fields.singleOrNull { it.node.isFocused }?.let { field ->
         if (this.field(field.selector) != null) field else field.copy(selector = field.selector.copy(requiresFocus = true))
@@ -68,12 +76,22 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
 internal object RecorderWindow {
     private fun service() = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility and try again." }
 
-    suspend fun awaitForeground(pkg: String) {
+    suspend fun awaitForeground(pkg: String, forImage: Boolean = false) {
+        var obstruction: String? = null
         val ready = withTimeoutOrNull(8_000L) {
             var previous: WindowStamp? = null
             var since = SystemClock.uptimeMillis()
             while (true) {
-                val current = runCatching { stamp(pkg) }.getOrNull()
+                val current = runCatching { stamp(pkg) }.getOrNull()?.takeIf { stamp ->
+                    if (!forImage) true else try {
+                        imageBounds(pkg, stamp)
+                        obstruction = null
+                        true
+                    } catch (change: RecorderWindowChanged) {
+                        obstruction = change.message
+                        false
+                    }
+                }
                 val now = SystemClock.uptimeMillis()
                 if (current != previous) since = now
                 if (current != null && now - since >= 650L) break
@@ -82,7 +100,9 @@ internal object RecorderWindow {
             }
             true
         }
-        check(ready == true) { "The selected app did not reach the foreground. Open it and check this screen again." }
+        check(ready == true) {
+            obstruction ?: "The selected app did not reach the foreground. Open it and check this screen again."
+        }
     }
 
     fun stamp(pkg: String): WindowStamp {
@@ -193,6 +213,19 @@ internal object RecorderWindow {
 
     suspend fun scan(pkg: String, expected: WindowStamp? = null, chatTitle: String? = null,
                      discoverChat: Boolean = false, readText: Boolean = false): RecorderSnapshot {
+        repeat(3) { attempt ->
+            try {
+                return scanOnce(pkg, expected, chatTitle, discoverChat, readText)
+            } catch (changed: RecorderWindowChanged) {
+                if (expected != null || attempt == 2) throw changed
+                delay(180)
+            }
+        }
+        error("The app screen did not settle.")
+    }
+
+    private suspend fun scanOnce(pkg: String, expected: WindowStamp?, chatTitle: String?,
+                                 discoverChat: Boolean, readText: Boolean): RecorderSnapshot {
         val current = verifiedWindow(pkg, expected)
         val root = service().windows.singleOrNull { it.id == current.id }?.root
         check(root != null && root.packageName == pkg) { "The app window is unavailable." }
@@ -201,6 +234,7 @@ internal object RecorderWindow {
         val titles = mutableListOf<RecordedChatTitle>()
         val headers = mutableListOf<RecordedChatTitle>()
         val texts = mutableListOf<VisibleText>()
+        val selectedItems = mutableListOf<RecordedSelector>()
         val path = mutableListOf<Int>()
         var count = 0
         data class RowName(var label: String? = null, var score: Int = 0) {
@@ -250,7 +284,7 @@ internal object RecorderWindow {
             }
             var childLabel: String? = null
             for (i in 0 until node.childCount) {
-                val child = checkNotNull(node.getChild(i)) { "Screen changed during capture. Try again." }
+                val child = node.getChild(i) ?: throw RecorderWindowChanged()
                 if (readText) path.add(i)
                 val childText = visit(child, id ?: parentId, role, depth + 1, row, header)
                 if (readText) path.removeAt(path.lastIndex)
@@ -264,37 +298,65 @@ internal object RecorderWindow {
                     fields.add(RecorderControl(selector, bounds, node))
                 }
             }
-            if (clickable) {
+            if (clickable || (node.isSelected && node.isEnabled && !editor && id != null)) {
                 val bounds = Rect().also(node::getBoundsInScreen)
                 if (bounds.intersect(current.bounds)) {
                     val selector = RecordedSelector(pkg, role, id, text ?: childLabel, desc, parentId, parentRole)
-                    controls.add(RecorderControl(selector, bounds, node, row?.label))
+                    if (clickable) controls.add(RecorderControl(selector, bounds, node, row?.label))
+                    else selectedItems.add(selector)
                 }
-                return null
+                if (clickable) return null
             }
             // A surrounding button may inherit a child label. Keep typed values out of its model description.
             return if (editor) null else desc ?: text ?: childLabel
         }
         visit(root, null, null, 0, null, false)
         verify(pkg, current)
-        return RecorderSnapshot(current, controls, fields, titles, headers, texts)
+        return RecorderSnapshot(current, controls, fields, titles, headers, texts, selectedItems)
     }
 
     /** Restrict image authoring and dispatch to the unobscured application content. */
+    // Some devices expose the collapsed sidebar handle as an unknown window type (-1).
+    // Exclude the whole edge strip from both the captured pixels and the dispatch area.
+    internal fun trimSideHandle(area: Rect, cover: Rect, displayWidth: Int): Boolean {
+        if (cover.isEmpty || cover.width() > displayWidth / 20 || cover.height() <= cover.width()) return false
+        when {
+            cover.left == 0 -> area.left = maxOf(area.left, cover.right)
+            cover.right == displayWidth -> area.right = minOf(area.right, cover.left)
+            else -> return false
+        }
+        return true
+    }
+
     fun imageBounds(pkg: String, stamp: WindowStamp): Rect {
         verify(pkg, stamp)
         val windows = service().windows
-        val target = windows.single { it.id == stamp.id }
+        val target = windows.singleOrNull { it.id == stamp.id } ?: throw RecorderWindowChanged()
         val area = Rect(stamp.bounds)
-        for (other in windows.filter { it.layer > target.layer }) {
+        for (other in windows.filter { it.displayId == target.displayId && it.layer > target.layer }) {
             val cover = Rect().also(other::getBoundsInScreen)
             if (!Rect.intersects(area, cover)) continue
+            if ((other.type == -1 || other.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&
+                !other.isActive && !other.isFocused && !other.isInPictureInPictureMode &&
+                trimSideHandle(area, cover, stamp.width)) continue
             // System status and navigation bars may cover full-width edges of an edge-to-edge app.
-            if (other.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
-                if (cover.top <= area.top) { area.top = maxOf(area.top, cover.bottom); continue }
-                if (cover.bottom >= area.bottom) { area.bottom = minOf(area.bottom, cover.top); continue }
+            if (other.type == AccessibilityWindowInfo.TYPE_SYSTEM && !cover.contains(area)) {
+                if (cover.left <= area.left && cover.right >= area.right) {
+                    if (cover.top <= area.top) { area.top = cover.bottom; continue }
+                    if (cover.bottom >= area.bottom) { area.bottom = cover.top; continue }
+                }
+                if (cover.top <= area.top && cover.bottom >= area.bottom) {
+                    if (cover.left <= area.left) { area.left = cover.right; continue }
+                    if (cover.right >= area.right) { area.right = cover.left; continue }
+                }
             }
-            error("Close the window covering the target app and try again (window type ${other.type}).")
+            val message = if (other.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+                "Close the keyboard and try again." else "Close the window covering the target app and try again."
+            when (other.type) {
+                AccessibilityWindowInfo.TYPE_SYSTEM, AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> throw RecorderWindowChanged(message)
+            }
+            error(message)
         }
         check(!area.isEmpty) { "The app window is covered." }
         return area

@@ -1,8 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.model
 
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedMessage
-import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSelector
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSwipe
+import com.autonion.automationcompanion.features.flow_automation.recorder.hasSearchActionId
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -90,19 +91,26 @@ data class FlowGraph(
         val outgoing = outgoingEdges(target.id)
         require(if (missing) outgoing.none { it.isFailurePath || it.condition is EdgeCondition.IfNotImageFound }
             else outgoing.none { !it.isFailurePath && it.condition == condition }) { "This branch already exists. Edit its connection on the canvas." }
-        val pos = target.position.copy(x = target.position.x + 420f)
+        // Keep a branch below the failure port and clear of the main path and any earlier branch.
+        val row = NodeDimensions.ROW_STEP
+        val rows = 1 + (if (branch.attempts != null) 1 else 0) + (if (branch.nextStep != null) 1 else 0)
+        val rightmost = nodes.filter { it.position.y > target.position.y && it.position.y <= target.position.y + rows * row }
+            .maxOfOrNull { it.position.x } ?: target.position.x
+        val pos = NodePosition(maxOf(target.position.x, rightmost) + NodeDimensions.COLUMN_STEP, target.position.y + row)
         val repeat = branch.attempts?.let {
             require(it > 0 && missing && branch.recheck)
             RepeatNode(label = "Repeat if missing", repeatCount = it, delayBetweenMs = 0, position = pos)
         }
         val dest = branch.destination
-        val bodyPos = if (repeat == null) pos else pos.copy(y = pos.y + 175f)
+        val bodyPos = if (repeat == null) pos else pos.copy(y = pos.y + row)
         val body = dest.atPosition(bodyPos)
         val first = FlowEdge(fromNodeId = target.id, toNodeId = repeat?.id ?: body.id, condition = condition, isFailurePath = missing)
         // Evaluate the approved conditional route before any existing unconditional continuation.
         var graph = withNode(body).copy(edges = listOf(first) + edges)
         if (repeat != null) graph = graph.withNode(repeat).withEdge(FlowEdge(fromNodeId = repeat.id, toNodeId = body.id))
-        if (branch.recheck) graph = graph.withEdge(FlowEdge(fromNodeId = body.id, toNodeId = target.id))
+        val tail = branch.nextStep?.atPosition(bodyPos.copy(y = bodyPos.y + row))
+        if (tail != null) graph = graph.withNode(tail).withEdge(FlowEdge(fromNodeId = body.id, toNodeId = tail.id))
+        if (branch.recheck) graph = graph.withEdge(FlowEdge(fromNodeId = tail?.id ?: body.id, toNodeId = target.id))
         return graph
     }
 
@@ -121,14 +129,122 @@ data class FlowGraph(
         return edges.filter { it.toNodeId == id && it !in returns }
     }
 
-    internal fun searchFieldAfter(opener: ScreenMLNode): RecordedSelector? {
+    private fun FlowNode?.submittedSearch(): RecordedSearchField? = when (this) {
+        is InputNode -> if (submitAfterInput) recordedField?.let {
+            RecordedSearchField(it, (inputSource as? InputSource.Static)?.text)
+        } else null
+        is ScreenMLNode -> recordedSearchQuery?.let { text -> recordedSelector?.let { RecordedSearchField(it, text) } }
+        else -> null
+    }
+
+    /** Resolve the nearest submitted query on this unambiguous path inside the selected app. */
+    internal fun searchBranchSteps(anchor: String, pkg: String, query: String): Pair<ScreenMLNode, InputNode> {
+        fun previous(node: FlowNode) = incomingSteps(node.id).singleOrNull()?.takeIf { it.isContinuation() }?.let { nodeById(it.fromNodeId) }
+        val visited = mutableSetOf<String>()
+        var cursor = nodeById(anchor)
+        while (cursor != null && visited.add(cursor.id) && cursor !is LaunchAppNode) {
+            val search = cursor.submittedSearch()
+            if (search != null) {
+                val (field, previousQuery) = search
+                if (field.packageName != pkg || previousQuery.isNullOrBlank() || !field.identifiable || field.requiresFocus) break
+                val opener = previous(cursor) as? ScreenMLNode
+                val selector = opener?.recordedSelector?.takeIf { searchFieldAfter(opener)?.field == field } ?: field
+                return ScreenMLNode(label = "Reopen search", mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector,
+                    reopenSearch = RecordedSearchField(field, previousQuery)) to
+                    InputNode(label = "Search for “$query”", inputSource = InputSource.Static(query), submitAfterInput = true,
+                        recordedField = field, replaceSearchQuery = previousQuery, timeoutMs = 12_000)
+            }
+            cursor = previous(cursor)
+        }
+        error("I couldn’t identify a previously submitted search on this path in this app. Record the search field first or choose a destination node.")
+    }
+
+    /** Recording can start with the search editor open, although the launcher later opens the app's home screen. */
+    internal fun withLaunchSearchOpener(input: InputNode): FlowGraph {
+        val field = input.recordedField ?: return this
+        if (!input.submitAfterInput || (input.inputSource as? InputSource.Static)?.text?.length !in 1..200 || field.requiresFocus || !field.identifiable ||
+            input.replaceSearchQuery != null || input.ifMissing != null || missKey(input) != null) return this
+        val edge = incomingSteps(input.id).singleOrNull()?.takeIf { it.isContinuation() } ?: return this
+        val launch = nodeById(edge.fromNodeId)
+        val pkg = when (launch) {
+            is StartNode -> launch.appPackageName
+            is LaunchAppNode -> launch.appPackageName
+            else -> return this
+        }
+        if (pkg != field.packageName) return this
+        val id = UUID.nameUUIDFromBytes(("open-search:" + input.id).toByteArray(Charsets.UTF_8)).toString()
+        if (nodeById(id) != null) return this
+        val middle = NodePosition((launch.position.x + input.position.x) / 2, (launch.position.y + input.position.y) / 2)
+        val position = if (nodes.none {
+                kotlin.math.abs(it.position.x - middle.x) < NodeDimensions.COLUMN_STEP &&
+                    kotlin.math.abs(it.position.y - middle.y) < NodeDimensions.ROW_STEP
+            }) middle else NodePosition(nodes.maxOf { it.position.x } + NodeDimensions.COLUMN_STEP, launch.position.y)
+        val opener = ScreenMLNode(id = id, position = position, label = "Open search if needed", mode = ScreenMLMode.UI_ATTRIBUTE,
+            recordedSelector = field, reopenSearch = RecordedSearchField(field))
+        return withNode(opener).withEdge(edge.copy(toNodeId = id)).withEdge(FlowEdge(fromNodeId = id, toNodeId = input.id))
+            .copy(version = maxOf(2, version))
+    }
+
+    /** Early assisted branches saved the field as a tap but omitted the query to reopen.
+     * Only recover a direct, unambiguous search → missing image → same field → new search. */
+    private fun restoreSearchBranch(open: ScreenMLNode): FlowGraph {
+        if (open.label != "Reopen search" || open.mode != ScreenMLMode.UI_ATTRIBUTE || open.reopenSearch != null ||
+            open.recordedSearchQuery != null || open.recordedMessage != null || open.ifMissing != null) return this
+        val field = open.recordedSelector?.takeIf { it.identifiable && !it.requiresFocus } ?: return this
+        val failure = incomingSteps(open.id).singleOrNull()?.takeIf { it.isFailurePath } ?: return this
+        val target = nodeById(failure.fromNodeId) as? VisualTriggerNode ?: return this
+        if (target.assistedPackage != field.packageName) return this
+        val before = incomingSteps(target.id).singleOrNull()?.takeIf { it.isContinuation() } ?: return this
+        val search = nodeById(before.fromNodeId).submittedSearch() ?: return this
+        if (search.field != field || search.previousQuery.isNullOrBlank()) return this
+        val input = next(open) as? InputNode ?: return this
+        val query = (input.inputSource as? InputSource.Static)?.text ?: return this
+        if (!input.submitAfterInput || input.recordedField != field || input.label != "Search for “$query”" ||
+            input.replaceSearchQuery != null || incomingSteps(input.id).size != 1) return this
+        return withNode(open.copy(reopenSearch = search))
+            .withNode(input.copy(replaceSearchQuery = search.previousQuery))
+    }
+
+    /** Restore older assisted search steps on load without rewriting the user's file. */
+    internal fun upgradeLaunchSearches(): FlowGraph {
+        if (version !in 1..2) return this
+        var graph = this
+        for (open in nodes.filterIsInstance<ScreenMLNode>()) graph = graph.restoreSearchBranch(open)
+        if (version == 1) for (input in nodes.filterIsInstance<InputNode>()) {
+            if (input.label == "Enter and submit search" || input.label == "Search for “${(input.inputSource as? InputSource.Static)?.text}”")
+                graph = graph.withLaunchSearchOpener(input)
+        }
+        return if (graph === this) this else graph.copy(updatedAt = updatedAt)
+    }
+
+    /** Results may reopen with the last query in place of the Search icon. Use the current
+     * connected input as a lookup hint only. Replacing a draft requires separate approval. */
+    internal fun searchFieldAfter(opener: ScreenMLNode): RecordedSearchField? {
         val target = opener.recordedSelector ?: return null
+        val saved = opener.reopenSearch
+        if (saved?.previousQuery != null) return saved
         if (opener.recordedSearchQuery != null || opener.recordedMessage != null ||
-            !target.title.equals("Search", ignoreCase = true)) return null
-        val successor = next(opener)
-        if (successor is InputNode && successor.submitAfterInput) return successor.recordedField?.takeIf { it.packageName == target.packageName }
-        val query = successor as? ScreenMLNode ?: return null
-        return query.recordedSelector?.takeIf { query.recordedSearchQuery != null && it.packageName == target.packageName }
+            (saved == null && !target.title.equals("Search", ignoreCase = true) && !target.hasSearchActionId())) return null
+        return next(opener).submittedSearch()?.takeIf {
+            it.field.packageName == target.packageName && (saved == null || saved.field == it.field)
+        } ?: saved
+    }
+
+    /** On a later run the app can still be showing the results of this search's failure branch. */
+    internal fun fallbackForReplay(opener: ScreenMLNode): SearchFallback? {
+        val input = next(opener) as? InputNode ?: return null
+        val first = input.submittedSearch() ?: return null
+        if (first.previousQuery.isNullOrBlank() || input.replaceSearchQuery != null ||
+            incomingSteps(input.id).size != 1 || searchFieldAfter(opener) != first) return null
+        val target = next(input) ?: return null
+        val failure = outgoingEdges(target.id).singleOrNull { it.isFailurePath } ?: return null
+        val reopen = nodeById(failure.toNodeId) as? ScreenMLNode ?: return null
+        if (reopen.reopenSearch != first) return null
+        val replacement = next(reopen) as? InputNode ?: return null
+        val alternative = replacement.submittedSearch() ?: return null
+        if (alternative.field != first.field || replacement.replaceSearchQuery != first.previousQuery ||
+            alternative.previousQuery.isNullOrBlank() || alternative.previousQuery == first.previousQuery) return null
+        return SearchFallback(input.id, alternative.previousQuery)
     }
 
     /** Only an unambiguous recorded text step can establish that a chat tap has already reached its destination. */

@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -64,6 +65,10 @@ fun FlowCanvas(
     // Canvas transform state — kept as mutable state so gestures read latest values
     var zoom by remember { mutableFloatStateOf(state.canvasZoom) }
     var offset by remember { mutableStateOf(state.canvasOffset) }
+    LaunchedEffect(state.canvasOffset, state.canvasZoom) {
+        offset = state.canvasOffset
+        zoom = state.canvasZoom
+    }
 
     // Keep a ref to the LATEST graph & connection state so the gesture handler
     // (keyed on Unit to avoid mid-drag restarts) always reads fresh data.
@@ -71,6 +76,18 @@ fun FlowCanvas(
     val latestIsConnecting by rememberUpdatedState(state.isConnecting)
 
     val textMeasurer = rememberTextMeasurer()
+    val context = LocalContext.current
+    val packages = state.graph.nodes.mapNotNull { it.launchPackage() }.toSet()
+    val appLabels = remember(context, packages) {
+        val pm = context.packageManager
+        packages.associateWith { pkg ->
+            try {
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                pkg
+            }
+        }
+    }
 
     // Marching-ants animation
     val isRunning = executionState is FlowExecutionState.Running
@@ -250,6 +267,7 @@ fun FlowCanvas(
             state.graph.nodes.forEach { node ->
                 drawNode(
                     node,
+                    appLabel = node.launchPackage()?.let(appLabels::get),
                     isSelected = node.id == state.selectedNodeId,
                     isActive = node.id == activeNodeId,
                     glowAlpha, textMeasurer, editorColors
@@ -300,8 +318,14 @@ private fun DrawScope.drawGrid(colors: FlowEditorColors) {
 }
 
 @OptIn(ExperimentalTextApi::class)
+private fun FlowNode.launchPackage(): String? = when (this) {
+    is StartNode -> appPackageName
+    is LaunchAppNode -> appPackageName
+    else -> null
+}?.takeIf { it.isNotBlank() }
+
 private fun DrawScope.drawNode(
-    node: FlowNode, isSelected: Boolean, isActive: Boolean,
+    node: FlowNode, appLabel: String?, isSelected: Boolean, isActive: Boolean,
     glowAlpha: Float, textMeasurer: TextMeasurer, colors: FlowEditorColors
 ) {
     val x = node.position.x; val y = node.position.y
@@ -413,7 +437,7 @@ private fun DrawScope.drawNode(
         "⚠ ${warning!!.uppercase()}"
     } else {
         when (node) {
-            is StartNode -> if (!node.appPackageName.isNullOrBlank()) node.appPackageName.substringAfterLast('.').uppercase() else "ENTRY POINT"
+            is StartNode -> appLabel?.uppercase() ?: "ENTRY POINT"
             is GestureNode -> node.gestureType.name.uppercase()
             is VisualTriggerNode -> "IMAGE MATCH"
             is ScreenMLNode -> when (node.mode) {
@@ -422,9 +446,7 @@ private fun DrawScope.drawNode(
                 ScreenMLMode.UI_ATTRIBUTE -> "UI ATTR"
             }
             is DelayNode -> "WAIT"
-            is LaunchAppNode -> if (node.appPackageName.isNotBlank())
-                node.appPackageName.substringAfterLast('.').uppercase()
-            else "SELECT APP"
+            is LaunchAppNode -> appLabel?.uppercase() ?: "SELECT APP"
             is RepeatNode -> if (node.repeatCount == 0) "∞ INFINITE" else "×${node.repeatCount}"
             is ClipboardNode -> node.operation.name.uppercase()
             is InputNode -> "INJECT TEXT"

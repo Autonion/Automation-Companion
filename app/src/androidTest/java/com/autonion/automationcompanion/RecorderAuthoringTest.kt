@@ -666,7 +666,87 @@ class RecorderAuthoringTest {
         } finally { scenario.close(); id?.let(repo::clearDraft) }
     }
 
-    @Test fun guidedMediaSearchRecordsHomeQueryAndChosenResult() {
+    /** Supply the ID of an exported launch/search/image flow staged in the emulator's flow repository. */
+    @Test fun savedSearchReachesItsOriginalResultNode() {
+        val id = InstrumentationRegistry.getArguments().getString("launchSearchFlow")
+        assumeTrue(id != null && Build.MODEL.contains("sdk", true))
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        awaitRecorderTestService(ui)
+        val graph = requireNotNull(repo.load(requireNotNull(id)))
+        val input = graph.nodes.filterIsInstance<InputNode>().single { it.submitAfterInput && it.replaceSearchQuery == null }
+        val resultNode = graph.nodeById(graph.outgoingEdges(input.id).single { !it.isFailurePath }.toNodeId)
+        require(resultNode is VisualTriggerNode)
+        val events = androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(context)
+        val arrived = java.util.concurrent.LinkedBlockingQueue<String>()
+        val running = "com.autonion.automationcompanion.flow.STATE_RUNNING"
+        val failed = "com.autonion.automationcompanion.flow.STATE_ERROR"
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: Intent) {
+                if (intent.action == running && intent.getStringExtra("node_id") == resultNode.id) arrived.offer(resultNode.id)
+                if (intent.action == failed) arrived.offer(intent.getStringExtra("message").orEmpty())
+            }
+        }
+        events.registerReceiver(receiver, android.content.IntentFilter(running).apply { addAction(failed) })
+        try {
+            context.startActivity(Intent(context, FlowMediaProjectionActivity::class.java).setAction(FlowMediaProjectionActivity.ACTION_RUN_FLOW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(FlowMediaProjectionActivity.EXTRA_FLOW_ID, id))
+            consent()
+            assertEquals(resultNode.id, arrived.poll(25, java.util.concurrent.TimeUnit.SECONDS))
+        } finally { events.unregisterReceiver(receiver) }
+    }
+
+    @Test fun savedSearchRecordedInAnOpenEditorReplaysFromTheLauncher() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("guided") == "true")
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        val pkg = inst.context.packageName
+        fun launchFixture(open: Boolean) {
+            context.startActivity(Intent().setClassName(pkg, RecorderFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .putExtra("count", -4).putExtra("startInSearch", open))
+            await("Fixture did not reach its starting screen") {
+                nodes().any { it.packageName == pkg && if (open) it.isEditable else it.text?.toString() == "Voice search" }
+            }
+        }
+        launchFixture(true)
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "search for luffy in Recorder fixture"))
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Search")
+            press("Preview text entry")
+            press("Save search")
+            id = requireNotNull(repo.latestDraft()).id
+            press("Finish · review graph")
+            press("Save", prefix = true)
+            val saved = requireNotNull(repo.load(id))
+            val input = saved.nodes.filterIsInstance<InputNode>().single()
+            assertEquals(InputSource.Static("luffy"), input.inputSource)
+            val opener = saved.nodes.filterIsInstance<ScreenMLNode>().single()
+            assertEquals(input.recordedField, opener.reopenSearch?.field)
+            assertEquals(opener.id, saved.outgoingEdges(requireNotNull(saved.findStartNode()).id).single().toNodeId)
+            assertEquals(input.id, saved.outgoingEdges(opener.id).single().toNodeId)
+            var task = -1
+            scenario.onActivity { task = it.taskId }
+            for (alreadyOpen in listOf(false, true)) {
+                launchFixture(alreadyOpen)
+                context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
+                press("Run")
+                val expected = "Submitted luffy (1), open taps " + if (alreadyOpen) "0" else "1"
+                await("Saved search should reach '$expected'", 18000) {
+                    nodes().any { it.packageName == pkg && it.text?.toString() == expected }
+                }
+            }
+        } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
+    }
+
+    @Test fun guidedMediaSearchRecordsHomeQueryAndChosenResult() = guidedMediaSearch(false)
+
+    @Test fun guidedFallbackSearchReusesFieldAndKeepsTheOrbOffTarget() = guidedMediaSearch(true)
+
+    private fun guidedMediaSearch(fallbackSearch: Boolean) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("guided") == "true")
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         awaitRecorderTestService(ui)
@@ -686,6 +766,18 @@ class RecorderAuthoringTest {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and find Search")
             await("Home should be offered as a way to reach Search") { nodes().any { it.text?.startsWith("I can see Home") == true } }
+            if (fallbackSearch) {
+                fun assertHomeVisible() = await("Assistant covered the selected Home control") {
+                    val tree = nodes()
+                    val home = tree.singleOrNull { it.packageName == pkg && it.text?.toString() == "Home" } ?: return@await false
+                    val handle = tree.firstOrNull { it.contentDescription in listOf("Show assistant controls", "Minimize assistant") } ?: return@await false
+                    val dock = android.graphics.Rect().also { handle.window.getBoundsInScreen(it) }
+                    !android.graphics.Rect.intersects(dock, android.graphics.Rect().also(home::getBoundsInScreen))
+                }
+                assertHomeVisible()
+                press("Show assistant controls")
+                assertHomeVisible()
+            }
             id = repo.latestDraft()?.id
             repeat(2) {
                 press("UI element · preview")
@@ -700,43 +792,64 @@ class RecorderAuthoringTest {
             }
             press("Add condition")
             press("Cancel")
-            press("Save step")
+            if (fallbackSearch) {
+                press("Open Visual Trigger")
+                consent()
+                press("Cancel")
+                press("Choose a Flow Builder node")
+                press("Image Match")
+                await("Reopening the image editor lost the proposed region") {
+                    nodes().any { it.contentDescription == "Captured screen" && it.stateDescription == "Target #1 selected" }
+                }
+                press("Save")
+            } else press("Save step")
             await("Expected a condition suggestion after saving the final video") {
-                nodes().any { it.text?.toString() == "Add a condition for “One Piece - Instrumental”?" }
+                nodes().any { it.text?.startsWith("Add a condition for “") == true }
             }
             press("Add condition")
             press("Describe another condition")
             await("Could not enter a custom condition") {
                 nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
                     ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "on image not found, open Notes fixture")
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            if (fallbackSearch) "if image not found, search luffy in the same search box again" else "on image not found, open Notes fixture")
                     }) == true
             }
             press("Review condition")
+            if (fallbackSearch) await("Review did not show the exact fallback search") {
+                nodes().any { it.text?.contains("submit “luffy” once") == true }
+            }
             press("Yes, save condition")
             press("Finish · review graph")
             press("Save", prefix = true)
             val graph = requireNotNull(repo.load(requireNotNull(id)))
-            val steps = graph.nodes.filterIsInstance<ScreenMLNode>()
-            assertEquals(listOf("Home", "Search", "One Piece - Instrumental"), steps.map { it.recordedSelector?.title })
-            assertEquals(InputSource.Static("one piece song"), graph.nodes.filterIsInstance<InputNode>().single { it.submitAfterInput }.inputSource)
+            val steps = graph.nodes.filterIsInstance<ScreenMLNode>().filter { it.reopenSearch == null }
+            val resultNode = if (fallbackSearch) graph.nodes.filterIsInstance<VisualTriggerNode>().single() else steps.last()
+            assertEquals(if (fallbackSearch) listOf("Home", "Search") else listOf("Home", "Search", "One Piece - Instrumental"),
+                steps.map { it.recordedSelector?.title })
+            assertEquals(InputSource.Static("one piece song"), graph.nodes.filterIsInstance<InputNode>().single { it.submitAfterInput && it.replaceSearchQuery == null }.inputSource)
             assertNull(steps.last().ifMissing)
             assertTrue(graph.nodes.none { it is RepeatNode })
-            assertEquals(graph.nodes.filterIsInstance<LaunchAppNode>().single().id, graph.failureEdge(steps.last().id)?.toNodeId)
+            val destination = if (fallbackSearch) graph.nodes.filterIsInstance<ScreenMLNode>().single { it.reopenSearch != null }
+                else graph.nodes.filterIsInstance<LaunchAppNode>().single()
+            assertEquals(destination.id, graph.failureEdge(resultNode.id)?.toNodeId)
             assertTrue(steps.dropLast(1).all { it.ifMissing == null })
             restartMedia(newToolbar = true)
             var task = -1
             scenario.onActivity { task = it.taskId }
             context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
             press("Run")
+            if (fallbackSearch) consent()
             await("Saved flow did not play the chosen result", 30000) {
                 nodes().any { it.packageName == pkg && it.text?.toString() == "Playing One Piece - Instrumental" }
             }
             restartMedia(newToolbar = true, hideSelectedResult = true)
             context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
             press("Run")
-            await("The saved missing-result branch did not open Notes", 30000) {
-                nodes().any { it.packageName == "com.autonion.test.notes" && it.isEditable }
+            if (fallbackSearch) consent()
+            await("The saved missing-result branch did not reach its destination", 30000) {
+                if (fallbackSearch) nodes().any { it.packageName == pkg && it.text?.toString() == "Submitted luffy (2)" }
+                else nodes().any { it.packageName == "com.autonion.test.notes" && it.isEditable }
             }
         } finally {
             scenario.close()

@@ -249,6 +249,13 @@ fun VisionEditorScreen(
     var dragCurrent by remember { mutableStateOf<Offset?>(null) }
     var dragMode by remember { mutableStateOf(DragMode.NONE) }
     var selectedRegionId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var selectProposal by rememberSaveable { mutableStateOf(proposedRegion != null) }
+    LaunchedEffect(regions, selectProposal) {
+        if (selectProposal && regions.isNotEmpty()) {
+            selectedRegionId = regions.singleOrNull { it.rect == proposedRegion }?.id
+            selectProposal = false
+        }
+    }
     var searchAreaRegionId by remember { mutableStateOf<Int?>(null) }
     var editingRect by remember { mutableStateOf<Rect?>(null) } // live rect during move/resize
     var editingRotation by remember { mutableStateOf<Float?>(null) }

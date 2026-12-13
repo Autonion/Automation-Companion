@@ -19,10 +19,10 @@ internal object RecordedTapRunner {
 
     suspend fun run(node: FlowNode, frames: FlowCaptureFrames? = null, expected: WindowStamp? = null,
                     afterMs: Long = 0L, chatAfterTap: RecordedMessage? = null,
-                    searchFieldAfter: RecordedSelector? = null, missKey: String? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
+                    context: FlowContext? = null, missKey: String? = null): NodeResult = withContext(Dispatchers.Main.immediate) {
         try {
             whenMissing(node.missingTargetCondition, expected, afterMs) { stamp, freshAfter ->
-                performOnce(node, frames, stamp, freshAfter, chatAfterTap, searchFieldAfter)
+                performOnce(node, frames, stamp, freshAfter, chatAfterTap, context)
             }
             NodeResult.Success
         } catch (e: CancellationException) {
@@ -75,7 +75,7 @@ internal object RecordedTapRunner {
         }
 
     private suspend fun performOnce(node: FlowNode, frames: FlowCaptureFrames?, expected: WindowStamp?,
-                                    afterMs: Long, chatAfterTap: RecordedMessage?, searchFieldAfter: RecordedSelector?) {
+                                    afterMs: Long, chatAfterTap: RecordedMessage?, context: FlowContext?) {
         when (node) {
             is GestureNode -> {
                 val swipe = requireNotNull(node.recordedSwipe)
@@ -85,24 +85,32 @@ internal object RecordedTapRunner {
             is ScreenMLNode -> {
                 val selector = requireNotNull(node.recordedSelector)
                 check(selector.identifiable) { "Choose a control with a stable label or ID." }
+                val searchToOpen = context?.graph?.searchFieldAfter(node) ?: node.reopenSearch
+                searchToOpen?.let { search ->
+                    require(search.field.packageName == selector.packageName)
+                    val fallback = context?.graph?.fallbackForReplay(node)
+                    val openedWindow = reopenSearch(selector, search, expected, fallback)
+                    if (fallback != null && openedWindow != null) context.rememberOpenedFallback(fallback, openedWindow)
+                    return
+                }
                 val message = node.recordedMessage
                 val destination = chatAfterTap?.takeIf { expected == null && message == null && !it.send &&
                     it.field.packageName == selector.packageName && it.title.label == selector.chatRowName }
                 var scan = RecorderWindow.scan(selector.packageName, expected, (message ?: destination)?.title?.label)
                 val searchControl = node.recordedSearchQuery != null ||
                     selector.title.equals("Search", ignoreCase = true)
-                fun stillLoading() = if (node.recordedSearchQuery != null) scan.matchingFields(selector).isEmpty()
+                fun stillLoading() = if (node.recordedSearchQuery != null) scan.searchFields(selector).isEmpty()
                     else scan.matchingControls(selector).isEmpty()
                 if ((node.recordedSearchResult || searchControl) && node.ifMissing == null && expected == null) {
                     val deadline = android.os.SystemClock.elapsedRealtime() + 6000L
-                    while (stillLoading() && searchFieldAfter?.let(scan::field) == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    while (stillLoading() && android.os.SystemClock.elapsedRealtime() < deadline) {
                         delay(400)
                         scan = RecorderWindow.scan(selector.packageName)
                     }
                 }
                 if (node.recordedSearchQuery != null) {
                     check(message == null) { "The recorded step has conflicting actions." }
-                    if (scan.matchingFields(selector).isEmpty()) throw MissingTarget(selector.packageName, scan.stamp, "The search field is missing.")
+                    if (scan.searchFields(selector).isEmpty()) throw MissingTarget(selector.packageName, scan.stamp, "The search field is missing.")
                     submitSearch(scan, selector, node.recordedSearchQuery)
                 } else if (message != null && !message.send) {
                     check(selector == message.field) { "The recorded text entry field is inconsistent." }
@@ -114,11 +122,19 @@ internal object RecordedTapRunner {
                     if (message != null) check(RecordedEditor.draft(scan, message) == MessageDraft.APPROVED) {
                         "The selected chat does not contain the approved draft."
                     }
-                    val matches = scan.matchingControls(selector)
-                    if (matches.isEmpty() && searchFieldAfter?.let(scan::field) != null) return
-                    if (matches.isEmpty() && destination != null && scan.titles.count { it == destination.title } == 1 &&
+                    // A clickable conversation header can carry exactly the same name and role
+                    // as the list row. Tapping it would leave the chat for its profile.
+                    if (destination != null && scan.titles.count { it == destination.title } == 1 &&
                         scan.field(destination.field) != null) {
                         android.util.Log.d("RecorderGuide", "Verified that the recorded conversation is already open")
+                        return
+                    }
+                    val matches = scan.matchingControls(selector)
+                    if (expected == null && message == null && !node.recordedSearchResult &&
+                        selector.isActiveTab(scan.selectedItems)) {
+                        check(matches.none { it.selector.resourceId == selector.resourceId }) { "More than one tab matches." }
+                        RecorderWindow.verify(selector.packageName, scan.stamp)
+                        android.util.Log.d("RecorderGuide", "Verified that the recorded navigation tab is already selected")
                         return
                     }
                     if (matches.isEmpty()) throw MissingTarget(selector.packageName, scan.stamp,
@@ -135,7 +151,72 @@ internal object RecordedTapRunner {
         }
     }
 
-    internal suspend fun submitSearch(initial: RecorderSnapshot, target: RecordedSelector, query: String) {
+    /** On a results page the search affordance may display the last submitted query.
+     * Prefer the recorded opener. A matching query in a search control or toolbar can also reopen it. */
+    private suspend fun reopenSearch(opener: RecordedSelector, search: RecordedSearchField, expected: WindowStamp?,
+                                     fallback: SearchFallback?): Int? {
+        val pkg = opener.packageName
+        val previousResults = fallback?.let { search.copy(previousQuery = it.query) }
+        val deadline = android.os.SystemClock.elapsedRealtime() + 4_000L
+        while (true) {
+            val scan = RecorderWindow.scan(pkg, expected)
+            val fields = scan.searchFields(search.field)
+            check(fields.size <= 1) { "More than one search field matches." }
+            if (fields.isNotEmpty()) return null
+            val buttons = scan.controls.filterNot { it.isTextField }
+            val recorded = if (opener == search.field) emptyList() else scan.matchingControls(opener).filterNot { it.isTextField }
+            val controls = recorded.ifEmpty {
+                buttons.filter { search.matchesQueryBar(it.selector) || previousResults?.matchesQueryBar(it.selector) == true }
+            }
+            val matches = controls.ifEmpty {
+                if (opener != search.field) emptyList() else {
+                    val options = buttons.mapIndexed { i, button ->
+                        val s = button.selector
+                        ControlOption(i, s.title, s.role, "", s.parentId.orEmpty(), s.resourceId.orEmpty())
+                    }
+                    NavigationControls("Search").exact(options).map { buttons[it.id] }.ifEmpty {
+                        buttons.filter { it.selector.hasSearchActionId() }
+                    }
+                }
+            }
+            check(matches.size <= 1) { "More than one search control matches. Open the recorded field or select its opening tap in Flow Builder." }
+            matches.singleOrNull()?.let {
+                RecorderWindow.verify(pkg, scan.stamp)
+                currentCoroutineContext().ensureActive()
+                check(it.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The search control declined the tap." }
+                // After Android accepts the tap, only observe. A missing-target branch must never repeat this tap.
+                val opened = try {
+                    awaitSearchField(search.field, null, 6_000L)
+                } catch (_: MissingTarget) {
+                    error("Tapped Search, but the recorded field did not appear. Check which field opens on this screen.")
+                }
+                // Only a click on that exact result bar can authorize one replacement in the
+                // corresponding editor. Never use this path for an already open draft.
+                return if (previousResults?.matchesQueryBar(it.selector) == true) opened.stamp.id else null
+            }
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) throw MissingTarget(pkg, scan.stamp, "Could not find the recorded search field or its Search button in this app. Record the tap that opens search from this screen.")
+            delay(200)
+        }
+    }
+
+    internal suspend fun awaitSearchField(selector: RecordedSelector, condition: MissingTargetCondition?,
+                                          waitMs: Long): RecorderSnapshot = withContext(Dispatchers.Main.immediate) {
+        whenMissing(condition, null, 0L) { stamp, _ ->
+            val deadline = android.os.SystemClock.elapsedRealtime() + waitMs
+            var scan = RecorderWindow.scan(selector.packageName, stamp)
+            while (scan.searchFields(selector).isEmpty() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                delay(200)
+                scan = RecorderWindow.scan(selector.packageName, stamp)
+            }
+            val fields = scan.searchFields(selector)
+            if (fields.isEmpty()) throw MissingTarget(selector.packageName, scan.stamp,
+                "The recorded search field did not appear. Check the step that opens search in this app.")
+            check(fields.size == 1) { "More than one editable field matches the recorded search field." }
+            scan
+        }
+    }
+
+    internal suspend fun submitSearch(initial: RecorderSnapshot, target: RecordedSelector, query: String, previousQuery: String? = null) {
         require(query.isNotBlank() && query.length <= 200) { "Review the recorded search query." }
         val pkg = target.packageName
         suspend fun refresh(): RecorderSnapshot {
@@ -144,7 +225,7 @@ internal object RecordedTapRunner {
                 check(it.stamp.id == initial.stamp.id) { "The search window changed." }
             }
         }
-        fun field(scan: RecorderSnapshot) = checkNotNull(scan.field(target)) { "The recorded search field is missing or ambiguous." }
+        fun field(scan: RecorderSnapshot) = checkNotNull(scan.searchFields(target).singleOrNull()) { "The recorded search field is missing or ambiguous." }
         var scan = initial
         if (!field(scan).node.isFocused) {
             field(scan).node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -152,8 +233,11 @@ internal object RecordedTapRunner {
         }
         val input = field(scan)
         check(input.node.isFocused) { "Focus the recorded search field and retry." }
-        check(input.draft.isEmpty() || input.draft == query) { "The search field already contains a different query. Review it before retrying." }
-        if (input.draft.isEmpty()) {
+        val draft = input.draft
+        check(draft.isEmpty() || draft == query || draft == previousQuery) { "The search field already contains a different query. Review it before retrying." }
+        if (draft != query) {
+            RecorderWindow.verify(pkg, scan.stamp)
+            currentCoroutineContext().ensureActive()
             val arguments = android.os.Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
             }

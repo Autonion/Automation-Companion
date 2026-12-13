@@ -80,6 +80,7 @@ internal class GuidedPlanReview(
     }
 
     val proposedControl get() = chosen
+    val proposedBounds get() = chosen?.bounds ?: text?.bounds
 
     suspend fun restoreSelection() {
         if (complete || savedTap != null) return

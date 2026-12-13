@@ -5,6 +5,118 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecorderAssistantTest {
+    @Test fun openingAChatAloneKeepsTheRecipientAndDoesNotAssumeAnInputOrSend() = runBlocking {
+        val assistant = RecorderAssistant { _, _ -> """{"app":"Demo","targets":["Send"],"supported":true}""" }
+        val request = assistant.interpret("Open Sam’s chat in Demo.", "Demo")
+        assertEquals("chat", request.intent)
+        assertEquals(listOf("Sam"), request.targets)
+        assertEquals(listOf("recipient"), MessageRecording("", 1, 0, draftOnly = true, recipient = "Sam").targets)
+        assertTrue("Open Test Chat in Demo.".opensChatOnly("Demo", "Test Chat"))
+        assertFalse("Open Test Chat in Demo and type ‘L’.".opensChatOnly("Demo", "Test Chat"))
+        assertFalse("Open Sam's chat in Demo, then open Notes.".opensChatOnly("Demo", "Sam"))
+    }
+
+    @Test fun followUpDraftExtractsOnlyTheQuotedContent() {
+        assertEquals("Hello", draftReply("Now type ‘Hello’ and leave it there."))
+        assertEquals("Hello", draftReply("""Type "Hello"."""))
+        assertEquals("Meet at 6", draftReply("Meet at 6"))
+        assertNull(draftReply("   "))
+        assertNull(draftReply("Type ‘’"))
+    }
+
+    @Test fun distinguishesMessageDirectionAndChatHeadersWithTheSameName() {
+        val arrow = RecordedSelector("demo", "ImageView", "id/ibSendIncoming", null, null, "id/send", null)
+        assertEquals(SendControl.INCOMING, arrow.sendControl())
+        assertEquals(SendControl.OUTGOING, arrow.copy(resourceId = "id/ibSendOutGoing").sendControl())
+        assertEquals(SendControl.SEND, arrow.copy(resourceId = null, description = "Send").sendControl())
+        assertEquals(SendControl.UNKNOWN, arrow.copy(resourceId = "id/attach").sendControl())
+        val row = arrow.copy(resourceId = "id/list_item", chatRowName = "Test Chat")
+        val header = row.copy(resourceId = "id/open_profile")
+        assertTrue(row.resolve(listOf(header)) { it }.isEmpty())
+        assertEquals(listOf(row), row.resolve(listOf(header, row)) { it })
+    }
+
+    @Test fun quotedDraftEndsAtInputEvenWhenTheModelSuggestsSend() = runBlocking {
+        val assistant = RecorderAssistant { _, _ ->
+            """{"app":"Chat","targets":["Send"],"supported":true}"""
+        }
+        val prompt = "Open Guru’s chat in Chat and type ‘L’. Leave it unsent."
+        val options = messageInstructions(prompt, "Chat")
+        assertEquals("Guru", options.recipient)
+        assertTrue(options.draftOnly)
+        val request = assistant.interpret(prompt, "Chat")
+        assertEquals("L", request.messageText)
+        assertEquals(listOf("recipient", "message input"), MessageRecording("L",1,0,options.draftOnly).targets)
+        assertTrue(messageInstructions("Type ‘On my way’ in this chat, but don’t send it.", "Chat").draftOnly)
+        assertTrue(runCatching { assistant.interpret("Go to Test Chat. Don’t send anything.", "Chat") }.isFailure)
+    }
+
+    @Test fun literalSendAndTimingSurviveANumericOrMalformedModelPlan() = runBlocking {
+        val assistant = RecorderAssistant { _, _ -> "bad plan" }
+        for (prompt in listOf("Send ‘Ping’ three times, two seconds apart.", "Send 'Ping' every 2 seconds, 3 times.")) {
+            val request = assistant.interpret(prompt, "Chat")
+            assertEquals("Ping", request.messageText)
+            val options = messageInstructions(prompt, "Chat")
+            assertFalse(options.draftOnly)
+            assertEquals("3", options.count)
+            assertEquals("2", options.seconds)
+        }
+        assertEquals("Test Chat", messageInstructions("Open Test Chat in Demo once. Send ‘Ping’ twice.", "Demo").recipient)
+        assertFalse(messageInstructions("Send ‘do not send’ to my friend", "Demo").draftOnly)
+    }
+
+    @Test fun recognizesSimpleRechecksAndRejectsInventedOrForbiddenActions() = runBlocking {
+        val assistant = RecorderAssistant { _, _ -> """{"whenResult":"MISSING","action":"SWIPE","argument":"up"}""" }
+        val swipe = assistant.interpretBranch("If the image isn’t there, swipe up and look again until you find it.")
+        assertTrue(swipe.recheck)
+        assertNull(swipe.attempts)
+        val wait = assistant.interpretBranch("If it’s missing, wait two seconds and check again. Retry at most three times.")
+        assertEquals("WAIT", wait.action)
+        assertEquals("2", wait.argument)
+        assertEquals(3, wait.attempts)
+        assertTrue(runCatching { assistant.interpretBranch("If missing, don't scroll") }.isFailure)
+        val plan = RecorderRequest("Notes", emptyList(), true, steps = listOf(GuideStep(GuideAction.INPUT_TEXT, "[Video link]")))
+        assertTrue(runCatching { plan.checkInstructions("Paste its link in a note") }.isFailure)
+    }
+
+    @Test fun acceptsNumericWaitValueAndKeepsLiteralSearchWords() = runBlocking {
+        val assistant = RecorderAssistant { _, _ ->
+            """{"app":"Clock","targets":[],"supported":true,"intent":"plan","steps":[{"action":"WAIT","value":5}]}"""
+        }
+        assertEquals(5, assistant.interpret("Wait five seconds in Clock", "Clock").steps.single().amount)
+        val search = RecorderAssistant { _, _ -> """{"app":"Video","supported":true,"targets":[]}""" }
+        assertEquals("birds", search.interpret("Look up birds again on Video", "Video").query)
+        assertEquals("birds again", search.interpret("Look up ‘birds again’ on Video", "Video").query)
+        assertEquals(listOf("Library","Home"), search.interpret("Open Video and go to Library, then come back to Home.", "Video").targets)
+    }
+
+    @Test fun preservesResultChoiceAndRefusesToSilentlyPasteUnrelatedClipboardText() = runBlocking {
+        val search = RecorderAssistant { _, _ ->
+            """{"app":"Maps","targets":[],"intent":"search","query":"museum","supported":true}"""
+        }
+        assertEquals("select", search.interpret("Find museum in Maps and open its page", "Maps").intent)
+        assertEquals("search", search.interpret("Find museum in Maps and just show the results", "Maps").intent)
+        val transfer = RecorderRequest("Notes", emptyList(), true, steps = listOf(
+            GuideStep(GuideAction.READ_TEXT, "list"), GuideStep(GuideAction.OPEN_APP, "Chat"),
+            GuideStep(GuideAction.INPUT_CLIPBOARD)))
+        assertTrue(runCatching { transfer.checkInstructions("Copy my list from Notes to Chat") }.isFailure)
+        assertTrue(runCatching { search.interpretBranch("When found, wait one second before tapping") }.isFailure)
+        assertEquals("", messageInstructions("Send ‘Hi’ zero times", "Chat").count)
+    }
+
+    @Test fun fallbackSearchPreservesTheQueryEvenWhenTheModelOnlyKnowsSwipe() = runBlocking {
+        val guide = RecorderAssistant { _, _ -> """{"whenResult":"MISSING","action":"SWIPE","argument":"up"}""" }
+        val branch = guide.interpretBranch("if image not found, search luffy in the same search box again")
+        assertEquals("SEARCH", branch.action)
+        assertEquals("luffy", branch.argument)
+        assertEquals("Luffy", guide.interpretBranch("if image not found, search Luffy this time").argument)
+        assertEquals("Luffy this time", guide.interpretBranch("if image not found, search “Luffy this time”").argument)
+        assertEquals("東京 Again", guide.interpretBranch("When the result is missing, look up “東京 Again” using the previous field").argument)
+        assertFalse(branch.recheck)
+        assertTrue(runCatching { guide.interpretBranch("Whenever there are no matches, do another lookup for Tokyo") }.isFailure)
+        assertTrue(runCatching { guide.interpretBranch("If nothing appears, please search for Tokyo instead") }.isFailure)
+    }
+
     @Test fun preservesQuotedMessageWhenTheModelOnlyRecognizesTheApp() = runBlocking {
         val guide = RecorderAssistant { _, _ -> """{"app":"WhatsApp","targets":[],"supported":true}""" }
         val prompt = """I want to send "L" message to my friend every 2 seconds in WhatsApp"""

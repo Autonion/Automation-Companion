@@ -8,6 +8,7 @@ import com.autonion.automationcompanion.features.visual_trigger.core.VisionFrame
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -22,6 +23,7 @@ import com.autonion.automationcompanion.features.flow_automation.engine.executor
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.recorder.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.*
@@ -36,7 +38,7 @@ class RecordedTapDeviceTest {
     private val target = inst.targetContext
     private val pkg = inst.context.packageName
     private val automation by lazy { inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).apply {
-        serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
     } }
     private val fixtureRoot get() = automation.windows.firstOrNull { it.isFocused && it.root?.packageName == pkg }?.root
 
@@ -54,8 +56,8 @@ class RecordedTapDeviceTest {
         await { SystemClock.uptimeMillis() - AccessibilityRouter.lastWindowChangeMs >= 750 && taps(0) }
     }
 
-    private fun await(condition: () -> Boolean) {
-        val until = SystemClock.uptimeMillis() + 6000
+    private fun await(timeoutMs: Long = 6000L, condition: () -> Boolean) {
+        val until = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < until) {
             if (condition()) return
             SystemClock.sleep(60)
@@ -65,12 +67,22 @@ class RecordedTapDeviceTest {
 
     private fun taps(value: Int) = fixtureRoot?.findAccessibilityNodeInfosByText("Taps $value")?.isNotEmpty() == true
 
+    @Test fun collapsedEdgeHandlesAreExcludedFromTheImageAndTapArea() {
+        val app = Rect(0, 140, 1264, 2780)
+        assertTrue(RecorderWindow.trimSideHandle(app, Rect(1236, 279, 1264, 547), 1264))
+        assertEquals(Rect(0, 140, 1236, 2780), app)
+        assertTrue(RecorderWindow.trimSideHandle(app, Rect(0, 340, 28, 620), 1264))
+        assertFalse(RecorderWindow.trimSideHandle(app, Rect(450, 300, 478, 620), 1264))
+        assertFalse(RecorderWindow.trimSideHandle(app, Rect(720, 140, 1264, 2000), 1264))
+        assertEquals(Rect(28, 140, 1236, 2780), app)
+    }
+
     @Test fun missingTargetConditionRechecksOnlyUntilTheFirstMatchOrLimit() = runBlocking {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         awaitRecorderTestService(automation)
         fun swipes(value: Int) = fixtureRoot?.findAccessibilityNodeInfosByText("Swipes $value")?.isNotEmpty() == true
         open(revealAfterSwipes = 0)
-        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text == "Bookmarks" }.selector
+        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text.equals("Bookmarks", true) }.selector
         val node = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector,
             ifMissing = MissingTargetCondition(MissingTargetAction.SWIPE_UP, 3))
         val executor = ScreenMLNodeExecutor(target)
@@ -134,11 +146,120 @@ class RecordedTapDeviceTest {
         } finally { file.delete(); template.recycle() }
     }
 
+    @Test fun assistedImageReacquiresAChangedWindowOnlyBeforeDispatch() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        awaitRecorderTestService(automation)
+        open()
+        val scan = RecorderWindow.scan(pkg)
+        val bounds = scan.controls.single { it.selector.title.equals("Bookmarks", true) }.bounds
+        val rect = android.graphics.Rect(0, 0, 48, 48).apply { offset(bounds.centerX() - 24, bounds.centerY() - 24) }
+        val file = File.createTempFile("results-image", ".png", target.cacheDir)
+        val template = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 48) for (x in 0 until 48) template.setPixel(x, y, android.graphics.Color.rgb(x * 5, y * 5, (x xor y) * 4))
+        val reader = android.media.ImageReader.newInstance(scan.stamp.width, scan.stamp.height, android.graphics.PixelFormat.RGBA_8888, 2)
+        var observations = 0
+        var transitionAt = 2
+        val frames = object : FlowCaptureFrames {
+            override suspend fun captureFrame(timeoutMs: Long): Bitmap? = error("Expected an app-bound frame")
+            override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? {
+                if (++observations == transitionAt) withContext(Dispatchers.Main) {
+                    val transition = android.view.accessibility.AccessibilityEvent.obtain(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                    transition.packageName = pkg
+                    AccessibilityRouter.onEvent(requireNotNull(AccessibilityRouter.getService()), transition)
+                    transition.recycle()
+                }
+                val canvas = reader.surface.lockCanvas(null)
+                canvas.drawColor(android.graphics.Color.BLACK)
+                canvas.drawBitmap(template, null, rect, null)
+                reader.surface.unlockCanvasAndPost(canvas)
+                val image = requireNotNull(reader.acquireNextImage())
+                return VisionFrame(image, SystemClock.uptimeMillis(), 0, image::close).use(block)
+            }
+        }
+        try {
+            file.outputStream().use { template.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            val region = VisionRegion(1, rect.left, rect.top, rect.width(), rect.height(), file.path, color = 0)
+            val preset = VisionPreset(name = "Result", regions = listOf(region))
+            val node = VisualTriggerNode(assistedPackage = pkg, visionPresetJson = kotlinx.serialization.json.Json.encodeToString(preset))
+            val executor = VisualTriggerNodeExecutor(frames)
+            val result = executor.execute(node, FlowContext())
+            assertEquals(result.toString(), NodeResult.Success, result)
+            await { taps(1) }
+            observations = 0
+            transitionAt = 3
+            val sequential = preset.copy(regions = listOf(region, region.copy(id = 2)),
+                executionMode = com.autonion.automationcompanion.features.visual_trigger.models.ExecutionMode.MANDATORY_SEQUENTIAL)
+            val stopped = executor.execute(node.copy(visionPresetJson = kotlinx.serialization.json.Json.encodeToString(sequential)), FlowContext())
+            assertTrue(stopped.toString(), stopped is NodeResult.Failure && !stopped.allowRecovery)
+            await { taps(2) }
+        } finally { reader.close(); template.recycle(); file.delete() }
+    }
+
+    @Test fun youtubeReopensAndSubmitsTheAlternativeQuery() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && Build.MODEL.contains("sdk", true) &&
+            InstrumentationRegistry.getArguments().getString("youtube") == "true")
+        awaitRecorderTestService(automation)
+        val youtube = "com.google.android.youtube"
+        target.startActivity(requireNotNull(target.packageManager.getLaunchIntentForPackage(youtube))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        await(15000L) {
+            automation.windows.firstOrNull { it.isFocused }?.root?.let { root ->
+                root.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
+                    .firstOrNull()?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                root.packageName == youtube
+            } == true
+        }
+        RecorderWindow.awaitForeground(youtube)
+        val opener = kotlinx.coroutines.withTimeout(12_000L) {
+            var button: RecorderControl? = null
+            while (button == null) {
+                val screen = RecorderWindow.scan(youtube)
+                button = screen.controls.singleOrNull { !it.isTextField && it.selector.title.equals("Search", true) }
+                if (button == null) kotlinx.coroutines.delay(250)
+            }
+            button
+        }
+        val open = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = opener.selector)
+        val ml = ScreenMLNodeExecutor(target)
+        assertEquals(NodeResult.Success, ml.execute(open, FlowContext()))
+        RecorderWindow.awaitForeground(youtube)
+        val field = RecorderWindow.scan(youtube).fields.single { it.isSearchBox() || it.draft == "one piece" }
+        val input = InputNode(inputSource = InputSource.Static("one piece"), recordedField = field.selector, submitAfterInput = true)
+        val inputExecutor = com.autonion.automationcompanion.features.flow_automation.engine.executors.InputExecutor()
+        // This v1 graph represents an assistant recording that began with the editor already open.
+        val start = StartNode(appPackageName = youtube, launchFlags = Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val recordedInput = input.copy(label = "Enter and submit search")
+        val legacy = FlowGraph(name = "Recorded search", nodes = listOf(start, recordedInput),
+            edges = listOf(FlowEdge(fromNodeId = start.id, toNodeId = input.id)))
+        val repo = FlowRepository(target)
+        try {
+            repo.save(legacy)
+            val saved = requireNotNull(repo.load(legacy.id))
+            val engine = com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionEngine(target)
+            engine.execute(saved, this)
+            val result = kotlinx.coroutines.withTimeout(30000L) {
+                engine.state.first { it is FlowExecutionState.Error || it == FlowExecutionState.Completed }
+            }
+            assertEquals(result.toString(), FlowExecutionState.Completed, result)
+        } finally { repo.delete(legacy.id) }
+        RecorderWindow.awaitForeground(youtube)
+        val image = VisualTriggerNode(assistedPackage = youtube)
+        val graph = FlowGraph(name = "Alternative query", nodes = listOf(open, input, image), edges = listOf(
+            FlowEdge(fromNodeId = open.id, toNodeId = input.id), FlowEdge(fromNodeId = input.id, toNodeId = image.id)))
+        val (reopen, alternate) = graph.searchBranchSteps(image.id, youtube, "luffy")
+        assertEquals(NodeResult.Success, ml.execute(reopen, FlowContext()))
+        assertEquals(NodeResult.Success, inputExecutor.execute(alternate, FlowContext()))
+        // InputExecutor checks the exact accessibility field contents before IME submission.
+        // Confirm YouTube left the editor, including when its server cannot deliver videos.
+        RecorderWindow.awaitForeground(youtube)
+        assertNull(RecorderWindow.scan(youtube).field(field.selector))
+    }
+
     @Test fun editableSwipeBranchRechecksTheScreenAndTapsOnce() = runBlocking {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         awaitRecorderTestService(automation)
         open(revealAfterSwipes = 0)
-        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text == "Bookmarks" }.selector
+        val selector = RecorderWindow.scan(pkg).controls.single { it.selector.text.equals("Bookmarks", true) }.selector
         val check = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector)
         val graph = FlowGraph(name = "Swipe to Bookmarks", nodes = listOf(check))
             .addRecovery(check, pkg, MissingTargetAction.SWIPE_UP)

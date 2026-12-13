@@ -19,6 +19,7 @@ import android.widget.TextView;
 /** Runs standalone in the test APK, without dependencies supplied by the target app. */
 public class RecorderFixtureActivity extends Activity {
     private int taps;
+    private int searches;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -27,6 +28,7 @@ public class RecorderFixtureActivity extends Activity {
         SharedPreferences config = getSharedPreferences("fixture", MODE_PRIVATE);
         if (getIntent().hasExtra("count")) {
             config.edit().putInt("count", getIntent().getIntExtra("count", 1))
+                    .putBoolean("startInSearch", getIntent().getBooleanExtra("startInSearch", false))
                     .putBoolean("hideSelectedResult", getIntent().getBooleanExtra("hideSelectedResult", false))
                     .putBoolean("secure", getIntent().getBooleanExtra("secure", false)).commit();
         }
@@ -41,6 +43,20 @@ public class RecorderFixtureActivity extends Activity {
             return insets;
         });
         TextView counter = new TextView(this);
+        if (config.getInt("count", 1) == -4) {
+            setContentView(layout);
+            if (config.getBoolean("startInSearch", false)) {
+                showSearch(layout, "");
+            } else {
+                addControl(layout, "Voice search", () -> counter.setText("Voice search opened"));
+                addControl(layout, "Search", () -> {
+                    counter.setText("Opened search " + ++taps);
+                    layout.postDelayed(() -> showSearch(layout, ""), 1700);
+                });
+                layout.addView(counter);
+            }
+            return;
+        }
         if (config.getInt("count", 1) == -3) {
             if (getIntent().hasExtra("quote")) config.edit().putString("quote", getIntent().getStringExtra("quote")).commit();
             EditText field = new EditText(this);
@@ -77,7 +93,7 @@ public class RecorderFixtureActivity extends Activity {
                     layout.addView(toolbar);
                     addControl(toolbar, "Voice search", () -> {});
                 }
-                addControl(toolbar, "Search", () -> showSearch(layout));
+                addControl(toolbar, "Search", () -> showSearch(layout, ""));
             });
             return;
         }
@@ -100,19 +116,23 @@ public class RecorderFixtureActivity extends Activity {
             return;
         }
         for (int i = 0; i < config.getInt("count", 1); i++) {
-            Button button = new Button(this);
-            button.setText("Bookmarks");
-            button.setStateListAnimator(null);
-            button.setElevation(0);
-            // Image tests compare this target across keyboard-focus and touch-mode launches.
-            if (android.os.Build.VERSION.SDK_INT >= 26) button.setDefaultFocusHighlightEnabled(false);
-            button.setBackgroundColor(Color.rgb(32, 70, 104));
-            button.setTextColor(Color.WHITE);
-            button.setOnClickListener(view -> counter.setText("Taps " + ++taps));
-            layout.addView(button, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 128));
+            addBookmark(layout, counter);
         }
         layout.addView(counter);
         setContentView(layout);
+    }
+
+    private void addBookmark(LinearLayout layout, TextView counter) {
+        Button button = new Button(this);
+        button.setText("Bookmarks");
+        button.setStateListAnimator(null);
+        button.setElevation(0);
+        // Image tests compare this target across keyboard-focus and touch-mode launches.
+        if (android.os.Build.VERSION.SDK_INT >= 26) button.setDefaultFocusHighlightEnabled(false);
+        button.setBackgroundColor(Color.rgb(32, 70, 104));
+        button.setTextColor(Color.WHITE);
+        button.setOnClickListener(view -> counter.setText("Taps " + ++taps));
+        layout.addView(button, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 128));
     }
 
     private void addControl(LinearLayout layout, String name, Runnable action) {
@@ -128,7 +148,7 @@ public class RecorderFixtureActivity extends Activity {
         swipeCounter.setText("Swipes 0");
         layout.addView(swipeCounter);
         layout.addView(counter);
-        Runnable reveal = () -> addControl(layout, "Bookmarks", () -> counter.setText("Taps " + ++taps));
+        Runnable reveal = () -> addBookmark(layout, counter);
         if (revealAfter == 0) reveal.run();
         layout.setOnTouchListener(new android.view.View.OnTouchListener() {
             private float startY;
@@ -145,18 +165,35 @@ public class RecorderFixtureActivity extends Activity {
         setContentView(layout);
     }
 
-    private void showSearch(LinearLayout layout) {
+    private void showSearch(LinearLayout layout, String previous) {
         layout.removeAllViews();
         EditText field = new EditText(this);
         field.setId(android.R.id.input);
-        field.setHint("Search");
+        SharedPreferences config = getSharedPreferences("fixture", MODE_PRIVATE);
+        field.setHint(config.getInt("count", 1) == -4 && !config.getBoolean("startInSearch", false) ? "Search this catalog" : "Search");
+        field.setText(previous);
         field.setSingleLine();
         field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         layout.addView(field);
         field.requestFocus();
         field.setOnEditorActionListener((v, action, event) -> {
-            if (action != EditorInfo.IME_ACTION_SEARCH || !"one piece song".contentEquals(field.getText())) return false;
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            String query = field.getText().toString();
+            searches++;
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(), 0);
             layout.removeAllViews();
+            Button reopen = new Button(this);
+            reopen.setText(query);
+            reopen.setContentDescription("Edit search");
+            reopen.setOnClickListener(view -> showSearch(layout, query));
+            layout.addView(reopen);
+            if (!"one piece song".equals(query)) {
+                TextView result = new TextView(this);
+                result.setText("Submitted " + query + " (" + searches + ")" +
+                        (getSharedPreferences("fixture", MODE_PRIVATE).getInt("count", 1) == -4 ? ", open taps " + taps : ""));
+                layout.addView(result);
+                return true;
+            }
             for (String title : new String[] {"One Piece - Opening Theme", "One Piece - Instrumental"}) {
                 if (title.endsWith("Instrumental") && getSharedPreferences("fixture", MODE_PRIVATE).getBoolean("hideSelectedResult", false)) continue;
                 addControl(layout, title, () -> {

@@ -198,7 +198,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                     description = if (intent.action == ACTION_RECORD_CROP) {
                         "The Visual Trigger editor uses a capture of the selected app. Saving stores its image and target regions with this flow on your device. Finish recording to end sharing."
                     } else if (requiresFullScreenCapture) {
-                        "Autonion needs to capture your screen to detect visual elements and execute automation flows. Because this flow switches apps, Android will request the entire display. Screen content is processed locally and is not stored or shared."
+                        "Android will request the entire display so Autonion can locate visual targets during replay. Screen content is processed on this device and is not stored or shared."
                     } else {
                         "Autonion needs to capture your screen to detect visual elements and execute automation flows. The screen content is processed locally on your device and is not stored or shared."
                     },

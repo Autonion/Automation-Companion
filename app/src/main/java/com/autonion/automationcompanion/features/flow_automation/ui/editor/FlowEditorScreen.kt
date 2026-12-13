@@ -28,6 +28,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +43,8 @@ import androidx.activity.compose.BackHandler
 import com.autonion.automationcompanion.core.vision.createAutomationCaptureIntent
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
+import com.autonion.automationcompanion.features.flow_automation.model.NodeDimensions
+import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.FlowCanvas
@@ -93,6 +96,23 @@ fun FlowEditorScreen(
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(Size.Zero) }
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Frame each newly recorded graph below the toolbar until the user adjusts the canvas.
+    var navigated by remember(state.graph.id) { mutableStateOf(false) }
+    val toolbarBottom = WindowInsets.statusBars.getTop(density) + with(density) { 72.dp.toPx() }
+    LaunchedEffect(state.graph.id, state.graph.nodes.size, canvasSize.width, toolbarBottom) {
+        val nodes = state.graph.nodes
+        if (navigated || canvasSize.isEmpty() || nodes.none { it.isRecordedInteraction() }) return@LaunchedEffect
+        val left = nodes.minOf { it.position.x }
+        val top = nodes.minOf { it.position.y }
+        val width = nodes.maxOf { it.position.x } + NodeDimensions.WIDTH - left
+        val height = nodes.maxOf { it.position.y } + NodeDimensions.HEIGHT - top
+        val availableHeight = canvasSize.height - toolbarBottom - with(density) { 200.dp.toPx() }
+        val zoom = minOf(canvasSize.width / (width + 2 * NodeDimensions.PORT_HIT_RADIUS),
+            availableHeight / height).coerceIn(0.3f, 1f)
+        viewModel.updateCanvasTransform(Offset((canvasSize.width - width * zoom) / 2 - left * zoom,
+            toolbarBottom - top * zoom), zoom)
+    }
 
     // ── MiniMap auto-hide state ──
     var showMiniMap by remember { mutableStateOf(false) }
@@ -170,13 +190,14 @@ fun FlowEditorScreen(
             executionState = execState,
             editorColors = editorColors,
             onCanvasTransform = { offset, zoom ->
+                navigated = true
                 viewModel.updateCanvasTransform(offset, zoom)
                 // Show MiniMap on interaction
                 showMiniMap = true
                 lastInteractionTime = System.currentTimeMillis()
             },
             onNodeTap = { viewModel.selectNode(it) },
-            onNodeDragStart = { viewModel.onDragStart(it) },
+            onNodeDragStart = { navigated = true; viewModel.onDragStart(it) },
             onNodeDrag = { id, pos -> viewModel.updateNodePosition(id, pos) },
             onEdgeTap = { viewModel.selectEdge(it) },
             onCanvasTap = {
@@ -587,7 +608,7 @@ fun FlowEditorScreen(
         showDialog = showMediaProjectionDisclosure,
         title = "Screen Capture Required",
         description = if (needsFullScreen) {
-            "Autonion needs to capture your screen to detect visual elements during flow execution. Because this flow switches apps, Android will request the entire display. Screen content is processed locally on your device and is not stored or shared."
+            "Android will request the entire display so Autonion can locate visual targets during replay. Screen content is processed on this device and is not stored or shared."
         } else {
             "Autonion needs to capture your screen to detect visual elements during flow execution. The screen content is processed locally on your device and is not stored or shared."
         },

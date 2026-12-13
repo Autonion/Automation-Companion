@@ -21,11 +21,32 @@ data class RecordedSelector(
     val title get() = chatRowName ?: description ?: text ?: resourceId?.substringAfterLast('/') ?: role.substringAfterLast('.')
 }
 
+// Common Android action IDs can identify an unlabelled or localized Search button.
+internal fun RecordedSelector.hasSearchActionId(): Boolean {
+    val name = resourceId?.substringAfterLast('/')?.replace("_", "")?.lowercase(java.util.Locale.ROOT)
+    return name in setOf("search", "menusearch", "actionsearch", "searchbutton", "searchicon", "searchbar", "opensearch")
+}
+
 private val labelSpacing = Regex("\\s+")
 private val tabPosition = Regex("""[,·]\s*tab\s+\d+\s+of\s+\d+$""")
 private val buttonRoles = setOf("android.widget.ImageButton", "android.widget.Button")
 private fun normalizedLabel(value: String?) = value?.trim()?.lowercase(java.util.Locale.ROOT)
     ?.replace(labelSpacing, " ")?.replace(tabPosition, "")?.trim()?.takeIf { it.isNotEmpty() }
+
+private val navigationId = Regex("""(?:^|_)(?:navigation|nav|tab|tabs)(?:_|$)""")
+
+/** A selected Material navigation item can lose ACTION_CLICK. Require the recorded
+ * ID and label together so a page title or selected list row cannot satisfy a tap. */
+internal fun RecordedSelector.isActiveTab(selected: List<RecordedSelector>): Boolean {
+    if (selected.isEmpty() || resourceId.isNullOrBlank() || chatRowName != null || requiresFocus) return false
+    if (listOfNotNull(resourceId, parentId).none {
+            navigationId.containsMatchIn(it.substringAfterLast('/').lowercase(java.util.Locale.ROOT))
+        }) return false
+    val active = selected.singleOrNull { it.packageName == packageName && it.resourceId == resourceId } ?: return false
+    if (active.role != role || active.parentId != parentId || active.chatRowName != null) return false
+    val labels = listOfNotNull(normalizedLabel(description), normalizedLabel(text))
+    return labels.isNotEmpty() && listOfNotNull(normalizedLabel(active.description), normalizedLabel(active.text)).containsAll(labels)
+}
 
 /** Return every equally strong candidate. Callers must resolve ambiguity before interacting. */
 internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = false,
@@ -38,6 +59,7 @@ internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = 
         val other = observed(candidate) ?: continue
         if (other.packageName != packageName || other.chatRowName != chatRowName) continue
         val idMatch = !resourceId.isNullOrBlank() && resourceId == other.resourceId
+        if (chatRowName != null && !resourceId.isNullOrBlank() && !idMatch) continue
         val labels = listOfNotNull(normalizedLabel(other.description), normalizedLabel(other.text))
         val nameMatch = name != null && name in labels
         val roleMatch = role == other.role
@@ -53,6 +75,24 @@ internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = 
         if (score == best) result.add(candidate)
     }
     return result
+}
+
+private val queryBarIds = setOf("search", "searchquery", "searchbox", "searchbar", "searchfield", "searchtext", "searchsrctext")
+private val editSearchLabels = setOf("edit search", "edit search query", "search box", "search field", "change search")
+
+@Serializable
+data class RecordedSearchField(val field: RecordedSelector, val previousQuery: String? = null) {
+    internal fun matchesQueryBar(control: RecordedSelector): Boolean {
+        val query = previousQuery?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        if (control.packageName != field.packageName ||
+            listOf(control.text, control.description).none { it?.trim().equals(query, ignoreCase = true) }) return false
+        // A result or suggestion with exactly the same title must never act as the search bar.
+        if (control.text?.trim().equals(query, ignoreCase = true) &&
+            control.description?.trim()?.lowercase(java.util.Locale.ROOT) in editSearchLabels) return true
+        return listOfNotNull(control.resourceId, control.parentId).any { id ->
+            id.substringAfterLast('/').replace("_", "").lowercase(java.util.Locale.ROOT) in queryBarIds
+        } || control.parentId?.substringAfterLast('/')?.contains("toolbar", true) == true
+    }
 }
 
 @Serializable
@@ -83,11 +123,19 @@ internal object RecorderHints {
         }
     }
 
-    fun packageFor(prompt: String, apps: List<Pair<String, String>>): String? =
-        apps.filter { (label, _) ->
-            label.isNotBlank() && Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(label) + "(?![\\p{L}\\p{N}])",
-                RegexOption.IGNORE_CASE).containsMatchIn(prompt)
-        }.singleOrNull()?.second
+    fun packageFor(prompt: String, apps: List<Pair<String, String>>): String? {
+        val mentions = apps.flatMap { (label, pkg) ->
+            if (label.isBlank()) return@flatMap emptyList()
+            val pattern = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(label) + "(?![\\p{L}\\p{N}])",
+                RegexOption.IGNORE_CASE)
+            pattern.findAll(prompt).map { it.range to pkg }.toList()
+        }
+        // "Podcast Lite" is one app mention even when "Podcast" is also installed.
+        // Separate mentions and duplicate installed labels still need disambiguation.
+        return mentions.filterNot { (range, _) ->
+            mentions.any { (other, _) -> other != range && range.first in other && range.last in other }
+        }.map { it.second }.distinct().singleOrNull()
+    }
 
     fun control(prompt: String): String = Regex(
         """\b(?:go(?:es)?\s+to|taps?(?:\s+on)?|clicks?(?:\s+on)?|selects?)\s+(.+)""",

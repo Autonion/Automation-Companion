@@ -51,6 +51,53 @@ internal fun RecorderRequest.checkedPlan(): RecorderRequest {
     return copy(intent = "plan")
 }
 
+/** Reject an invented effect even if the model produced well-formed JSON. Only inspect
+ * verbs outside quoted content, so a message such as “scroll down” stays literal. */
+internal fun RecorderRequest.checkInstructions(prompt: String): RecorderRequest {
+    val actions = prompt.replace(quotedText, " literal ")
+    fun mentions(verbs: String) = Regex("""(?i)\b(?:$verbs)\b""").containsMatchIn(actions)
+    val taps = targets + steps.filter { it.action == GuideAction.TAP }.map { it.value }
+    for (verb in listOf("send", "install", "start", "play", "submit", "delete", "scroll", "swipe")) {
+        if (actions.hasProhibition(verb)) {
+            require(taps.none { Regex("""(?i)\b$verb\b""").containsMatchIn(it) }) {
+                "The proposed tap conflicts with your request to skip $verb. Review the controls."
+            }
+        }
+    }
+    if (messageInstructions(prompt, app).draftOnly && mentions("chat|draft|unsent|message|recipient|send")) {
+        require(taps.none { Regex("""(?i)\b(?:send|submit)\b""").containsMatchIn(it) }) {
+            "This draft should stay unsent. Choose the message field without a Send step."
+        }
+    }
+    if (steps.any { it.action == GuideAction.INPUT_CLIPBOARD || it.action == GuideAction.READ_CLIPBOARD }) {
+        require(mentions("clipboard|paste|copied")) {
+            "Choose which text to read from the source app. This plan uses the clipboard instead."
+        }
+    }
+    if (mentions("if|unless|otherwise") && steps.isNotEmpty()) {
+        error("Record the target first, then add this condition to its output. Running every step in order would skip the condition.")
+    }
+    for (step in steps) when (step.action) {
+        GuideAction.SWIPE -> require(mentions("swipe|scroll|flick|drag") && !actions.hasProhibition("swipe|scroll")) {
+            "I couldn't confirm a swipe. Choose the next action in Flow Builder."
+        }
+        GuideAction.REPEAT -> require(mentions("times|twice|every|repeat|loop|until") &&
+            (step.amount > 0 || mentions("forever|indefinitely|until stopped|until I stop"))) {
+            "How many times should the steps repeat?"
+        }
+        GuideAction.WAIT -> require(mentions("wait|delay|seconds?|pause|apart")) { "How long should the delay be?" }
+        GuideAction.INPUT_TEXT, GuideAction.WRITE_CLIPBOARD -> require(step.value.isEmpty() ||
+            prompt.contains(step.value) || step.value.lines().all { it.isNotBlank() && prompt.contains(it) }) {
+            "The proposed text wasn't in your request. Select live text or enter the exact words to use."
+        }
+        GuideAction.QUERY -> require(prompt.contains(step.value, ignoreCase = true)) {
+            "Which words should I search for?"
+        }
+        else -> Unit
+    }
+    return this
+}
+
 /** Preserve the data dependency even when a smaller model returns only the initial search. */
 internal fun explicitTransfer(prompt: String): RecorderRequest? {
     val transfer = Regex("""(?i)^(?:please\s+)?(?:search for|look up)\s+(.+?)\s+(?:in|on|using)\s+(.+?)\s*[,;]?\s+(?:and\s+(?:then\s+)?|then\s+)(?:paste|put|insert|write)\s+(?:it|that|the (?:quote|result|text))\s+(?:in(?:to)?|to)\s+(?:the\s+)?(.+?)(?:\s+app)?[.!?]?$""")
