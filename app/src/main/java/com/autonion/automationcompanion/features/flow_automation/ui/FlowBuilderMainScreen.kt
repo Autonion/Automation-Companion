@@ -25,6 +25,7 @@ import androidx.navigation.compose.rememberNavController
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService
 import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
+import com.autonion.automationcompanion.features.flow_automation.model.validationErrors
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorScreen
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorViewModel
 import com.autonion.automationcompanion.features.flow_automation.ui.list.FlowListScreen
@@ -113,12 +114,16 @@ fun FlowBuilderMainScreen(
 private fun startFlowService(context: Context, flowId: String) {
     // Load the flow to check if it needs MediaProjection
     val repository = com.autonion.automationcompanion.features.flow_automation.data.FlowRepository(context)
-    val graph = repository.load(flowId)
-    
-    val needsMediaProjection = graph?.reachableNodes()?.any {
+    val graph = repository.load(flowId) ?: return
+    graph.validationErrors().firstOrNull()?.let { error ->
+        android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
+        return
+    }
+    if (FlowExecutionService.activeRun.value != null) return
+    val needsMediaProjection = graph.reachableNodes().any {
         it is com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode ||
         (it is com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode && it.needsMediaProjection())
-    } ?: false
+    }
 
     if (needsMediaProjection) {
         // Needs screen capture → go through FlowMediaProjectionActivity for permission
@@ -129,7 +134,6 @@ private fun startFlowService(context: Context, flowId: String) {
         context.startActivity(runIntent)
     } else {
         // No screen capture needed → start service directly
-        val serviceIntent = FlowExecutionService.createIntent(context = context, flowId = flowId)
-        androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
+        FlowExecutionService.start(context, flowId)
     }
 }

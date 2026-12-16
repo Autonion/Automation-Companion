@@ -12,6 +12,9 @@ import com.autonion.automationcompanion.features.flow_automation.model.GestureTy
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionAction
 import com.autonion.automationcompanion.features.visual_trigger.models.ScrollDirection
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionActionExecutor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val TAG = "GestureNodeExecutor"
 
@@ -24,18 +27,17 @@ class GestureNodeExecutor : NodeExecutor {
     override suspend fun execute(node: FlowNode, context: FlowContext): NodeResult {
         val gestureNode = node as? GestureNode
             ?: return NodeResult.Failure("Expected GestureNode but got ${node::class.simpleName}")
-        gestureNode.recordedSwipe?.let { return com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner.run(gestureNode) }
+        if (gestureNode.recordedSwipe != null || gestureNode.recordedBackPackage != null)
+            return com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner.run(gestureNode)
 
         if (!VisionActionExecutor.isConnected()) {
             return NodeResult.Failure("AccessibilityService not connected")
         }
 
         if (gestureNode.recordedActionsJson.isNotEmpty()) {
-            val result = executeRecordedActions(gestureNode.recordedActionsJson)
-            if (result is NodeResult.Success) {
-                return result
-            }
-            Log.w(TAG, "Recorded action playback failed, falling back to static config")
+            // A failed or interrupted sequence may have dispatched earlier steps.
+            // Never follow it with an unrelated tap at the static coordinates.
+            return executeRecordedActions(gestureNode.recordedActionsJson)
         }
 
         // Resolve coordinates
@@ -97,6 +99,7 @@ class GestureNodeExecutor : NodeExecutor {
             
             for (action in actions) {
                 if (action.delayBefore > 0) kotlinx.coroutines.delay(action.delayBefore)
+                currentCoroutineContext().ensureActive()
                 
                 val success = when (action.type) {
                     com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType.CLICK -> {
@@ -122,17 +125,19 @@ class GestureNodeExecutor : NodeExecutor {
                 }
                 
                 if (!success && action.type != com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType.WAIT) {
-                    Log.w(TAG, "Failed executing action: $action")
-                    return NodeResult.Failure("Failed to dispatch gesture action")
+                    Log.w(TAG, "Failed executing gesture action")
+                    return NodeResult.Failure("Failed to dispatch gesture action", allowRecovery = false)
                 }
                 
                 val waitTime = if (action.delayAfter < 100) 500 else action.delayAfter
                 kotlinx.coroutines.delay(waitTime)
             }
             return NodeResult.Success
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed playing back recorded actions", e)
-            return NodeResult.Failure("Malformed recorded gesture actions: ${e.message}")
+            Log.e(TAG, "Could not play the recorded gestures")
+            return NodeResult.Failure("Could not play the recorded gestures.", allowRecovery = false)
         }
     }
 }

@@ -98,8 +98,12 @@ public class RecorderFixtureActivity extends Activity {
             return;
         }
         counter.setText("Taps 0");
+        if (config.getInt("count", 1) == -5) {
+            showSwipeFixture(layout, counter, 2, true);
+            return;
+        }
         if (getIntent().hasExtra("revealAfterSwipes")) {
-            showSwipeFixture(layout, counter, getIntent().getIntExtra("revealAfterSwipes", 0));
+            showSwipeFixture(layout, counter, getIntent().getIntExtra("revealAfterSwipes", 0), false);
             return;
         }
         if (config.getInt("count", 1) == -1) {
@@ -143,7 +147,7 @@ public class RecorderFixtureActivity extends Activity {
         layout.addView(button);
     }
 
-    private void showSwipeFixture(LinearLayout layout, TextView counter, int revealAfter) {
+    private void showSwipeFixture(LinearLayout layout, TextView counter, int revealAfter, boolean scrollDown) {
         TextView swipeCounter = new TextView(this);
         swipeCounter.setText("Swipes 0");
         layout.addView(swipeCounter);
@@ -153,11 +157,31 @@ public class RecorderFixtureActivity extends Activity {
         layout.setOnTouchListener(new android.view.View.OnTouchListener() {
             private float startY;
             private int swipes;
+            private long firstSwipe;
             @Override public boolean onTouch(android.view.View view, MotionEvent event) {
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) startY = event.getY();
-                if (event.getActionMasked() == MotionEvent.ACTION_UP && startY - event.getY() > 80) {
+                float dy = event.getY() - startY;
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && (scrollDown ? dy : -dy) > 80) {
                     swipeCounter.setText("Swipes " + ++swipes);
-                    if (swipes == revealAfter) reveal.run();
+                    if (swipes == 1) firstSwipe = event.getDownTime();
+                    if (swipes == revealAfter) {
+                        reveal.run();
+                        if (scrollDown) {
+                            swipeCounter.append(" interval " + (event.getDownTime() - firstSwipe));
+                            // Keep moving well past the old four-frame confirmation window.
+                            android.view.View target = layout.getChildAt(layout.getChildCount() - 1);
+                            long start = android.os.SystemClock.uptimeMillis();
+                            target.setOnClickListener(v -> counter.setText("Tapped while scrolling"));
+                            target.postOnAnimation(new Runnable() {
+                                @Override public void run() {
+                                    float t = Math.min(1f, (android.os.SystemClock.uptimeMillis() - start) / 2000f);
+                                    target.setTranslationY(layout.getHeight() * 0.35f * t);
+                                    if (t < 1f) target.postOnAnimation(this);
+                                    else target.setOnClickListener(v -> counter.setText("Taps " + ++taps));
+                                }
+                            });
+                        }
+                    }
                 }
                 return true;
             }

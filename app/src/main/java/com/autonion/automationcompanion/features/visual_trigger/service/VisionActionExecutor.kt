@@ -8,11 +8,30 @@ import android.util.Log
 import com.autonion.automationcompanion.AccessibilityFeature
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionAction
-import kotlin.coroutines.resume
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
+
+/** Flow playback owns its slot until Android finishes an already dispatched gesture.
+ * Other vision clients retain their normal cancellable waits. */
+internal object AwaitGestureCompletion : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<AwaitGestureCompletion>
+}
+
+internal suspend fun awaitGestureResult(result: Deferred<Boolean>, timeoutMs: Long): Boolean {
+    suspend fun waitForCallback() = withTimeoutOrNull(timeoutMs) { result.await() } ?: false
+    if (currentCoroutineContext()[AwaitGestureCompletion.Key] == null) return waitForCallback()
+    val completed = withContext(NonCancellable) { waitForCallback() }
+    currentCoroutineContext().ensureActive()
+    return completed
+}
 
 object VisionActionExecutor : AccessibilityFeature {
     private val gestureMutex = Mutex()
@@ -144,30 +163,19 @@ object VisionActionExecutor : AccessibilityFeature {
             return false
         }
         return try {
-          val duration = (0 until gesture.strokeCount).maxOf { gesture.getStroke(it).startTime + gesture.getStroke(it).duration }
-          withTimeoutOrNull(duration + 1000) {
-          suspendCancellableCoroutine { continuation ->
-            val resumed = AtomicBoolean(false)
-            continuation.invokeOnCancellation { resumed.set(true) }
+            val duration = (0 until gesture.strokeCount).maxOf { gesture.getStroke(it).startTime + gesture.getStroke(it).duration }
+            val result = CompletableDeferred<Boolean>()
+            currentCoroutineContext().ensureActive()
             val accepted = service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (resumed.compareAndSet(false, true)) continuation.resume(true)
+                    result.complete(true)
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    Log.w("VisionActionExecutor", "Gesture cancelled by Android")
-                    if (resumed.compareAndSet(false, true)) continuation.resume(false)
+                    result.complete(false)
                 }
             }, null)
-            if (!accepted && resumed.compareAndSet(false, true)) {
-                Log.w("VisionActionExecutor", "dispatchGesture returned false")
-                continuation.resume(false)
-            }
-          }
-          } ?: run {
-              Log.w("VisionActionExecutor", "Gesture callback timed out")
-              false
-          }
+            accepted && awaitGestureResult(result, duration + 1000L)
         } finally {
             gestureMutex.unlock()
         }

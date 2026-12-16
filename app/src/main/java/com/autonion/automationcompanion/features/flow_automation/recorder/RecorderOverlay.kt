@@ -2,6 +2,7 @@ package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import com.autonion.automationcompanion.R
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +11,7 @@ import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import android.widget.*
+import androidx.core.widget.doAfterTextChanged
 import com.autonion.automationcompanion.AccessibilityFeature
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
@@ -30,9 +32,13 @@ internal class RecorderOverlay(
     private val model: RecorderModel?,
     targets: List<String>,
     private val message: MessageRecording?,
-    private val search: SearchRecording?,
+    private var search: SearchRecording?,
     steps: List<GuideStep>,
     destinations: Map<String, String>,
+    private val replacingNode: FlowNode?,
+    private val trackCapture: (String) -> Unit,
+    private val onSaveReview: () -> Unit,
+    private val onRemoveLast: () -> Unit,
     private val onAdd: (FlowNode, AssistedBranch?) -> FlowNode,
     private val onConditionChange: (FlowNode, AssistedBranch) -> FlowNode,
     private val searchBranchSteps: (String?, String, String) -> Pair<ScreenMLNode, InputNode>,
@@ -50,6 +56,13 @@ internal class RecorderOverlay(
     private var job: Job? = null
     private var capture: ScreenCaptureProvider? = null
     private var requestingGrant = false
+    private var capturingImage = false
+    private var restoreRequested = false
+    private var launchCommit: (() -> Unit)? = null
+    private var launchVerified = false
+    private var retryImage = false
+    // Hold the approved editor result until the target app returns. Never capture the host.
+    private var approvedImageJson: String? = null
     private var snapshot: RecorderSnapshot? = null
     private var selected: RecorderControl? = null
     private var previewTap = false
@@ -58,10 +71,13 @@ internal class RecorderOverlay(
     private var saved: Pair<FlowNode, WindowStamp>? = null
     private var editorOpen = false
     private var manualStep: FlowNode? = null
+    private var replacementSource: ScreenMLNode? = null
     private var configuredStepPending = false
     private class BranchEditor(val title: String, val sourceId: String?, val suggested: MissingTargetAction, val save: suspend (AssistedBranch) -> Unit) {
         var writing = false
         var description = ""
+        var limit = ""
+        var pickingLimit = false
         var request: BranchDescription? = null
         var options: List<FlowNode> = emptyList()
         var proposed: FlowNode? = null
@@ -72,7 +88,7 @@ internal class RecorderOverlay(
     private val assistant = model?.let { RecorderAssistant { system, input -> it.reply(service, system, input) } }
     private val plan = if (steps.isEmpty()) null else GuidedPlanReview(service, steps, destinations,
         { pkg }, { pkg = it }, requireNotNull(assistant), ::appendReviewed, { hidePanel() },
-        { node, stamp -> testStep(node, stamp, hidePanel()) }, ::pickElement)
+        { node, stamp -> testStep(node, stamp, hidePanel()) }, ::pickElement, ::removePending)
     private val targets = (search?.targets ?: message?.targets ?: targets).toMutableList()
     private var stepIndex = 0
     private var recipient = message?.recipient.orEmpty()
@@ -82,6 +98,11 @@ internal class RecorderOverlay(
     private var previewedRecipient: RecordedSelector? = null
     private var recordedField: RecordedMessage? = null
     private var pending = false
+    private var attempted = false
+    private var rejecting = false
+    private var entryDraft: String? = null
+    private var approvalCount = 0
+    private var lastScrollKey: Any? = null
     private var pendingNode: FlowNode? = null
     private var intermediate = false
     private var suggestedHome = false
@@ -93,14 +114,21 @@ internal class RecorderOverlay(
     private var resultAppearedAfterRetry = false
     private var rememberControl = false
     private var userIdentified = false
-    private enum class Entry { CHAT_NAME, TARGET, ADD_TARGET, DRAFT }
+    private enum class Entry { CHAT_NAME, TARGET, ADD_TARGET, DRAFT, QUERY, MESSAGE }
     private var entry: Entry? = null
     private val choosingRecipient get() = message != null && stepIndex == 0
     private val typing get() = message != null && stepIndex == 1 && stepIndex < targets.size && !intermediate
     private val sending get() = message?.draftOnly == false && stepIndex == 2 && !intermediate
     private val searchField get() = search != null && stepIndex == 1 && !intermediate
     private val searchResult get() = search?.selectResult == true && stepIndex == 2 && !intermediate
-    private val needsField get() = typing || searchField
+    private val replacingTextSource get() = (replacingNode as? ScreenMLNode)?.recordedTextSource != null
+    private val repairStep get() = replacingNode as? ScreenMLNode
+    private val canCaptureImage get() = !replacingTextSource && !replacingField &&
+        repairStep?.recordedMessage == null && repairStep?.reopenSearch == null
+    private val replacingField get() = replacingNode is InputNode || (replacingNode as? ScreenMLNode)?.let {
+        it.recordedMessage?.send == false || it.recordedSearchQuery != null
+    } == true
+    private val needsField get() = typing || searchField || replacingField
     private val hint get() = if (assistant == null) manualHint else if (choosingRecipient && recipient.isNotBlank()) recipient
         else targets.getOrNull(stepIndex).orEmpty()
     private val nextHint get() = if (intermediate) hint else targets.getOrNull(stepIndex + 1)
@@ -119,7 +147,7 @@ internal class RecorderOverlay(
         setPadding(dp(8), dp(6), dp(8), dp(6))
         setBackgroundColor(Color.rgb(32, 39, 47))
     }
-    private val scroll = ScrollView(service).apply { addView(panel) }
+    private val scroll = ScrollView(service).apply { addView(panel); isVerticalScrollBarEnabled = true; isScrollbarFadingEnabled = false }
     private val displays = service.getSystemService(DisplayManager::class.java)
     @Suppress("DEPRECATION")
     private fun displayGeometry(): Triple<Int, Int, Int> {
@@ -137,12 +165,14 @@ internal class RecorderOverlay(
             if (geometry == updated) return
             geometry = updated
             requestingGrant = false
+            approvedImageJson = null
+            retryImage = false
             cropAfterGrant = null
             if (capture != null) {
                 capture = null
                 service.stopService(Intent(service, RecorderProjectionService::class.java))
             }
-            reset("Display changed. Find the target again.")
+            reset(service.getString(R.string.flow_recorder_display_changed_find_the_target_again))
         }
     }
 
@@ -192,24 +222,91 @@ internal class RecorderOverlay(
         render()
     }
 
-    fun onAppOpened() {
-        if (assistant == null) return
-        if (plan != null) { work { awaitTarget(); plan.inspect() }; return }
-        if (targets.isEmpty()) {
-            status = "The app is set as Start. Your flow is ready to review."
-            render()
-        } else if (choosingRecipient && recipient.isBlank()) {
-            status = "Which chat should I open? Enter the name or choose a visible chat."
-            render()
-        } else findWithModel(waitForLaunch = true)
+    // Permission and picker activities sometimes return to our editor while the target
+    // is in picture-in-picture. A transient resume is not a request to finish recording.
+    fun onEditorResumed(activity: android.app.Activity?): Boolean {
+        if (!requestingGrant && !editorOpen && !capturingImage && !retryImage) return false
+        if (activity != null && !restoreRequested && android.os.Build.VERSION.SDK_INT >= 26 &&
+            service.windows.any { it.isInPictureInPictureMode && it.root?.packageName?.toString() == pkg }) {
+            val intent = activity.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                restoreRequested = true
+                // Only restore the approved app, then re-read its window before any capture.
+                runCatching { activity.startActivity(intent) }
+            }
+        }
+        return true
+    }
+
+    fun onAppOpened(commit: () -> Unit) {
+        launchCommit = commit
+        verifyLaunch()
+    }
+
+    private fun verifyLaunch() = work {
+        status = service.getString(R.string.flow_recorder_waiting_for_the_selected_app)
+        render()
+        awaitTarget()
+        requireNotNull(launchCommit).invoke()
+        launchCommit = null
+        launchVerified = true
+        status = ""
+        when {
+            assistant == null -> Unit
+            plan != null -> plan.inspect()
+            targets.isEmpty() -> status = service.getString(R.string.flow_recorder_start_is_set_add_a_step)
+            choosingRecipient && recipient.isBlank() -> status = service.getString(R.string.flow_recorder_which_chat_should_i_open_enter)
+            else -> searchScreen(waitForLaunch = true)
+        }
     }
 
     private suspend fun awaitTarget() = RecorderWindow.awaitForeground(pkg)
 
     private fun findWithModel(waitForLaunch: Boolean = false) = work { searchScreen(waitForLaunch) }
 
+    private fun removePending() {
+        onRemoveLast()
+        approvalCount--
+        pendingNode = null
+        pending = false
+        attempted = false
+        focusImageId = null
+        fieldWasFocused = false
+        if (typing) recordedField = null
+        lastSavedStep = null
+        lastElement = null
+        recoveryAdded = false
+        dismissedControls = emptySet()
+        clearSelection()
+    }
+
+    private suspend fun trySavedStep(approved: Pair<FlowNode, WindowStamp>) {
+        val (node, stamp) = approved
+        if (assistant != null) {
+            // Saving the last proposal advances the cursor. Keep the same committed
+            // node pending if dispatch fails so Retry cannot add a second copy.
+            if (!pending) stepIndex--
+            pending = true
+            pendingNode = node
+            continueGuidance(approved)
+        } else {
+            saved = null
+            attempted = true
+            pendingNode = node
+            when (val result = testStep(node, stamp, hidePanel())) {
+                is NodeResult.Failure -> error(result.reason)
+                is NodeResult.NoImageMatch -> error("The selected image was not found.")
+                else -> Unit
+            }
+            pendingNode = null
+            attempted = false
+        }
+        status = service.getString(R.string.flow_recorder_action_sent_check_the_app_to)
+    }
+
     private suspend fun continueGuidance(approved: Pair<FlowNode, WindowStamp>?) {
         if (approved != null) {
+            attempted = true
             clearSelection()
             val after = hidePanel()
             val result = testStep(approved.first, approved.second, after)
@@ -223,6 +320,7 @@ internal class RecorderOverlay(
             }
         }
         pending = false
+        attempted = false
         pendingNode = null
         if (!intermediate) { stepIndex++; fieldWasFocused = false }
         intermediate = false
@@ -230,7 +328,7 @@ internal class RecorderOverlay(
         clearSelection()
         if (stepIndex < targets.size) {
             searchScreen(waitForLaunch = true)
-        } else status = "Your recorded steps are ready to review."
+        } else status = service.getString(R.string.flow_recorder_your_recorded_steps_are_ready_to)
     }
 
     private suspend fun searchScreen(waitForLaunch: Boolean = false) {
@@ -254,40 +352,39 @@ internal class RecorderOverlay(
             snapshot = scan
             if (search != null && stepIndex == 0 && !intermediate && scan.fields.any { it.isSearchBox() }) {
                 stepIndex++
-                status = "The search field is already open."
+                status = service.getString(R.string.flow_recorder_the_search_field_is_already_open)
             }
             if (needsField && fieldWasFocused) {
                 val field = scan.fieldAfterImageTap()
                 if (field != null && field.selector !in dismissedControls) {
                     selected = field
                     previewTap = true
-                    status = "The image tap focused this field. Review the text to enter."
+                    status = service.getString(R.string.flow_recorder_the_image_tap_focused_this_field)
                     return
                 }
                 if (field == null) {
-                    status = "Android didn’t expose a focused input after the tap. Open its keyboard or choose the field in Screen Understanding."
+                    status = service.getString(R.string.flow_recorder_android_didnt_expose_a_focused_input)
                     return
                 }
             }
             if (searchResult) {
+                val request = requireNotNull(search)
                 fun results() = candidates.filter { !it.isTextField && requireNotNull(search).matchesResult(it.selector) &&
                     it.selector !in dismissedControls }
                 var matches = results()
                 val initiallyMissing = matches.isEmpty()
                 val deadline = SystemClock.elapsedRealtime() + 6000L
-                while (matches.isEmpty() && waitForLaunch && SystemClock.elapsedRealtime() < deadline) {
+                while (matches.isEmpty() && request.rule != ResultRule.ORGANIC && waitForLaunch && SystemClock.elapsedRealtime() < deadline) {
                     delay(400)
                     snapshot = RecorderWindow.scan(pkg)
                     matches = results()
                 }
                 resultAppearedAfterRetry = initiallyMissing && matches.isNotEmpty()
-                matchingChoices = matches.takeIf { it.isNotEmpty() }
-                selected = matches.singleOrNull()
-                previewTap = selected != null
-                status = when (matches.size) {
-                    0 -> "I couldn’t find a result matching “${search?.query}” yet. Retry after results load or show me a result."
-                    1 -> "I found “${matches.single().selector.title}”. Save this result or add a condition for replay."
-                    else -> "Which result should the flow open for “${search?.query}”?"
+                matchingChoices = matches
+                status = when {
+                    request.rule != ResultRule.ANY -> request.rule.instruction
+                    matches.isEmpty() -> "I couldn’t find a result matching “${request.query}” yet. Retry after results load or show me a result."
+                    else -> "Which result should the flow open for “${request.query}”?"
                 }
                 return
             }
@@ -302,7 +399,7 @@ internal class RecorderOverlay(
                     suggestedHome = true
                     selected = home
                     previewTap = true
-                    status = "I can see Home here. Shall we open it and look for Search there?"
+                    status = service.getString(R.string.flow_recorder_i_can_see_home_here_shall)
                     return
                 }
             }
@@ -314,7 +411,7 @@ internal class RecorderOverlay(
                 }
                 previewedRecipient = null
                 if (recipient.isBlank()) {
-                    status = "Which chat should I open? Enter the name or choose a visible chat."
+                    status = service.getString(R.string.flow_recorder_which_chat_should_i_open_enter)
                     return
                 }
                 val matches = available.filter { it.rowName?.let { name -> RecorderHints.nameMatches(recipient, name) } == true }
@@ -359,7 +456,9 @@ internal class RecorderOverlay(
                 it.copy(label = it.label.take(72), role = it.role.take(32), parent = it.parent.take(40), resource = it.resource.take(40))
             }.toList()
             val namedField = if (searchField) available.filter { it.isSearchBox() }.singleOrNull() else null
-            val index = exact.singleOrNull()?.id ?: if (learned == null && namedField == null) guide.locate(hint, options) else null
+            val index = exact.singleOrNull()?.id ?: if (learned == null && namedField == null) {
+                guide.locate(hint, options)?.takeIf { dismissedControls.isEmpty() || allOptions[it].supportsName(hint) }
+            } else null
             if (navigation != null) {
                 val result = when {
                     learned != null -> "remembered"
@@ -369,14 +468,13 @@ internal class RecorderOverlay(
                 }
                 android.util.Log.d("RecorderGuide", "Navigation step ${stepIndex + 1}/${targets.size}: $result (visible=${available.size}, shortlist=${options.size})")
             }
-            RecorderWindow.verify(pkg, scan.stamp)
             val onlyField = namedField ?: if (typing && scan.titles.isNotEmpty()) available.singleOrNull() else null
             if (index == null && learned == null && onlyField == null) {
                 status = if (dismissedControls.isNotEmpty()) "I couldn’t verify another match for $hint. Can you show me the right one?"
                     else "I couldn’t find $hint among the visible controls. Can you show me where it is?"
             } else {
                 val proposal = learned ?: index?.let(candidates::get) ?: requireNotNull(onlyField)
-                val fresh = RecorderWindow.scan(pkg, scan.stamp, recipient.takeIf { typing || sending })
+                val fresh = RecorderWindow.reviewedScan(pkg, scan.stamp, recipient.takeIf { typing || sending })
                 snapshot = fresh
                 if (learned != null) check(RecorderCorrections.match(service, pkg, hint, this.candidates) != null) {
                     "The remembered control is no longer unique. Show me which one to use."
@@ -399,7 +497,7 @@ internal class RecorderOverlay(
     override fun onServiceDisconnected() { finish() }
 
     override fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {
-        if (editorOpen || branchEditor != null || manualStep != null || configuredStepPending) return
+        if (editorOpen || requestingGrant || capturingImage || retryImage || branchEditor != null || manualStep != null || configuredStepPending || entry != null) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName != service.packageName &&
             (snapshot != null || saved != null)) reset(if (pending)
                 "The screen changed. If you completed this step, continue so I can check the new screen."
@@ -408,6 +506,7 @@ internal class RecorderOverlay(
 
     private fun clearSelection() {
         savedBounds = null
+        rejecting = false
         matchingChoices = null
         openChat = null
         rememberControl = false
@@ -449,10 +548,23 @@ internal class RecorderOverlay(
 
     private fun finish() { close(); onFinish() }
 
+    private fun reviewChoices() {
+        if (approvalCount > 0) {
+            label("$approvalCount approved " + if (approvalCount == 1) "step" else "steps")
+            label(when {
+                pending || plan?.pending == true -> service.getString(R.string.flow_recorder_a_saved_step_still_needs_checking)
+                else -> service.getString(R.string.flow_recorder_review_the_connections_and_test_the)
+            })
+            button(service.getString(R.string.flow_recorder_save_and_review_flow)) { work { onSaveReview(); finish() } }
+        }
+        button(service.getString(R.string.flow_recorder_finish_review_graph), allowWhileBusy = searching) { finish() }
+    }
+
     private fun work(block: suspend () -> Unit) {
         if (job?.isActive == true) return
         // Assign the job before executing even a synchronous action.
         val task = scope.launch(start = CoroutineStart.LAZY) {
+            // Do not retry an action on an exception. Only the user can approve a new dispatch.
             try { block() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (branchEditor == null) clearSelection(); status = e.message ?: "Try a fresh scan." }
@@ -478,6 +590,7 @@ internal class RecorderOverlay(
         text = value
         setTextColor(Color.WHITE)
         textSize = 15f
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         panel.addView(this)
     }
 
@@ -494,6 +607,7 @@ internal class RecorderOverlay(
 
     private suspend fun pickElement(stamp: WindowStamp, options: List<Pair<String, Rect>>): Int? {
         check(options.isNotEmpty()) { "This app exposes no matching elements here. Try an image target or open the intended screen." }
+        restoreRequested = false
         editorOpen = true
         try {
             hidePanel()
@@ -513,6 +627,17 @@ internal class RecorderOverlay(
     private fun chooseOnScreen(asIntermediate: Boolean = false) = work { selectElement(asIntermediate) }
 
     private suspend fun selectElement(asIntermediate: Boolean) {
+        if (replacingTextSource) {
+            val before = RecorderWindow.scan(pkg, readText = true)
+            val index = pickElement(before.stamp, before.texts.map { it.text to it.bounds }) ?: return
+            val picked = before.texts[index]
+            val source = before.sourceFor(picked)
+            val fresh = RecorderWindow.scan(pkg, readText = true)
+            check(fresh.textAt(source)?.text == picked.text) { "The selected text changed. Pick it again." }
+            replacementSource = requireNotNull(repairStep).copy(recordedTextSource = source)
+            status = "Replace the text source with “${picked.text.take(100)}”?"
+            return
+        }
         val oldChoice = selected
         val oldIntermediate = intermediate
         intermediate = asIntermediate
@@ -520,7 +645,8 @@ internal class RecorderOverlay(
         val chat = recipient.takeIf { typing || sending }
         val current = RecorderWindow.scan(pkg, chatTitle = chat)
         val options = if (needsField) current.fields else current.controls.filter {
-            !sending || it.selector.sendControl() != SendControl.INCOMING
+            (!sending || it.selector.sendControl() != SendControl.INCOMING) &&
+                (!searchResult || !it.isTextField && requireNotNull(search).eligibleResult(it.selector))
         }
         snapshot = current
         val choice = pickElement(current.stamp, options.map { (it.rowName.takeIf { choosingRecipient && !asIntermediate } ?: it.selector.title) to it.bounds })
@@ -531,7 +657,7 @@ internal class RecorderOverlay(
             selected = oldChoice?.let { if (needsField) fresh.field(it.selector) else fresh.matchingControls(it.selector).singleOrNull() }
             saved = saved?.let { it.first to fresh.stamp }
             if (saved != null && selected == null) snapshot = null
-            status = "Selection cancelled."
+            status = service.getString(R.string.flow_recorder_selection_cancelled)
             return
         }
         clearSelection()
@@ -559,7 +685,8 @@ internal class RecorderOverlay(
     }
 
     private fun selectorFor(control: RecorderControl) =
-        if (choosingRecipient && !intermediate) control.rowSelector() ?: control.selector else control.selector
+        if ((choosingRecipient && !intermediate) || repairStep?.recordedSelector?.chatRowName != null)
+            control.rowSelector() ?: control.selector else control.selector
 
     private suspend fun confirmRecipient(control: RecorderControl, scan: RecorderSnapshot) {
         val target = selectorFor(control)
@@ -585,12 +712,22 @@ internal class RecorderOverlay(
         val input = EditText(service).apply {
             setSingleLine()
             hint = when {
+                mode == Entry.QUERY -> service.getString(R.string.flow_recorder_search_query)
+                mode == Entry.MESSAGE -> "Message text"
                 mode == Entry.DRAFT -> "Draft text for $recipient"
                 mode == Entry.CHAT_NAME && choosingRecipient -> "Full or partial chat name"
                 mode == Entry.CHAT_NAME -> "Displayed chat title"
                 else -> "Visible control to find"
             }
-            setText(when (mode) { Entry.CHAT_NAME -> recipient; Entry.TARGET -> this@RecorderOverlay.hint; else -> "" })
+            setText(entryDraft ?: when (mode) {
+                Entry.CHAT_NAME -> recipient
+                Entry.QUERY -> this@RecorderOverlay.search?.query.orEmpty()
+                Entry.MESSAGE -> messageText
+                Entry.TARGET -> this@RecorderOverlay.hint
+                else -> ""
+            })
+            setSelection(text.length)
+            doAfterTextChanged { entryDraft = it?.toString() }
             setTextColor(Color.WHITE)
             setHintTextColor(Color.LTGRAY)
         }
@@ -604,21 +741,30 @@ internal class RecorderOverlay(
         }
         fun closeInput() {
             entry = null
+            entryDraft = null
             service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 .hideSoftInputFromWindow(input.windowToken, 0)
         }
         button(when (mode) {
-            Entry.CHAT_NAME -> "Use this name"
-            Entry.DRAFT -> "Find the message field"
-            else -> "Use this target"
+            Entry.QUERY, Entry.MESSAGE -> service.getString(R.string.flow_recorder_review_text)
+            Entry.CHAT_NAME -> service.getString(R.string.flow_recorder_use_this_name)
+            Entry.DRAFT -> service.getString(R.string.flow_recorder_find_the_message_field)
+            else -> service.getString(R.string.flow_recorder_use_this_target)
         }) {
-            val name = input.text.toString().trim()
+            val name = if (mode == Entry.MESSAGE) input.text.toString() else input.text.toString().trim()
+            val limit = when (mode) { Entry.QUERY -> 200; Entry.MESSAGE -> 2000; else -> 120 }
             val draft = if (mode == Entry.DRAFT) draftReply(name) else null
             if (mode == Entry.DRAFT && draft == null) {
-                input.error = "Enter the draft or quote the words to type."
-            } else if (draft != null || name.length in 1..120) {
+                input.error = service.getString(R.string.flow_recorder_enter_the_draft_or_quote_the)
+            } else if (draft != null || name.isNotBlank() && name.length <= limit) {
                 closeInput()
                 when (mode) {
+                    Entry.QUERY -> {
+                        search = requireNotNull(search).copy(query = name)
+                        targets.clear()
+                        targets.addAll(requireNotNull(search).targets)
+                    }
+                    Entry.MESSAGE -> messageText = name
                     Entry.CHAT_NAME -> { previewedRecipient = null; recipient = name }
                     Entry.TARGET -> targets[stepIndex] = name
                     Entry.ADD_TARGET, Entry.DRAFT -> {
@@ -633,9 +779,9 @@ internal class RecorderOverlay(
                 dismissedControls = emptySet()
                 if (pending) { status = "Complete the saved step to look for $nextHint."; render() }
                 else findWithModel(waitForLaunch = true)
-            } else input.error = "Enter 1–120 characters."
+            } else input.error = "Enter 1–$limit characters."
         }
-        button("Cancel") { closeInput(); render() }
+        button(service.getString(R.string.flow_recorder_cancel)) { closeInput(); render() }
     }
 
     private fun attachPanel() {
@@ -660,42 +806,82 @@ internal class RecorderOverlay(
         renderVersion++
         panel.removeAllViews()
         removeHighlight()
+        if (!launchVerified) {
+            label(status.ifBlank { "Opening the selected app…" })
+            if (job == null && launchCommit != null) button(service.getString(R.string.flow_recorder_check_app_again)) { verifyLaunch() }
+            button(service.getString(R.string.flow_recorder_cancel_recording), allowWhileBusy = true) { finish() }
+            sizePanel()
+            return
+        }
+        replacementSource?.let { replacement ->
+            label(status)
+            button(service.getString(R.string.flow_recorder_save_text_source)) { work {
+                val fresh = RecorderWindow.scan(pkg, readText = true)
+                check(fresh.textAt(requireNotNull(replacement.recordedTextSource)) != null) { "Choose the source again." }
+                appendReviewed(replacement)
+                replacementSource = null
+                finish()
+            } }
+            button(service.getString(R.string.flow_recorder_choose_again)) { replacementSource = null; chooseOnScreen() }
+            button(service.getString(R.string.flow_recorder_cancel)) { replacementSource = null; reset("") }
+            sizePanel()
+            return
+        }
+        if (retryImage) {
+            label(status)
+            label(service.getString(R.string.flow_recorder_restore_the_selected_app_to_full))
+            val retryLabel = if (approvedImageJson == null) R.string.flow_recorder_retry_image_capture else R.string.flow_recorder_resume_crop
+            button(service.getString(retryLabel)) { work { captureApprovedImage() } }
+            button(service.getString(R.string.flow_recorder_cancel_capture)) {
+                retryImage = false
+                cropAfterGrant = null
+                approvedImageJson = null
+                reset(service.getString(R.string.flow_recorder_choose_a_target_again))
+            }
+            button(service.getString(R.string.flow_recorder_finish_review_graph)) { finish() }
+            sizePanel()
+            return
+        }
         branchEditor?.let { drawBranch(it); sizePanel(); return }
         manualStep?.let { node ->
-            label("Use “${node.label}” for this step?")
-            button(if (node is LaunchAppNode) "Save and open app" else "Save node") {
+            label("Where should “${node.label}” go?" + if (node is LaunchAppNode) " Saving opens the app." else "")
+            if (status.isNotBlank()) label(status)
+            fun saveNode(replace: Boolean) {
                 work {
                     if (node is LaunchAppNode) {
+                        RecorderWindow.requireEligible(node.appPackageName)
                         val intent = checkNotNull(service.packageManager.getLaunchIntentForPackage(node.appPackageName))
                         service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         RecorderWindow.awaitForeground(node.appPackageName)
                     }
-                    if (plan != null) plan.acceptConfigured(node) else {
+                    if (plan != null) plan.acceptConfigured(node, replace) else {
                         appendReviewed(node)
                         if (node is LaunchAppNode) pkg = node.appPackageName
-                        if (!intermediate && message == null && stepIndex < targets.size) stepIndex++
+                        if (replace && !intermediate && message == null && stepIndex < targets.size) stepIndex++
                         intermediate = false
                     }
                     manualStep = null
                     clearSelection()
                     dismissedControls = emptySet()
                     configuredStepPending = true
-                    status = "Node saved. Continue when the app shows the screen for the next step."
+                    status = service.getString(R.string.flow_recorder_node_saved_continue_when_the_app)
                 }
             }
-            button("Choose again") { work { manualStep = chooseNativeNode() } }
-            button("Cancel") { manualStep = null; render() }
+            button(service.getString(R.string.flow_recorder_insert_before_this_step)) { saveNode(false) }
+            if (message == null && !intermediate) button(service.getString(R.string.flow_recorder_replace_this_step)) { saveNode(true) }
+            button(service.getString(R.string.flow_recorder_choose_again)) { work { manualStep = chooseNativeNode() } }
+            button(service.getString(R.string.flow_recorder_cancel)) { manualStep = null; render() }
             sizePanel()
             return
         }
         if (configuredStepPending) {
             label(status)
-            button("Continue on this screen") { work {
+            button(service.getString(R.string.flow_recorder_continue_on_this_screen)) { work {
                 configuredStepPending = false
                 status = ""
                 if (plan != null) plan.inspect() else if (assistant != null && stepIndex < targets.size) searchScreen()
             } }
-            button("Finish · review graph") { finish() }
+            button(service.getString(R.string.flow_recorder_finish_review_graph)) { finish() }
             sizePanel()
             return
         }
@@ -707,7 +893,7 @@ internal class RecorderOverlay(
         if (finalElement != null) {
             val name = requireNotNull(finalElement.conditionTarget)
             if (recoveryAdded) {
-                label("Condition added. You can edit its connection and destination on the graph.")
+                label(service.getString(R.string.flow_recorder_condition_added_you_can_edit_its))
             } else {
                 label("Add a condition for “$name”?")
                 label(when (suggestedRecovery) {
@@ -715,75 +901,105 @@ internal class RecorderOverlay(
                     MissingTargetAction.WAIT -> if (resultAppearedAfterRetry) "This element appeared after a recheck. Wait and try again if it’s missing?"
                         else "If this element is missing on replay, you can wait or swipe and check again."
                 })
-                button("Add condition") {
+                button(service.getString(R.string.flow_recorder_add_condition)) {
                     editCondition(name, suggestedRecovery, finalElement.id) { rule ->
                         lastElement = onConditionChange(finalElement, rule)
                         recoveryAdded = true
-                        status = "Condition saved."
+                        status = service.getString(R.string.flow_recorder_condition_saved)
                     }
                 }
             }
-            button("Finish · review graph") { finish() }
+            reviewChoices()
         }
-        if (!complete && assistant != null && lastElement != null && lastSavedStep?.id == lastElement?.id && !recoveryAdded) {
-            val source = requireNotNull(lastElement)
-            button("Add condition to " + source.label) {
-                editCondition(requireNotNull(source.conditionTarget), suggestedRecovery, source.id) { rule ->
-                    lastElement = onConditionChange(source, rule)
-                    recoveryAdded = true
-                    status = "Condition saved."
-                }
-            }
-        }
-        if (assistant != null && stepIndex < targets.size) label("Current step · $hint")
+        if (assistant != null && plan == null && stepIndex in targets.indices)
+            label(service.getString(R.string.flow_recorder_current_step, stepIndex + 1, targets.size, hint))
         if (status.isNotEmpty()) label(status)
         val scan = snapshot
         val chosen = selected
-        if (!complete && assistant != null && !pending && !searching && entry == null) {
-            button("Choose a Flow Builder node") { work {
-                val live = plan?.canPickElement ?: (hint.isNotBlank() && !sending)
-                val node = chooseNativeNode(live) ?: return@work
-                when {
-                    live && node is ScreenMLNode && plan != null -> plan.selectOnScreen()
-                    // Stay in the same job so the orb stays off screen between the two editors.
-                    live && node is ScreenMLNode -> selectElement(intermediate)
-                    live && node is VisualTriggerNode -> requestImage(plan?.proposedControl ?: selected, null)
-                    else -> manualStep = node
+        fun moreOptions() {
+            if (!complete && entry == null && !searching && assistant != null && lastElement != null && lastSavedStep?.id == lastElement?.id && !recoveryAdded) {
+                val source = requireNotNull(lastElement)
+                button("Add condition to " + source.label) {
+                    editCondition(requireNotNull(source.conditionTarget), suggestedRecovery, source.id) { rule ->
+                        lastElement = onConditionChange(source, rule)
+                        recoveryAdded = true
+                        status = service.getString(R.string.flow_recorder_condition_saved)
+                    }
                 }
-            } }
+            }
+            if (!complete && plan?.pending != true && assistant != null && !pending && !searching && entry == null) {
+                button(service.getString(R.string.flow_recorder_choose_a_flow_builder_node)) { work {
+                    val live = plan?.canPickElement ?: (hint.isNotBlank() && !sending)
+                    val node = chooseNativeNode(live) ?: return@work
+                    when {
+                        live && node is ScreenMLNode && plan != null -> plan.selectOnScreen()
+                        // Stay in the same job so the orb stays off screen between the two editors.
+                        live && node is ScreenMLNode -> selectElement(intermediate)
+                        live && node is VisualTriggerNode -> requestImage(plan?.proposedControl ?: selected, null)
+                        else -> manualStep = node
+                    }
+                } }
+            }
         }
         if (plan != null) {
             plan.draw({ label(it) }, { title, action -> button(title) { status = ""; work(action) } },
                 ::imageButton,
-                { title, save -> button("Add condition") { editCondition(title, save = save) } })
-            if (finalElement == null) button("Finish · review graph") { finish() }
-            button("Move assistant") { atTop = !atTop; atRight = !atRight; render() }
+                { title, save -> button(service.getString(R.string.flow_recorder_add_condition)) { editCondition(title, save = save) } })
+            plan.proposedBounds?.let { highlight(it) }
+            moreOptions()
+            if (finalElement == null) reviewChoices()
+            button(service.getString(R.string.flow_recorder_move_assistant)) { atTop = !atTop; atRight = !atRight; render() }
             sizePanel()
             return
         }
         when {
             entry != null -> enterTarget(requireNotNull(entry))
-            searching -> button("Cancel search", allowWhileBusy = true) { reset("Search cancelled.") }
+            rejecting && chosen != null -> {
+                label(service.getString(R.string.flow_recorder_what_would_you_like_to_change))
+                button(service.getString(R.string.flow_recorder_wrong_control_look_again)) { reject(chosen) }
+                if (searchField || typing) editTextButton()
+                button(service.getString(R.string.flow_recorder_try_again_on_this_screen)) { dismissedControls = emptySet(); findWithModel() }
+                button(service.getString(R.string.flow_recorder_show_me_where_it_is)) { rejecting = false; chooseOnScreen(intermediate) }
+                if (message == null && !intermediate) button(service.getString(R.string.flow_recorder_skip_this_step)) { work {
+                    clearSelection()
+                    dismissedControls = emptySet()
+                    stepIndex++
+                    if (stepIndex < targets.size) searchScreen() else status = service.getString(R.string.flow_recorder_step_skipped_review_the_remaining_flow)
+                } }
+                button(service.getString(R.string.flow_recorder_go_back)) { rejecting = false; render() }
+                button(service.getString(R.string.flow_recorder_stop_and_review)) { finish() }
+                sizePanel()
+                return
+            }
+            searching -> button(service.getString(R.string.flow_recorder_cancel_search), allowWhileBusy = true) { reset(service.getString(R.string.flow_recorder_search_cancelled)) }
             pending -> {
                 val next = nextHint.orEmpty()
                 saved?.let { approved ->
-                    button(if (searchField) "Submit the search and find results" else if (typing) "Enter the text and find $next" else "Test this tap and find $next") {
+                    button(when {
+                        approved.first is VisualTriggerNode -> "Run image actions and find $next"
+                        searchField -> service.getString(R.string.flow_recorder_submit_the_search_and_find_results)
+                        typing -> "Enter the text and find $next"
+                        else -> "Test this tap and find $next"
+                    }) {
                         work { continueGuidance(approved) }
                     }
                 }
                 if (saved == null) pendingNode?.let { node ->
-                    button("Retry this step on this screen") {
+                    button(service.getString(R.string.flow_recorder_retry_this_step_on_this_screen)) {
                         work { continueGuidance(node to RecorderWindow.stamp(pkg)) }
                     }
                 }
-                if (!searchField) button("I completed this step · continue") { work { continueGuidance(null) } }
+                if (attempted) label(service.getString(R.string.flow_recorder_check_the_app_before_retrying_the))
+                button(service.getString(R.string.flow_recorder_i_completed_this_step_continue)) { work { continueGuidance(null) } }
+                button(service.getString(R.string.flow_recorder_replace_this_step)) { work { removePending(); searchScreen(waitForLaunch = true) } }
+                button(service.getString(R.string.flow_recorder_remove_this_step)) { work { removePending(); status = service.getString(R.string.flow_recorder_step_removed_choose_another_target_or) } }
             }
             openChat != null && scan != null -> {
                 val title = requireNotNull(openChat)
                 val row = previewedRecipient?.takeIf { it.chatRowName.equals(title.label, true) }
                 label(if (row != null) "Save the previously previewed chat tap for replay."
                     else "Continue from this chat. Replay must reach it before entering text.")
-                button(if (row != null) "Save chat step and continue" else "Yes, use this open chat") {
+                button(if (row != null) service.getString(R.string.flow_recorder_save_chat_step_and_continue) else service.getString(R.string.flow_recorder_yes_use_this_open_chat)) {
                     work {
                         val fresh = RecorderWindow.scan(pkg, scan.stamp, discoverChat = true)
                         check(fresh.openChat(title.label) == title) { "The open chat changed. Check it again." }
@@ -794,12 +1010,15 @@ internal class RecorderOverlay(
                         continueGuidance(null)
                     }
                 }
-                button("Choose a different chat") { chooseOnScreen() }
+                button(service.getString(R.string.flow_recorder_choose_a_different_chat)) { chooseOnScreen() }
             }
             chosen != null && scan != null -> {
                 highlight(chosen.bounds)
                 label(detail(chosen, scan.stamp))
-                if (!previewTap) button(if (assistant != null && !browse) "Yes, use this control" else "Tap") {
+                if (assistant != null && (searchField || typing)) {
+                    label(if (searchField) "Enter “${search?.query}” and submit?" else "Enter “$messageText” here?")
+                }
+                if (!previewTap) button(if (assistant != null && !browse) "Yes, use this control" else service.getString(R.string.flow_recorder_tap)) {
                     userIdentified = true
                     previewTap = true
                     status = ""
@@ -810,82 +1029,107 @@ internal class RecorderOverlay(
                     val unique = if (needsField) scan.field(target) != null && (target.identifiable || target.requiresFocus)
                         else target.identifiable && scan.matchingControls(target).size == 1
                     if (unique && choosingRecipient && !intermediate && chosen.rowName != null)
-                        button("Yes, open this chat") { work { confirmRecipient(chosen, scan) } }
-                    if (unique && assistant != null && !needsField && !sending) {
-                        button("Save step") { work { saveSelector(chosen, scan) } }
-                        button("Add condition") { editCondition(target.title) { rule -> saveSelector(chosen, scan, rule) } }
-                    }
-                    if (!unique) label("Choose a control with a unique label or ID.")
-                    else if (assistant == null) button("Save UI element") { work { saveSelector(chosen, scan) } }
-                    else button(if (needsField) "Preview text entry" else "UI element · preview") { selectorPreview(chosen, scan) }
-                    if (message == null || typing || intermediate) imageButton(chosen, scan.stamp)
-                }
-                if (assistant != null && !browse) button("That’s not it · look again") {
-                    dismissedControls = dismissedControls + chosen.selector
-                    if (search != null && stepIndex == 0) intermediate = false
-                    findWithModel()
-                } else button("Reject and choose another") {
+                        button(service.getString(R.string.flow_recorder_yes_open_this_chat)) { work { confirmRecipient(chosen, scan) } }
+                    if (!unique) label(service.getString(R.string.flow_recorder_choose_a_control_with_a_unique))
+                    else if (assistant == null) button(service.getString(R.string.flow_recorder_save_ui_element)) { work { saveSelector(chosen, scan) } }
+                    else button(if (needsField) service.getString(R.string.flow_recorder_preview_text_entry) else service.getString(R.string.flow_recorder_ui_element_preview)) { selectorPreview(chosen, scan) }
                     if (assistant != null) {
-                        dismissedControls = dismissedControls + chosen.selector
-                        findWithModel()
-                    } else { previewTap = false; selected = null; render() }
+                        button(service.getString(R.string.flow_recorder_no_change_this_step)) { rejecting = true; render() }
+                        if (searchField || typing) editTextButton()
+                    }
+                    if (message == null || typing || intermediate) imageButton(chosen, scan.stamp)
+                    if (unique && assistant != null && !needsField && !sending)
+                        button(service.getString(R.string.flow_recorder_add_condition)) { editCondition(target.title) { rule -> saveSelector(chosen, scan, rule) } }
                 }
+                if (assistant != null) button(if (browse) service.getString(R.string.flow_recorder_reject_and_choose_another) else service.getString(R.string.flow_recorder_thats_not_it_look_again)) { reject(chosen) }
+                else button(service.getString(R.string.flow_recorder_reject_and_choose_another)) { previewTap = false; selected = null; render() }
             }
             scan != null && (assistant == null || browse || matchingChoices != null) -> {
-                button(if (assistant == null) "Open Screen Understanding" else "Select in Screen Understanding") { chooseOnScreen(intermediate) }
+                matchingChoices?.takeIf { searchResult || it.size > 1 }?.take(5)?.forEach { option ->
+                    button(detail(option, scan.stamp)) { work {
+                        val fresh = RecorderWindow.reviewedScan(pkg, scan.stamp, recipient.takeIf { typing || sending })
+                        val found = fresh.matchingControls(selectorFor(option)).singleOrNull()
+                        checkNotNull(found) { "That match changed or is ambiguous. Try an image." }
+                        snapshot = fresh
+                        if (choosingRecipient) proposeRecipient(found) else {
+                            selected = found
+                            status = "Use “${found.selector.title}” for this step?"
+                            previewTap = true
+                        }
+                        userIdentified = true
+                    } }
+                }
+                if (matchingChoices != null) label(service.getString(R.string.flow_recorder_show_all_controls_or_select_manually))
+                button(if (assistant == null) service.getString(R.string.flow_recorder_open_screen_understanding) else service.getString(R.string.flow_recorder_select_in_screen_understanding)) { chooseOnScreen(intermediate) }
                 if (message == null || typing || intermediate) imageButton(null, scan.stamp)
             }
             else -> {
                 saved?.takeUnless { message != null && stepIndex >= targets.size }?.let { approved ->
-                    val (node, stamp) = approved
-                    button("Test this tap") {
-                        saved = null
-                        work {
-                            render()
-                            val after = hidePanel()
-                            val result = testStep(node, stamp, after)
-                            if (result == NodeResult.Success) pendingNode = null
-                            status = when (result) {
-                                is NodeResult.Failure -> result.reason
-                                is NodeResult.NoImageMatch -> "The selected image was not found."
-                                else -> "Tap completed."
-                            }
-                        }
+                    val node = approved.first
+                    val effect = when (node) {
+                        is InputNode -> if (node.submitAfterInput) service.getString(R.string.flow_recorder_enter_text_and_submit_search) else service.getString(R.string.flow_recorder_enter_the_saved_text)
+                        is VisualTriggerNode -> service.getString(R.string.flow_recorder_run_saved_image_actions)
+                        else -> service.getString(R.string.flow_recorder_test_this_tap)
+                    }
+                    button(effect) { work { trySavedStep(approved) } }
+                }
+                if (assistant == null && attempted) pendingNode?.let { failed ->
+                    label(service.getString(R.string.flow_recorder_check_the_app_before_retrying_the))
+                    button(service.getString(R.string.flow_recorder_retry_this_step_on_this_screen)) {
+                        work { trySavedStep(failed to RecorderWindow.stamp(pkg)) }
+                    }
+                    button(service.getString(R.string.flow_recorder_remove_this_step)) {
+                        work { removePending(); status = service.getString(R.string.flow_recorder_step_removed_choose_another_target_or) }
                     }
                 }
-                if (assistant == null || ((message == null || typing) && hint.isNotBlank())) imageButton(null, null)
+                if (entry == null && (assistant == null || ((message == null || typing) && hint.isNotBlank()))) imageButton(null, null)
             }
         }
         if (entry == null && !pending && !searching && assistant != null && hint.isNotBlank()) {
-            if ((choosingRecipient || typing) && !intermediate) button(if (choosingRecipient) "Enter chat name" else "Change expected chat title") {
+            if (chosen == null && (searchField || typing)) editTextButton()
+            if ((choosingRecipient || typing) && !intermediate) button(if (choosingRecipient) service.getString(R.string.flow_recorder_enter_chat_name) else service.getString(R.string.flow_recorder_change_expected_chat_title)) {
                 clearSelection(); entry = Entry.CHAT_NAME; render()
             }
-            if (message == null && search == null && chosen == null && scan != null) button("Describe this control differently") {
+            if (message == null && search == null && chosen == null && scan != null) button(service.getString(R.string.flow_recorder_describe_this_control_differently)) {
                 clearSelection(); entry = Entry.TARGET; render()
             }
             if (!choosingRecipient || recipient.isNotEmpty()) button("Find $hint on this screen") {
                 intermediate = false
                 findWithModel()
             }
-            if (!browse && matchingChoices == null) button(if (choosingRecipient) "Choose a visible chat" else "Show me where it is") { chooseOnScreen() }
-            if (choosingRecipient && openChat == null) button("I’ve opened the chat") { inspectOpenChat() }
+            if (!browse && matchingChoices == null) button(if (choosingRecipient) service.getString(R.string.flow_recorder_choose_a_visible_chat) else service.getString(R.string.flow_recorder_show_me_where_it_is)) { chooseOnScreen() }
+            if (choosingRecipient && openChat == null) button(service.getString(R.string.flow_recorder_ive_opened_the_chat)) { inspectOpenChat() }
             if (!intermediate && (chosen == null || choosingRecipient)) button("Record a tap to reach $hint") { chooseOnScreen(asIntermediate = true) }
             if (intermediate && !pending) button("Return to $hint") {
                 intermediate = false
                 reset("Ready to find $hint.")
             }
         }
-        if (entry == null && assistant != null && message == null && search == null && stepIndex == targets.size)
-            button("Find another control") { entry = Entry.ADD_TARGET; render() }
-        if (assistant == null && scan == null) button("Open Screen Understanding") { chooseOnScreen() }
-        if (scan != null && !searching) button("Cancel selection") { reset("") }
-        if (finalElement == null) button("Finish · review graph", allowWhileBusy = searching) { finish() }
-        button("Move assistant") {
+        if (entry == null && assistant != null && message == null && search == null && stepIndex == targets.size && !pending)
+            button(service.getString(R.string.flow_recorder_find_another_control)) { entry = Entry.ADD_TARGET; render() }
+        if (assistant == null && scan == null) button(service.getString(R.string.flow_recorder_open_screen_understanding)) { chooseOnScreen() }
+        moreOptions()
+        if (scan != null && !searching) button(service.getString(R.string.flow_recorder_cancel_selection)) { reset("") }
+        if (finalElement == null) reviewChoices()
+        button(service.getString(R.string.flow_recorder_move_assistant)) {
             atTop = !atTop
             atRight = !atRight
             render()
         }
         sizePanel()
+    }
+
+    private fun reject(control: RecorderControl) {
+        dismissedControls = dismissedControls + control.selector
+        if (search != null && stepIndex == 0) intermediate = false
+        rejecting = false
+        findWithModel()
+    }
+
+    private fun editTextButton() = button(if (searchField) service.getString(R.string.flow_recorder_edit_query) else service.getString(R.string.flow_recorder_edit_message)) {
+        rejecting = false
+        entry = if (searchField) Entry.QUERY else Entry.MESSAGE
+        render()
     }
 
     private fun usableDisplay(): Rect {
@@ -915,13 +1159,13 @@ internal class RecorderOverlay(
         size.width = minOf(dp(if (collapsed) 220 else 318), area.width())
         scroll.visibility = if (collapsed) View.GONE else View.VISIBLE
         cue.text = if (collapsed) ((0 until panel.childCount).map { panel.getChildAt(it) }
-            .filterIsInstance<TextView>().firstOrNull { it !is Button && !it.text.startsWith("Current step") }?.text
-            ?: hint.ifBlank { "Review step" }) else "Flow assistant"
-        orb.contentDescription = if (collapsed) "Show assistant controls" else "Minimize assistant"
-        size.flags = if ((entry != null || branchEditor?.writing == true) && !collapsed) size.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            .filterIsInstance<TextView>().firstOrNull { it !is Button && !it.text.startsWith("Step ") }?.text
+            ?: hint.ifBlank { service.getString(R.string.flow_recorder_review_step) }) else service.getString(R.string.flow_recorder_flow_assistant)
+        orb.contentDescription = if (collapsed) service.getString(R.string.flow_recorder_show_assistant_controls) else service.getString(R.string.flow_recorder_minimize_assistant)
+        size.flags = if ((entry != null || branchEditor?.writing == true || branchEditor?.pickingLimit == true) && !collapsed) size.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             else size.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         panel.measure(View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
-        size.height = minOf(area.height(), dp(48) + if (collapsed) 0 else minOf(panel.measuredHeight, dp(216), area.height() / 3))
+        size.height = minOf(area.height(), dp(48) + if (collapsed) 0 else minOf(panel.measuredHeight, dp(360), area.height() / 2))
         val target = (plan?.proposedBounds ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
         var placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
         if (collapsed && target != null && Rect.intersects(placement, target)) {
@@ -934,10 +1178,14 @@ internal class RecorderOverlay(
         size.x = placement.left
         size.y = placement.top
         if (before.copyFrom(size) != 0) wm.updateViewLayout(dock, size)
-        if (resetScroll) scroll.scrollTo(0, 0)
+        val key = listOf(stepIndex, pending, branchEditor?.request, branchEditor?.writing, entry, selected?.selector,
+            rejecting, previewTap, manualStep?.id, status, (panel.getChildAt(0) as? TextView)?.text?.toString())
+        if (resetScroll && lastScrollKey != key) scroll.scrollTo(0, 0)
+        lastScrollKey = key
     }
 
     private suspend fun chooseNativeNode(liveTarget: Boolean = false): FlowNode? {
+        restoreRequested = false
         editorOpen = true
         try {
             hidePanel()
@@ -974,7 +1222,7 @@ internal class RecorderOverlay(
                 listOf(open)
             }
             "OPEN_APP" -> {
-                val apps = com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.installedLaunchApps(service)
+                val apps = com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.installedLaunchApps(service, assisted = true)
                 val exact = apps.filter { it.appName.equals(request.argument, true) || it.packageName == request.argument }
                 val matches = exact.ifEmpty { apps.filter { it.appName.contains(request.argument, true) } }
                 require(matches.isNotEmpty()) { "I couldn’t find that installed app. Enter its displayed name or choose a node." }
@@ -989,6 +1237,8 @@ internal class RecorderOverlay(
             else -> listOf(chooseNativeNode() ?: return)
         }
         editor.request = request
+        editor.pickingLimit = request.needsRetryCount
+        editor.limit = request.attempts?.toString().orEmpty()
         editor.options = nodes
         editor.proposed = nodes.singleOrNull()
         editor.writing = false
@@ -1000,16 +1250,82 @@ internal class RecorderOverlay(
         val request = editor.request
         val proposed = editor.proposed
         when {
+            request != null && editor.pickingLimit -> {
+                if (request.needsRetryCount) label(request.describe(requireNotNull(proposed)))
+                val input = EditText(service).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    hint = service.getString(R.string.flow_recorder_number_of_retries)
+                    setText(editor.limit)
+                    doAfterTextChanged { editor.limit = it?.toString().orEmpty() }
+                    setTextColor(Color.WHITE)
+                    setHintTextColor(Color.LTGRAY)
+                }
+                panel.addView(input)
+                input.post {
+                    if (editor.pickingLimit && input.isAttachedToWindow) {
+                        input.requestFocus()
+                        service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                            .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+                fun closeLimit() {
+                    editor.pickingLimit = false
+                    service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(input.windowToken, 0)
+                    render()
+                }
+                button(service.getString(R.string.flow_recorder_review_retry_count)) {
+                    val count = editor.limit.toIntOrNull()
+                    if (count == null || count < 1) input.error = service.getString(R.string.flow_recorder_enter_a_positive_count)
+                    else {
+                        editor.request = request.withRetries(count)
+                        closeLimit()
+                    }
+                }
+                button(service.getString(R.string.flow_recorder_retry_until_found_or_stopped)) {
+                    editor.request = request.withRetries(null)
+                    closeLimit()
+                }
+                button(service.getString(R.string.flow_recorder_back)) {
+                    if (request.needsRetryCount) {
+                        editor.request = null
+                        editor.proposed = null
+                        editor.options = emptyList()
+                        editor.writing = true
+                    }
+                    closeLimit()
+                }
+            }
             proposed != null && request != null -> {
                 label(request.describe(proposed))
-                button("Yes, save condition") { work {
-                    editor.save(AssistedBranch(proposed, request.whenResult, request.value, request.recheck, request.attempts, editor.nextStep))
+                button(service.getString(R.string.flow_recorder_yes_save_condition)) { work {
+                    if (proposed is LaunchAppNode) RecorderWindow.requireEligible(proposed.appPackageName)
+                    editor.save(request.toBranch(proposed, editor.nextStep))
                     branchEditor = null
                 } }
-                button("Change condition") { editor.request = null; editor.proposed = null; editor.options = emptyList(); render() }
+                if (request.backAfterLimit) {
+                    for (direction in listOf("up", "down", "left", "right") - request.argument) {
+                        button("Change to swipe $direction") { work { proposeBranch(editor, request.copy(argument = direction)) } }
+                    }
+                } else if (request.whenResult == BranchWhen.MISSING && request.action in setOf("WAIT", "SWIPE")) {
+                    fun chooseRetry(count: Int?) {
+                        editor.request = request.withRetries(count)
+                        render()
+                    }
+                    if (request.intervalSeconds == null)
+                        button(service.getString(R.string.flow_recorder_perform_once_without_rechecking)) { chooseRetry(0) }
+                    button(service.getString(R.string.flow_recorder_retry_once)) { chooseRetry(1) }
+                    button(service.getString(R.string.flow_recorder_set_a_retry_count)) {
+                        editor.limit = request.attempts?.toString().orEmpty()
+                        editor.pickingLimit = true
+                        render()
+                    }
+                    button(service.getString(R.string.flow_recorder_retry_until_found_or_stopped)) { chooseRetry(null) }
+                }
+                button(service.getString(R.string.flow_recorder_change_condition)) { editor.request = null; editor.proposed = null; editor.options = emptyList(); render() }
             }
             editor.options.isNotEmpty() -> {
-                label("Which destination did you mean?")
+                label(service.getString(R.string.flow_recorder_which_destination_did_you_mean))
                 editor.options.forEach { node ->
                     button(node.label + if (node is LaunchAppNode) " (" + node.appPackageName + ")" else "") {
                         editor.proposed = node; render()
@@ -1017,18 +1333,21 @@ internal class RecorderOverlay(
                 }
             }
             editor.writing -> {
-                label("What should happen, and when?")
+                label(service.getString(R.string.flow_recorder_what_should_happen_and_when))
+                if (model != null && model.endpoint.isNotBlank())
+                    label("Review may send this description to ${model.name}.")
                 val input = EditText(service).apply {
-                    hint = "If the image is missing, open Notes"
+                    hint = service.getString(R.string.flow_recorder_if_the_image_is_missing_open)
                     setText(editor.description)
+                    doAfterTextChanged { editor.description = it?.toString().orEmpty() }
                     setTextColor(Color.WHITE)
                     setHintTextColor(Color.LTGRAY)
                 }
                 panel.addView(input)
                 input.post { input.requestFocus() }
-                button("Review condition") {
+                button(service.getString(R.string.flow_recorder_review_condition)) {
                     val value = input.text.toString().trim()
-                    if (value.isBlank()) input.error = "Describe a condition." else {
+                    if (value.isBlank()) input.error = service.getString(R.string.flow_recorder_describe_a_condition) else {
                         editor.description = value
                         service.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
                         work { proposeBranch(editor, requireNotNull(assistant).interpretBranch(value)) }
@@ -1037,17 +1356,20 @@ internal class RecorderOverlay(
             }
             else -> {
                 label("What should happen if “${editor.title}” is missing?")
+                button(service.getString(R.string.flow_recorder_wait_once_1_second)) { work {
+                    proposeBranch(editor, BranchDescription(BranchWhen.MISSING, "WAIT", "1"))
+                } }
                 for (action in MissingTargetAction.entries.sortedBy { it != editor.suggested }) {
                     val wait = action == MissingTargetAction.WAIT
                     button(if (wait) "Wait and check again" else "Swipe up and check again") { work {
-                        proposeBranch(editor, BranchDescription(BranchWhen.MISSING, if (wait) "WAIT" else "SWIPE", if (wait) "1" else "up", recheck = true))
+                        proposeBranch(editor, BranchDescription(BranchWhen.MISSING, if (wait) "WAIT" else "SWIPE", if (wait) "1" else "up", recheck = true, attempts = 1))
                     } }
                 }
-                button("Choose a destination node") { work { proposeBranch(editor, BranchDescription(BranchWhen.MISSING, "CHOOSE_NODE")) } }
-                button("Describe another condition") { editor.writing = true; render() }
+                button(service.getString(R.string.flow_recorder_choose_a_destination_node)) { work { proposeBranch(editor, BranchDescription(BranchWhen.MISSING, "CHOOSE_NODE")) } }
+                button(service.getString(R.string.flow_recorder_describe_another_condition)) { editor.writing = true; render() }
             }
         }
-        button("Cancel") { branchEditor = null; status = ""; render() }
+        button(service.getString(R.string.flow_recorder_cancel)) { branchEditor = null; status = ""; render() }
     }
 
     private fun location(control: RecorderControl, stamp: WindowStamp): String {
@@ -1075,48 +1397,64 @@ internal class RecorderOverlay(
             searchResult -> if (search?.play == true) "Play “${s.title}”" else "Open “${s.title}”"
             s.chatRowName != null -> "Open the chat with ${s.chatRowName}."
             typing -> "Enter “$messageText” in the message field for $recipient."
-            sending -> "Save Send for “${message?.text}” in the chat with $recipient. The flow sends it when you press Run."
+            sending -> "Save Send for “$messageText” in the chat with $recipient. The flow sends it when you press Run."
             else -> "Tap one UI element in $pkg"
         })
         label(s.title)
-        if (assistant != null && !choosingRecipient && !intermediate && s.identifiable && (browse || userIdentified)) {
+        if (needsField && assistant != null) editTextButton()
+        if (assistant != null && !choosingRecipient && !searchResult && !intermediate && s.identifiable && (browse || userIdentified)) {
+            val targetName = hint
             panel.addView(CheckBox(service).apply {
-                text = "Remember this control for $hint on this device"
+                text = "Remember this control for $targetName on this device"
                 setTextColor(Color.WHITE)
                 isChecked = rememberControl
                 setOnCheckedChangeListener { _, checked -> rememberControl = checked }
             })
         }
         suspend fun save() = saveSelector(control, scan)
-        if (assistant != null && nextHint != null) {
-            button(if (searchField) "Save, search and find results" else if (typing) "Save, enter the text and continue" else "Save, tap and continue") {
+        if (assistant != null && nextHint != null && !sending) {
+            button(if (searchField) service.getString(R.string.flow_recorder_save_search_and_find_results) else if (typing) service.getString(R.string.flow_recorder_save_enter_the_text_and_continue) else service.getString(R.string.flow_recorder_save_tap_and_continue)) {
                 work { save(); continueGuidance(requireNotNull(saved)) }
             }
         }
-        button(if (searchField) "Save search" else if (typing) "Save text entry" else "Yes, save this tap") {
+        if (assistant != null && nextHint == null && !sending && !choosingRecipient) {
+            button(if (searchField) service.getString(R.string.flow_recorder_save_and_submit_search) else if (typing) service.getString(R.string.flow_recorder_save_and_enter_text) else service.getString(R.string.flow_recorder_save_and_tap)) { work {
+                save()
+                trySavedStep(requireNotNull(saved))
+            } }
+        }
+        button(if (sending) service.getString(R.string.flow_recorder_save_send_for_replay) else service.getString(R.string.flow_recorder_save_only)) {
             work {
                 save()
             }
         }
-        if (previewedRecipient != null) button("I’ve opened the chat") { inspectOpenChat() }
-        if (assistant != null && !needsField && !sending) button("Add condition") {
+        if (previewedRecipient != null) button(service.getString(R.string.flow_recorder_ive_opened_the_chat)) { inspectOpenChat() }
+        if (assistant != null && !needsField && !sending) button(service.getString(R.string.flow_recorder_add_condition)) {
             editCondition(s.title) { rule -> saveSelector(control, scan, rule) }
         }
-        if (assistant != null) button("That’s not it · look again") {
+        if (assistant != null) button(service.getString(R.string.flow_recorder_thats_not_it_look_again)) {
             dismissedControls = dismissedControls + control.selector
             if (search != null && stepIndex == 0) intermediate = false
             findWithModel()
         }
-        button("Cancel") { reset("") }
+        button(service.getString(R.string.flow_recorder_cancel)) { reset("") }
         sizePanel()
     }
 
     private suspend fun saveSelector(control: RecorderControl, scan: RecorderSnapshot, condition: AssistedBranch? = null) {
         val s = selectorFor(control)
         val expected = if (condition == null) scan.stamp else snapshot?.stamp ?: scan.stamp
-        val fresh = RecorderWindow.scan(pkg, expected, recipient.takeIf { typing || sending }, discoverChat = typing)
+        val fresh = RecorderWindow.reviewedScan(pkg, expected, recipient.takeIf { typing || sending }, discoverChat = typing)
+        if (searchResult) check(requireNotNull(search).eligibleResult(s)) {
+            "Select a result on the page, away from the search bar."
+        }
         check(if (needsField) fresh.field(s) != null else fresh.matchingControls(s).size == 1) {
             "The selected control changed. Scan again."
+        }
+        repairStep?.recordedMessage?.let { original ->
+            val chat = RecorderWindow.scan(pkg, expected, original.title.label)
+            check(chat.titles.count { it == original.title } == 1) { "Open the original chat to repair this step." }
+            if (original.send) check(s.sendControl() != SendControl.INCOMING) { "Choose an outgoing Send control." }
         }
         val guarded = when {
             typing -> {
@@ -1137,7 +1475,7 @@ internal class RecorderOverlay(
         }
         val learn = rememberControl
         val target = hint
-        val node = if (searchField) InputNode(label = "Enter and submit search", recordedField = s,
+        val node = if (searchField) InputNode(label = service.getString(R.string.flow_recorder_enter_and_submit_search), recordedField = s,
             inputSource = InputSource.Static(requireNotNull(search).query), submitAfterInput = true)
         else ScreenMLNode(label = when {
             searchResult -> if (search?.play == true) "Play selected result" else "Open selected result"
@@ -1147,7 +1485,7 @@ internal class RecorderOverlay(
             else -> "Tap " + s.title
         },
             mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = s, recordedMessage = guarded,
-            recordedSearchResult = searchResult)
+            recordedSearchResult = searchResult, recordedSearchOpener = search != null && stepIndex == 0 && !intermediate)
         commit(node, fresh.stamp, condition)
         if (learn) RecorderCorrections.remember(service, target, s)
         if (guarded != null && !guarded.send) recordedField = guarded
@@ -1155,7 +1493,9 @@ internal class RecorderOverlay(
 
     private fun appendReviewed(node: FlowNode, recovery: AssistedBranch? = null) {
         val stored = onAdd(node, recovery)
+        approvalCount++
         lastSavedStep = stored
+        if (replacingNode != null) return
         if (stored.conditionTarget != null) {
             recoveryAdded = recovery != null
             lastElement = stored
@@ -1172,6 +1512,7 @@ internal class RecorderOverlay(
     private fun commit(node: FlowNode, stamp: WindowStamp, recovery: AssistedBranch? = null, continueNow: Boolean = false) {
         val bounds = (plan?.proposedBounds ?: selected?.bounds)?.let(::Rect)
         appendReviewed(node, recovery)
+        if (replacingNode != null) { finish(); return }
         if (plan != null) {
             clearSelection()
             status = ""
@@ -1183,7 +1524,8 @@ internal class RecorderOverlay(
         clearSelection()
         savedBounds = bounds
         saved = node to stamp
-        status = "Step added."
+        attempted = false
+        status = service.getString(R.string.flow_recorder_step_added)
         if (assistant != null) {
             if (choosingRecipient && !intermediate) {
                 recipient = requireNotNull((node as ScreenMLNode).recordedSelector).title
@@ -1192,10 +1534,10 @@ internal class RecorderOverlay(
             browse = false
             pending = continueNow || nextHint != null
             pendingNode = node
-            if (pending) status = "Step saved. Complete it to continue with the assistant."
+            if (pending) status = service.getString(R.string.flow_recorder_step_saved_complete_it_to_continue)
             else {
                 stepIndex++
-                status = "All requested steps are saved. Review the flow when you’re ready."
+                status = service.getString(R.string.flow_recorder_all_requested_steps_are_saved_review)
             }
         }
     }
@@ -1217,10 +1559,13 @@ internal class RecorderOverlay(
     }
 
     private fun imageButton(control: RecorderControl?, stamp: WindowStamp?) {
-        button("Open Visual Trigger") { work { requestImage(control, stamp) } }
+        if (!canCaptureImage) return
+        if (needsField || plan?.selectingField == true) label(service.getString(R.string.flow_recorder_an_image_can_focus_the_field))
+        button(if (assistant != null) service.getString(R.string.flow_recorder_image_visual_trigger) else service.getString(R.string.flow_recorder_open_visual_trigger)) { work { requestImage(control, stamp) } }
     }
 
     private suspend fun requestImage(control: RecorderControl?, expected: WindowStamp?) {
+        restoreRequested = false
         val approved = control?.let { it.selector to Rect(it.bounds) }
         val provider = capture
         clearSelection()
@@ -1236,15 +1581,46 @@ internal class RecorderOverlay(
             } catch (_: Exception) { projectionEnded() }
             return
         }
-        openImageEditor(provider, approved, expected)
+        cropAfterGrant = approved
+        captureApprovedImage(expected)
+    }
+
+    private suspend fun captureApprovedImage(expected: WindowStamp? = null) {
+        capturingImage = true
+        retryImage = false
+        try {
+            val provider = checkNotNull(capture) { service.getString(R.string.flow_recorder_screen_sharing_ended) }
+            if (approvedImageJson != null) {
+                hidePanel()
+                commitImageWhenReady()
+                return
+            }
+            var stamp = expected
+            do {
+                restoreRequested = false
+                val again = openImageEditor(provider, cropAfterGrant, stamp)
+                stamp = null
+            } while (again)
+            cropAfterGrant = null
+        } catch (e: RecorderWindowChanged) {
+            retryImage = true
+            throw e
+        } finally {
+            capturingImage = false
+        }
     }
 
     private suspend fun openImageEditor(provider: ScreenCaptureProvider, approvedControl: Pair<RecordedSelector, Rect>?,
-                                        expected: WindowStamp?) {
+                                        expected: WindowStamp?): Boolean {
         val after = hidePanel()
         // The picker and the orb may still have accessibility windows after their
         // views disappear, even when sharing was previously granted.
-        RecorderWindow.awaitForeground(pkg, forImage = true)
+        try {
+            RecorderWindow.awaitForeground(pkg, forImage = true)
+        } catch (e: IllegalStateException) {
+            retryImage = true
+            throw e
+        }
         val scan = RecorderWindow.scan(pkg, expected)
         val proposedBounds = approvedControl?.let { (selector, bounds) ->
             val matches = (scan.controls + scan.fields).distinctBy { it.selector to it.bounds }.filter { it.selector == selector }
@@ -1254,16 +1630,27 @@ internal class RecorderOverlay(
         }
         val appArea = RecorderWindow.imageBounds(pkg, scan.stamp)
         val screen = RecordedTapRunner.displayFrame(provider, pkg, scan.stamp, appArea, after)
+        restoreRequested = false
         editorOpen = true
         try {
             val path = RecorderNodeEditor.open(service, screen, null, hint.ifBlank { "Image target" },
                 proposedBounds?.let(::Rect)?.takeIf { it.intersect(appArea) })
+            val json = path?.takeUnless { it == RecorderNodeEditor.RECAPTURE }?.let {
+                val result = File(it)
+                try { result.readText().also(trackCapture) } finally { result.delete() }
+            }
+            if (json != null) {
+                approvedImageJson = json
+                commitImageWhenReady()
+                return false
+            }
+            if (path == RecorderNodeEditor.RECAPTURE) return true
             awaitTarget()
             if (path == null) {
                 if (plan != null) {
                     plan.restoreSelection()
-                    status = "Image selection cancelled."
-                    return
+                    status = service.getString(R.string.flow_recorder_image_selection_cancelled)
+                    return false
                 }
                 val live = RecorderWindow.scan(pkg)
                 snapshot = live
@@ -1271,24 +1658,45 @@ internal class RecorderOverlay(
                     if (needsField) live.field(it) else live.matchingControls(it).singleOrNull()
                 }
                 previewTap = selected != null
-                status = "Image selection cancelled."
-                return
+                status = service.getString(R.string.flow_recorder_image_selection_cancelled)
+                return false
             }
-            val result = File(path)
-            val json = try { result.readText() } finally { result.delete() }
-            val current = RecorderWindow.scan(pkg)
-            val focusField = needsField || plan?.selectingField == true
-            if (needsField || choosingRecipient) intermediate = true
-            val image = VisualTriggerNode(label = if (focusField) "Focus input field" else hint.ifBlank { "Tap image" },
-                visionPresetJson = json, assistedPackage = pkg)
-            commit(image, current.stamp)
-            savedBounds = kotlinx.serialization.json.Json.decodeFromString<com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(json)
-                .regions.firstOrNull()?.toRect()
-            if (focusField) focusImageId = image.id
+            return false
         } finally {
             editorOpen = false
             if (job == null && active === this@RecorderOverlay) render()
         }
+    }
+
+    private suspend fun commitImageWhenReady() {
+        val json = requireNotNull(approvedImageJson)
+        val preset = kotlinx.serialization.json.Json.decodeFromString<com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(json)
+        val stamp = try {
+            RecorderWindow.awaitForeground(pkg, forImage = true)
+            RecorderWindow.scan(pkg).stamp
+        } catch (e: IllegalStateException) {
+            retryImage = true
+            throw e
+        }
+        val focusField = needsField || plan?.selectingField == true
+        val image = VisualTriggerNode(label = when {
+            focusField -> "Focus input field"
+            searchResult -> if (search?.play == true) "Play selected result" else "Open selected result"
+            else -> hint.ifBlank { "Tap image" }
+        }, visionPresetJson = json, assistedPackage = pkg, recordedSearchResult = searchResult || plan?.pickingResult == true)
+        val before = intermediate
+        if (needsField || choosingRecipient) intermediate = true
+        try {
+            commit(image, stamp)
+        } catch (e: Exception) {
+            intermediate = before
+            retryImage = true
+            throw e
+        }
+        approvedImageJson = null
+        cropAfterGrant = null
+        savedBounds = preset.regions.firstOrNull()?.toRect()
+        if (focusField) focusImageId = image.id
     }
 
     private suspend fun hidePanel(): Long {
@@ -1303,16 +1711,16 @@ internal class RecorderOverlay(
         if (active !== this || !requestingGrant) return
         requestingGrant = false
         capture = provider
-        val approved = cropAfterGrant
-        cropAfterGrant = null
-        work { openImageEditor(provider, approved, null) }
+        work { captureApprovedImage() }
     }
     fun projectionEnded() {
         if (active !== this) return
         cropAfterGrant = null
         requestingGrant = false
         capture = null
-        reset("Screen sharing stopped. UI element recording is available.")
+        approvedImageJson = null
+        retryImage = false
+        reset(service.getString(R.string.flow_recorder_screen_sharing_stopped_ui_element_recording))
     }
 
     private fun removeHighlight() { highlight?.let { wm.removeViewImmediate(it) }; highlight = null }

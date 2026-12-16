@@ -1,12 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.engine
 
-import android.util.Log
 import com.autonion.automationcompanion.features.flow_automation.model.EdgeCondition
 import com.autonion.automationcompanion.features.flow_automation.model.FlowContext
 import com.autonion.automationcompanion.features.flow_automation.model.FlowEdge
 import kotlinx.coroutines.delay
-
-private const val TAG = "EdgeConditionEvaluator"
 
 /**
  * Evaluates edge conditions to determine which outgoing edge to traverse next.
@@ -30,48 +27,36 @@ object EdgeConditionEvaluator {
             is EdgeCondition.WaitSeconds -> {
                 // Bug #3 fix: Don't delay during evaluation — just mark as eligible.
                 // The actual delay is applied after edge selection via applyEdgeDelay().
-                Log.d(TAG, "Edge ${edge.id}: WaitSeconds(${condition.seconds}s) — eligible")
                 true
             }
 
             is EdgeCondition.IfTextContains -> {
                 val text = context.getString(condition.contextKey) ?: ""
-                val result = text.contains(condition.substring, ignoreCase = true)
-                Log.d(TAG, "Edge ${edge.id}: ifTextContains('${condition.substring}' in '$text') = $result")
-                result
+                text.contains(condition.substring, ignoreCase = true)
             }
 
             is EdgeCondition.IfContextEquals -> {
                 val value = context.getString(condition.key) ?: ""
-                val result = value == condition.value
-                Log.d(TAG, "Edge ${edge.id}: ifContextEquals('${condition.key}'='$value' == '${condition.value}') = $result")
-                result
+                value == condition.value
             }
 
             is EdgeCondition.IfImageFound -> {
-                val found = context.getBoolean("${condition.contextKey}_found") ?: false
-                Log.d(TAG, "Edge ${edge.id}: ifImageFound('${condition.contextKey}') = $found")
-                found
+                context.getBoolean("${condition.contextKey}_found") == true
             }
 
             is EdgeCondition.IfNotTextContains -> {
                 val text = context.getString(condition.contextKey) ?: ""
-                val result = !text.contains(condition.substring, ignoreCase = true)
-                Log.d(TAG, "Edge ${edge.id}: ifNotTextContains('${condition.substring}' in '$text') = $result")
-                result
+                !text.contains(condition.substring, ignoreCase = true)
             }
 
             is EdgeCondition.IfNotContextEquals -> {
                 val value = context.getString(condition.key) ?: ""
-                val result = value != condition.value
-                Log.d(TAG, "Edge ${edge.id}: ifNotContextEquals('${condition.key}'='$value' != '${condition.value}') = $result")
-                result
+                value != condition.value
             }
 
             is EdgeCondition.IfNotImageFound -> {
-                val found = context.getBoolean("${condition.contextKey}_found") ?: false
-                Log.d(TAG, "Edge ${edge.id}: ifNotImageFound('${condition.contextKey}') = ${!found}")
-                !found
+                // A missing context value means that no scan established this outcome.
+                context.getBoolean("${condition.contextKey}_found") == false
             }
 
             is EdgeCondition.Else -> {
@@ -141,7 +126,6 @@ object EdgeConditionEvaluator {
     suspend fun applyEdgeDelay(edge: FlowEdge) {
         val condition = edge.condition
         if (condition is EdgeCondition.WaitSeconds) {
-            Log.d(TAG, "Applying WaitSeconds delay: ${condition.seconds}s")
             delay((condition.seconds * 1000).toLong())
         }
     }

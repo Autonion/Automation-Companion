@@ -43,9 +43,9 @@ A flow starts at **Start**. Drag connections between nodes, pinch to zoom and us
 | Clipboard | Read text into the flow or write text to the clipboard. |
 | Input | Enter fixed text, a context value or clipboard text into an editable field. Optionally submit it. |
 
-Choose the next step on the **connection** between nodes. The eleven edge conditions cover unconditional traversal, a timed wait, text contains/doesn’t contain, context equals/doesn’t equal, image found/missing, retry, else and stop. For example, after an image search, take one path when the button is found and use the missing-image path to retry or end the flow.
+Select a **connection** to edit its condition. A missing-target branch runs when a check completes without a match. A denied capture or ambiguous recorded target stops the flow. A one-time delay waits once. Select **Retry once**, enter a retry count, or choose **Retry until found or stopped (∞)** for an open-ended search. Use **Stop** to end it manually.
 
-Export a flow from the list to share its graph and available capture images in one ZIP. Import also accepts older plain-JSON flows. For a collection of flows and other app data, use **Backup & Restore**.
+Flow exports can include screenshots and image crops in the ZIP file. Check the contents before sharing. Import also accepts older plain-JSON flows. For a collection of flows and other app data, use **Backup & Restore**.
 
 ## System Context
 
@@ -65,11 +65,15 @@ The action picker supports ten action types. You can send an SMS, change ring/me
 
 ## Omni-Chat and Semantic Automation
 
-Open the floating Omni-Chat button on **Home**. The **FAQ** tab contains 171 bundled questions and answers and works before AI setup. The **Chat** input becomes available when an inference engine is ready (open the gear icon in the Omni-Chat header or **Semantic Automation → Model Manager** to connect one). Chat offers contextual suggestions, guided walkthroughs, and locally saved conversation history.
+Open the floating Omni-Chat button on **Home**. The **FAQ** tab works offline. Chat offers contextual suggestions, guided walkthroughs and locally saved history. Choose an AI provider in Omni-Chat settings or from **Assistant settings** in the recorder.
 
-The on-device intent classifier uses command patterns, MiniLM embeddings and checks for actionable language. It routes a request to direct actions, a repeating timer, the Android agent, a paired desktop, or help. Responses identify their source, including FAQ, Knowledge, Chat and system messages. Knowledge answers can draw on passages retrieved from the bundled Android and desktop guides. The `/android` and `/desktop` prefixes select a device explicitly.
+The on-device intent classifier uses command patterns, MiniLM embeddings and checks for actionable language. It routes a request to direct actions, a repeating timer, the assisted recorder, a paired desktop, or help. Responses identify their source, including FAQ, Knowledge, Chat and system messages. Knowledge answers can draw on passages retrieved from the bundled Android and desktop guides. The `/android` and `/desktop` prefixes select a device explicitly.
 
-**Semantic Automation** accepts a goal such as “open Settings.” For multi-step tasks it inspects UI state, selects an action, executes it and checks for progress. It tries known task plans first, then the configured language model, a bundled action predictor and rule-based matching. The loop can recover from an unexpected app or an unchanged screen, and stops at 50 iterations per loop. A floating stop control lets you end the run.
+**Semantic Automation** opens **Record with assistance** in Flow Builder on Android 14 and later. Describe the task or choose manual recording. Approve the app launch, review each highlighted control and choose a UI element or an image. Save each step on its own or approve trying it on the device. If the recorder suggests the wrong target, rescan or choose it manually. Review the graph before you run it. [Guided example](getting-started.md#record-a-guided-flow)
+
+For example, after selecting a thumbnail, choose **Add condition** and describe “On image not found, open Notes”. Confirm the destination app. The Missing path opens Notes only if the thumbnail is absent. Adjust the search area and wait time if results move or load slowly.
+
+With a server or cloud model, your request, custom condition and a shortlist of visible control labels, roles, positions and IDs may be sent to the selected endpoint. The recorder processes images locally. Saved graphs replay without calling the model.
 
 | Inference mode | Where it runs |
 | --- | --- |
@@ -77,7 +81,7 @@ The on-device intent classifier uses command patterns, MiniLM embeddings and che
 | Server LLM | An Ollama instance reachable from the phone, using a model installed on that host. |
 | Cloud API | The selected provider receives the prompt and relevant context. Presets cover OpenAI, Google Gemini, Groq, DeepSeek, Mistral AI, Together AI, OpenRouter and Ollama Cloud. A custom OpenAI-compatible endpoint is also available. |
 
-For web tasks, the mobile browser extension can supply page structure (the DOM) and act on individual page elements. The Android launcher recognizes Kiwi, Lemur and Firefox Nightly. The agent can also continue using accessibility information when the extension is unavailable. [Android browser extension](https://github.com/Autonion/Autonion-Android-Extension) · [AI setup](getting-started.md#connect-an-ai-engine)
+Assisted recording uses visible Android controls and images, including in browsers. The [Android browser extension](https://github.com/Autonion/Autonion-Android-Extension) is a separate integration. [AI setup](getting-started.md#connect-an-ai-engine)
 
 ## Cross-Device Sync
 

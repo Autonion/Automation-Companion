@@ -54,13 +54,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalUriHandler
 import android.util.Patterns
 import com.autonion.automationcompanion.features.omni_chatbot.OmniChatbotViewModel
+import com.autonion.automationcompanion.features.omni_chatbot.recorderCommand
 import com.autonion.automationcompanion.features.omni_chatbot.model.*
 import com.autonion.automationcompanion.features.semantic_automation.ml.ServerConnectionStatus
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiConnectionStatus
 import com.autonion.automationcompanion.features.semantic_automation.ml.CLOUD_API_PROVIDERS
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiProvider
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine
-import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
+import com.autonion.automationcompanion.features.semantic_automation.ui.rememberModelSetupLauncher
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 import com.autonion.automationcompanion.features.semantic_automation.consent.CloudApiConsentManager
 import com.autonion.automationcompanion.features.semantic_automation.ui.CloudApiDisclaimerDialog
@@ -423,7 +424,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                                     value = inputText,
                                     onValueChange = { viewModel.onInputChanged(it) },
                                     onSend = { viewModel.processPrompt() },
-                                    enabled = isAIReady
+                                    isAIReady = isAIReady
                                 )
                             }
                         }
@@ -680,6 +681,7 @@ private fun ChatSheetHeader(
 
 @Composable
 private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
+    val openModelSetup = rememberModelSetupLauncher(viewModel::refreshInferenceMode)
     val isDark = isSystemInDarkTheme()
     val sheetBg = if (isDark) SheetBg else Color(0xFFF3F6FD)
     val panelBgStart = if (isDark) Color(0xFF151829) else Color(0xFFE2E7FA)
@@ -718,7 +720,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
     var showCloudProviderDropdown by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-    var showCloudConsentDialog by remember { mutableStateOf(false) }
+    val showCloudConsentDialog by viewModel.requestCloudConsent.collectAsState()
     val cloudApiEngine = remember { CloudApiLLMEngine.getInstance(context) }
     var fetchedCloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var isFetchingCloudModels by remember { mutableStateOf(false) }
@@ -726,18 +728,16 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
 
     if (showCloudConsentDialog) {
         CloudApiDisclaimerDialog(
-            onAccept = {
-                CloudApiConsentManager.setConsent(context, true)
-                showCloudConsentDialog = false
-                viewModel.setInferenceMode(InferenceMode.CLOUD_API)
-            },
-            onDecline = {
-                showCloudConsentDialog = false
-            }
+            onAccept = { viewModel.finishCloudConsent(true) },
+            onDecline = { viewModel.finishCloudConsent(false) }
         )
     }
 
-    LaunchedEffect(cloudStatus, cloudSelectedProvider, cloudBaseUrlInput, cloudApiKeyInput) {
+    LaunchedEffect(isCloud, cloudStatus, cloudSelectedProvider, cloudBaseUrlInput, cloudApiKeyInput) {
+        if (!isCloud || !CloudApiConsentManager.hasConsent(context)) {
+            isFetchingCloudModels = false
+            return@LaunchedEffect
+        }
         val isOllamaProvider = cloudSelectedProvider.id == "ollama"
         val isOllamaCustom = cloudSelectedProvider.id == "custom" && cloudBaseUrlInput.contains("ollama.com", ignoreCase = true)
         val isOllamaUrl = cloudSelectedProvider.baseUrl.contains("ollama.com", ignoreCase = true)
@@ -772,12 +772,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // ── Inference Mode Toggle ──
-        Text(
-            "AI Engine",
-            color = textLabelColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("AI Engine", Modifier.weight(1f), color = textLabelColor, fontSize = 11.sp,
+                fontWeight = FontWeight.Medium)
+            TextButton(onClick = openModelSetup) { Text("Assistant settings") }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -844,13 +843,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             }
             // Cloud API chip
             Surface(
-                onClick = {
-                    if (CloudApiConsentManager.hasConsent(context)) {
-                        viewModel.setInferenceMode(InferenceMode.CLOUD_API)
-                    } else {
-                        showCloudConsentDialog = true
-                    }
-                },
+                onClick = { viewModel.setInferenceMode(InferenceMode.CLOUD_API) },
                 color = if (isCloud) AccentBlue.copy(alpha = 0.25f) else cardGlass,
                 shape = RoundedCornerShape(20.dp),
                 border = if (isCloud) BorderStroke(1.dp, AccentBlue) else if (!isDark) BorderStroke(1.dp, Color.Black.copy(alpha = 0.08f)) else null,
@@ -905,15 +898,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        val modelManager = remember { ModelStorageManager(context) }
-                        val activeModelName = remember(viewModel.inferenceMode) {
-                            val path = modelManager.getActiveModelPath()
-                            if (path != null) {
-                                val fileName = java.io.File(path).nameWithoutExtension
-                                fileName.replace("_", " ").replace("-", " ")
-                                    .replaceFirstChar { it.uppercase() }
-                            } else "Not Installed"
-                        }
+                        val path by viewModel.selectedSlmPath.collectAsState()
+                        val activeModelName = path?.let {
+                            java.io.File(it).nameWithoutExtension.replace("_", " ").replace("-", " ")
+                                .replaceFirstChar { first -> first.uppercase() }
+                        } ?: "Not installed"
                         Text(
                             "On-Device AI ($activeModelName)",
                             color = textColor,
@@ -930,7 +919,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
                 Text(
-                    "💡 Import a .gguf model from the SLM Hub in Settings → AI Model Manager to enable on-device inference.",
+                    "Open Assistant settings to import or select an on-device model.",
                     color = textColor.copy(alpha = 0.45f),
                     fontSize = 11.sp,
                     lineHeight = 15.sp
@@ -1637,7 +1626,7 @@ private fun SmartWelcomeState(
             Spacer(Modifier.height(14.dp))
 
             Text(
-                "Even without AI, you can browse FAQs and explore features!",
+                "You can browse FAQs or type /android followed by a task to open Flow Builder without an AI connection.",
                 color = textColor.copy(alpha = 0.45f),
                 fontSize = 11.sp,
                 textAlign = TextAlign.Center
@@ -2019,18 +2008,15 @@ private fun ChatInputBar(
     value: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
-    enabled: Boolean = true
+    isAIReady: Boolean
 ) {
     val isDark = isSystemInDarkTheme()
     val inputBarBg = if (isDark) InputBarBg else Color.White.copy(alpha = 0.88f)
     val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
     val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
     val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.45f)
-    val borderModifier = if (enabled) {
-        if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(28.dp)) else Modifier
-    } else {
-        Modifier.border(1.dp, if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f), RoundedCornerShape(28.dp))
-    }
+    val borderModifier = if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(28.dp)) else Modifier
+    val canSend = value.isNotBlank() && (isAIReady || recorderCommand(value) != null)
 
     val focusManager = LocalFocusManager.current
     Column(
@@ -2039,7 +2025,7 @@ private fun ChatInputBar(
             .imePadding()
     ) {
         androidx.compose.animation.AnimatedVisibility(
-            visible = enabled && value.startsWith("/") && value.length < 8,
+            visible = value.startsWith("/") && value.length < 8,
             enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
             exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
         ) {
@@ -2049,7 +2035,8 @@ private fun ChatInputBar(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("/android ", "/desktop ").forEach { cmd ->
+                val commands = if (isAIReady) listOf("/android ", "/desktop ") else listOf("/android ")
+                commands.forEach { cmd ->
                     Surface(
                         color = cardGlass,
                         shape = RoundedCornerShape(12.dp),
@@ -2067,12 +2054,16 @@ private fun ChatInputBar(
             }
         }
 
+        if (!isAIReady && value.isNotBlank() && !canSend) {
+            Text("Start with /android or “Create a flow” to record without AI.",
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = textColor)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(28.dp))
-                .background(if (enabled) inputBarBg else inputBarBg.copy(alpha = 0.35f))
+                .background(inputBarBg)
                 .then(borderModifier)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -2080,11 +2071,10 @@ private fun ChatInputBar(
             TextField(
                 value = value,
                 onValueChange = onValueChange,
-                enabled = enabled,
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text(
-                        if (enabled) "Ask anything..." else "Connect AI to start chatting...",
+                        if (isAIReady) "Ask anything..." else "/android Open YouTube…",
                         color = secondaryTextColor
                     )
                 },
@@ -2105,9 +2095,8 @@ private fun ChatInputBar(
             )
 
         // Send button with pulse animation
-        val hasText = value.isNotBlank()
         val sendScale by animateFloatAsState(
-            targetValue = if (enabled && hasText) 1f else 0.7f,
+            targetValue = if (canSend) 1f else 0.7f,
             animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
             label = "sendScale"
         )
@@ -2117,20 +2106,20 @@ private fun ChatInputBar(
                 focusManager.clearFocus()
                 onSend()
             },
-            enabled = enabled && hasText,
+            enabled = canSend,
             modifier = Modifier
                 .scale(sendScale)
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(
-                    if (enabled && hasText) Brush.horizontalGradient(UserBubbleGrad)
+                    if (canSend) Brush.horizontalGradient(UserBubbleGrad)
                     else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                 )
         ) {
             Icon(
                 Icons.AutoMirrored.Filled.Send,
                 contentDescription = "Send",
-                tint = if (isDark) Color.White.copy(alpha = if (enabled && hasText) 1f else 0.15f) else Color.White.copy(alpha = if (enabled && hasText) 1f else 0.4f),
+                tint = Color.White.copy(alpha = if (canSend) 1f else if (isDark) 0.15f else 0.4f),
                 modifier = Modifier.size(18.dp)
             )
         }

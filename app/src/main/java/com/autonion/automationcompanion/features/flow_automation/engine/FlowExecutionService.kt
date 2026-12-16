@@ -22,10 +22,12 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
-import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
@@ -36,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 private const val TAG = "FlowExecutionService"
 private const val CHANNEL_ID = "flow_execution_channel"
@@ -45,45 +48,83 @@ private val DBG_CATEGORY = LogCategory.FLOW_BUILDER
 /**
  * Foreground service that hosts the FlowExecutionEngine.
  *
- * Shows a persistent notification with the active node name,
+ * Shows a persistent notification with the active node type,
  * and a floating overlay with a panic button to stop execution.
  *
  * Supports MediaProjection for visual trigger and screen ML nodes.
- * Pass EXTRA_RESULT_CODE + EXTRA_RESULT_DATA from a MediaProjection
- * consent intent to enable screen capture.
+ * Pass the activity result from the MediaProjection consent dialog to [start].
  */
 class FlowExecutionService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var executionEngine: FlowExecutionEngine
     private lateinit var repository: FlowRepository
     private var screenCaptureProvider: ScreenCaptureProvider? = null
-    private var activeFlowId: String? = null
+    private var run: FlowRun? = null
     private var hasRecordedSteps = false
-    private var currentStep = ""
-    private var recoveryStarted = false
-
-    // Overlay
+    private var currentNodeId: String? = null
+    private var isStopping = false
+    private var observer: Job? = null
     private var windowManager: WindowManager? = null
-    private var overlayView: FrameLayout? = null
+    private var overlayView: LinearLayout? = null
 
     companion object {
         private const val EXTRA_FLOW_ID = "extra_flow_id"
-        const val EXTRA_RESULT_CODE = "extra_result_code"
-        const val EXTRA_RESULT_DATA = "extra_result_data"
+        private const val EXTRA_RUN_ID = "extra_run_id"
+        private const val EXTRA_RESULT_CODE = "extra_result_code"
+        private const val EXTRA_RESULT_DATA = "extra_result_data"
         private const val ACTION_STOP = "com.autonion.automationcompanion.flow.STOP"
+        private const val STATE_PREFIX = "com.autonion.automationcompanion.flow.STATE_"
+        private val registry = FlowRunRegistry()
+        val activeRun = registry.activeRun
 
-        fun createIntent(
+        /** Called on the main thread from the editor, flow list or consent activity. */
+        fun start(
             context: Context,
             flowId: String,
             resultCode: Int? = null,
-            resultData: Intent? = null
-        ): Intent {
-            return Intent(context, FlowExecutionService::class.java).apply {
-                putExtra(EXTRA_FLOW_ID, flowId)
-                if (resultCode != null) putExtra(EXTRA_RESULT_CODE, resultCode)
-                if (resultData != null) putExtra(EXTRA_RESULT_DATA, resultData)
+            resultData: Intent? = null,
+            recoverRunId: String? = null
+        ): Boolean {
+            val run = registry.reserve(flowId, recoverRunId)
+            if (run == null) {
+                val reason = if (activeRun.value != null) "Stop the running flow before starting another."
+                    else "This run has expired. Start the flow again."
+                Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+                return false
             }
+            val intent = Intent(context, FlowExecutionService::class.java).apply {
+                putExtra(EXTRA_FLOW_ID, run.flowId)
+                putExtra(EXTRA_RUN_ID, run.runId)
+                if (resultCode != null && resultData != null) {
+                    putExtra(EXTRA_RESULT_CODE, resultCode)
+                    putExtra(EXTRA_RESULT_DATA, resultData)
+                }
+            }
+            return try {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (e: RuntimeException) {
+                registry.release(run)
+                Toast.makeText(context, "Could not start the flow. Open the app and try again.", Toast.LENGTH_LONG).show()
+                false
+            }
+        }
+
+        fun matches(event: Intent, flowId: String): Boolean =
+            event.getStringExtra(EXTRA_FLOW_ID) == flowId && registry.matches(flowId, event.getStringExtra(EXTRA_RUN_ID))
+
+        private fun stopIntent(context: Context, run: FlowRun) = Intent(context, FlowExecutionService::class.java).apply {
+            action = ACTION_STOP
+            // PendingIntent equality ignores extras. Keep old notifications bound to their run.
+            data = android.net.Uri.fromParts("flow-stop", run.runId, null)
+            putExtra(EXTRA_FLOW_ID, run.flowId)
+            putExtra(EXTRA_RUN_ID, run.runId)
+        }
+
+        fun stop(context: Context, flowId: String) {
+            val run = activeRun.value?.takeIf { it.flowId == flowId } ?: return
+            context.startService(stopIntent(context, run))
         }
     }
 
@@ -96,123 +137,95 @@ class FlowExecutionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            Log.d(TAG, "Stop action received")
-            DebugLogger.info(applicationContext, DBG_CATEGORY, "Stop Requested", "Stop action received via notification", TAG)
-            stopExecution()
+        val active = activeRun.value
+        if (intent == null || active == null || !matches(intent, active.flowId)) {
+            if (active == null) stopSelf(startId)
             return START_NOT_STICKY
         }
-
-        val flowId = intent?.getStringExtra(EXTRA_FLOW_ID)
-        if (flowId == null) {
-            Log.e(TAG, "No flow ID provided")
-            DebugLogger.error(applicationContext, DBG_CATEGORY, "Service Error", "No flow ID provided to service", TAG)
-            stopSelf()
+        if (intent.action == ACTION_STOP) {
+            if (run == active) finishRun(FlowExecutionState.Stopped)
             return START_NOT_STICKY
         }
-        if (activeFlowId == flowId && hasRecordedSteps && !isStopping) return START_NOT_STICKY
-        activeFlowId = flowId
-        recoveryStarted = false
+        if (run != null) return START_NOT_STICKY
+        run = active
         isStopping = false
-
-        // Determine if MediaProjection data is present
-        val hasMediaProjection = intent.hasExtra(EXTRA_RESULT_CODE) && intent.hasExtra(EXTRA_RESULT_DATA)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasMediaProjection) {
-            startForeground(NOTIFICATION_ID, buildNotification("Loading flow..."), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Explicitly use SPECIAL_USE type when no MediaProjection token is available.
-            // On SDK 34+ the system enforces the manifest-declared mediaProjection type
-            // even when the flag is omitted, causing a SecurityException.
-            startForeground(NOTIFICATION_ID, buildNotification("Loading flow..."), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, buildNotification("Loading flow..."))
+        currentNodeId = null
+        try {
+            startForegroundRun(intent, active.flowId)
+        } catch (e: Exception) {
+            Log.e(TAG, "Flow startup failed: ${e.javaClass.simpleName}")
+            finishRun(FlowExecutionState.Error(null, "Could not start the flow. Check permissions and try again."))
         }
-
-        // Initialize MediaProjection-based screen capture if consent data is present
-        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-        @Suppress("DEPRECATION")
-        val resultData = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
-
-        if (resultCode == android.app.Activity.RESULT_OK && resultData != null) {
-            Log.d(TAG, "MediaProjection consent available — initializing ScreenCaptureProvider")
-            DebugLogger.info(applicationContext, DBG_CATEGORY, "MediaProjection Ready", "Screen capture initialized for visual nodes", TAG)
-            screenCaptureProvider = ScreenCaptureProvider(this).also {
-                it.onProjectionLost = {
-                    recoverProjection()
-                }
-                it.start(resultCode, resultData)
-            }
-        }
-
-        // Create the engine with the (possibly null) capture provider
-        executionEngine = FlowExecutionEngine(applicationContext, screenCaptureProvider)
-
-        startFlowExecution(flowId)
-
         return START_NOT_STICKY
     }
 
-    private fun startFlowExecution(flowId: String) {
+    private fun startForegroundRun(intent: Intent, flowId: String) {
+        val hasMediaProjection = intent.hasExtra(EXTRA_RESULT_CODE) && intent.hasExtra(EXTRA_RESULT_DATA)
+        val notification = buildNotification("Loading flow…")
+        if (Build.VERSION.SDK_INT >= 34 || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasMediaProjection)) {
+            val type = if (hasMediaProjection) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                else android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            startForeground(NOTIFICATION_ID, notification, type)
+        } else startForeground(NOTIFICATION_ID, notification)
+
         val graph = repository.load(flowId)
         if (graph == null) {
-            Log.e(TAG, "Flow not found: $flowId")
-            DebugLogger.error(applicationContext, DBG_CATEGORY, "Flow Not Found", "Could not load flow with ID: $flowId", TAG)
-            stopSelf()
+            finishRun(FlowExecutionState.Error(null, "Could not load this flow."))
+            return
+        }
+        val reachable = graph.reachableNodes()
+        hasRecordedSteps = reachable.any { it.isRecordedInteraction() }
+        if (Build.VERSION.SDK_INT < 34 && hasRecordedSteps) {
+            val step = reachable.first { it.isRecordedInteraction() }
+            finishRun(FlowExecutionState.Error(step.id, "Assisted steps require Android 14 or later."))
+            return
+        }
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        @Suppress("DEPRECATION")
+        val resultData = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+        if (resultCode == android.app.Activity.RESULT_OK && resultData != null) {
+            val provider = ScreenCaptureProvider(this)
+            screenCaptureProvider = provider
+            provider.onProjectionLost = {
+                scope.launch {
+                    if (screenCaptureProvider === provider && !isStopping) {
+                        if (hasRecordedSteps) finishRun(FlowExecutionState.Error(currentNodeId,
+                            "Screen sharing stopped. Review the flow before running it again."))
+                        else finishRun(FlowExecutionState.Stopped, recover = true)
+                    }
+                }
+            }
+            provider.start(resultCode, resultData)
+        }
+        if (isStopping) return
+        if (screenCaptureProvider == null && reachable.any { it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection()) }) {
+            finishRun(FlowExecutionState.Error(null, "Run this flow with screen sharing enabled."))
             return
         }
 
-        Log.d(TAG, "Starting flow execution: ${graph.name}")
-        DebugLogger.info(applicationContext, DBG_CATEGORY, "Service Starting Flow", "Loaded flow '${graph.name}' (${graph.nodes.size} nodes, ${graph.edges.size} edges)", TAG)
-
-        val reachable = graph.reachableNodes()
-        if (screenCaptureProvider == null && reachable.any { it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection()) }) {
-            DebugLogger.warning(applicationContext, DBG_CATEGORY, "No MediaProjection", "A reachable step needs screen capture. Run the flow with screen sharing enabled.", TAG)
-        }
-        hasRecordedSteps = reachable.any { it.isRecordedInteraction() }
+        // Overlays can cover assisted image and swipe targets. The notification and
+        // in-app Stop controls remain bound to this run even when the orb is hidden.
         if (reachable.none { (it is VisualTriggerNode && (it.recordedImage != null || it.assistedPackage != null)) ||
             (it is GestureNode && it.recordedSwipe != null) || it.missingTargetCondition?.action == MissingTargetAction.SWIPE_UP }) showOverlay()
 
-        // Observe state changes
-        scope.launch {
+        executionEngine = FlowExecutionEngine(applicationContext, screenCaptureProvider)
+        observer = scope.launch {
             executionEngine.state.collect { state ->
                 when (state) {
                     is FlowExecutionState.Running -> {
-                        currentStep = state.currentNodeLabel
+                        currentNodeId = state.currentNodeId
                         updateNotification("Running: ${state.currentNodeLabel}")
                         updateOverlayStatus(state.currentNodeLabel)
-                        // Bug #15 fix: Broadcast state to ViewModel
-                        broadcastState("com.autonion.automationcompanion.flow.STATE_RUNNING") {
+                        broadcastState("RUNNING") {
                             putExtra("node_id", state.currentNodeId)
                             putExtra("node_label", state.currentNodeLabel)
                         }
                     }
-                    is FlowExecutionState.Completed -> {
-                        Log.d(TAG, "Flow completed")
-                        DebugLogger.success(applicationContext, DBG_CATEGORY, "Flow Complete", "Flow finished — stopping service", TAG)
-                        updateNotification("Flow completed")
-                        broadcastState("com.autonion.automationcompanion.flow.STATE_COMPLETED")
-                        stopExecution(reportStopped = false)
-                    }
-                    is FlowExecutionState.Error -> {
-                        Log.e(TAG, "Flow error: ${state.message}")
-                        DebugLogger.error(applicationContext, DBG_CATEGORY, "Flow Error", "Error: ${state.message}", TAG)
-                        if (hasRecordedSteps) android.widget.Toast.makeText(this@FlowExecutionService,
-                            state.message, android.widget.Toast.LENGTH_LONG).show()
-                        updateNotification("Error: ${state.message}")
-                        broadcastState("com.autonion.automationcompanion.flow.STATE_ERROR") {
-                            putExtra("message", state.message)
-                        }
-                        stopExecution(reportStopped = false)
-                    }
-                    is FlowExecutionState.Stopped -> {
-                        stopExecution()
-                    }
-                    else -> { /* Idle, NodeCompleted — no action needed */ }
+                    FlowExecutionState.Completed, FlowExecutionState.Stopped, is FlowExecutionState.Error -> finishRun(state)
+                    else -> Unit
                 }
             }
         }
-
         executionEngine.execute(graph, scope)
     }
 
@@ -233,9 +246,7 @@ class FlowExecutionService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
-        val stopIntent = Intent(this, FlowExecutionService::class.java).apply {
-            action = ACTION_STOP
-        }
+        val stopIntent = stopIntent(this, requireNotNull(run))
         val stopPending = PendingIntent.getService(
             this, 0, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -251,33 +262,18 @@ class FlowExecutionService : Service() {
     }
 
     private fun updateNotification(text: String) {
-        if (recoveryStarted) return
+        if (isStopping) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
-    private fun recoverProjection() {
-        if (hasRecordedSteps) {
-            val message = "$currentStep: Screen sharing stopped. Review the flow before running it again."
-            broadcastState("com.autonion.automationcompanion.flow.STATE_ERROR") { putExtra("message", message) }
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
-            stopExecution(reportStopped = false)
-            return
-        }
-        if (recoveryStarted) return
-        val flowId = activeFlowId ?: run {
-            Log.e(TAG, "MediaProjection lost without an active flow ID")
-            stopExecution()
-            return
-        }
-
-        recoveryStarted = true
-        val recoveryIntent = FlowMediaProjectionActivity.flowRecoveryIntent(this, flowId)
+    private fun requestFreshConsent(owner: FlowRun) {
+        val recoveryIntent = FlowMediaProjectionActivity.flowRecoveryIntent(this, owner.flowId, owner.runId)
         val recoveryPendingIntent = PendingIntent.getActivity(
             this,
             NOTIFICATION_ID,
             recoveryIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Screen capture stopped")
@@ -291,7 +287,7 @@ class FlowExecutionService : Service() {
             .build()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
 
-        Log.w(TAG, "MediaProjection lost; requesting fresh consent for flow $flowId")
+        Log.w(TAG, "MediaProjection lost; requesting fresh consent for flow ${owner.flowId}")
         DebugLogger.warning(
             applicationContext,
             DBG_CATEGORY,
@@ -304,8 +300,6 @@ class FlowExecutionService : Service() {
             runCatching { startActivity(recoveryIntent) }
                 .onFailure { Log.w(TAG, "Could not open screen-capture consent automatically", it) }
         }
-
-        stopExecution(detachNotification = true)
     }
 
     // ─── Floating Overlay (Panic Button + Status) ────────────────────────
@@ -339,7 +333,8 @@ class FlowExecutionService : Service() {
                 y = 200
             }
 
-            overlayView = FrameLayout(this).apply {
+            overlayView = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
                 // Simple overlay: status text + stop button
                 val statusText = TextView(this@FlowExecutionService).apply {
                     id = android.R.id.text1
@@ -350,11 +345,14 @@ class FlowExecutionService : Service() {
                 }
 
                 val stopButton = ImageButton(this@FlowExecutionService).apply {
-                    setImageResource(android.R.drawable.ic_delete)
+                    setImageResource(android.R.drawable.ic_media_pause)
+                    contentDescription = "Stop flow"
+                    minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                    minimumWidth = minimumHeight
                     setBackgroundColor(0xFFFF1744.toInt())
                     setPadding(24, 24, 24, 24)
                     setOnClickListener {
-                        executionEngine.stop()
+                        finishRun(FlowExecutionState.Stopped)
                     }
                 }
 
@@ -384,41 +382,71 @@ class FlowExecutionService : Service() {
         }
     }
 
-    // ─── State Broadcasting ──────────────────────────────────────────────
-
-    /**
-     * Bug #15 fix: Broadcast execution state to the ViewModel via LocalBroadcastManager.
-     */
-    private fun broadcastState(action: String, extras: (android.content.Intent.() -> Unit)? = null) {
-        val intent = android.content.Intent(action)
-        extras?.invoke(intent)
+    /** Deliver synchronously on main while the lease is still valid, including terminal events. */
+    private fun broadcastState(status: String, extras: Intent.() -> Unit = {}) {
+        val owner = run ?: return
+        val intent = Intent(STATE_PREFIX + status).apply {
+            putExtra(EXTRA_FLOW_ID, owner.flowId)
+            putExtra(EXTRA_RUN_ID, owner.runId)
+            extras()
+        }
         androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(applicationContext)
-            .sendBroadcast(intent)
+            .sendBroadcastSync(intent)
     }
 
-    // ─── Lifecycle ───────────────────────────────────────────────────────
-
-    private var isStopping = false
-
-    private fun stopExecution(detachNotification: Boolean = false, reportStopped: Boolean = true) {
-        if (isStopping) return  // Prevent re-entrant calls
+    private fun finishRun(state: FlowExecutionState, recover: Boolean = false) {
+        val owner = run ?: return
+        if (isStopping) return
         isStopping = true
-        // Cleanup also puts the engine in Stopped. Preserve the result already shown in the editor.
-        if (reportStopped) broadcastState("com.autonion.automationcompanion.flow.STATE_STOPPED")
-        if (::executionEngine.isInitialized) executionEngine.stop()
-        screenCaptureProvider?.stop()
+        observer?.cancel()
+        screenCaptureProvider?.onProjectionLost = null
+        scope.launch {
+            // Do not admit another start while a cancelled executor still owns a
+            // gesture, a frame or the shared native matcher.
+            if (::executionEngine.isInitialized) executionEngine.cancelAndJoin()
+            releaseResources()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            try {
+                when (state) {
+                    FlowExecutionState.Completed -> broadcastState("COMPLETED")
+                    is FlowExecutionState.Error -> {
+                        if (hasRecordedSteps) Toast.makeText(this@FlowExecutionService,
+                            state.message, Toast.LENGTH_LONG).show()
+                        broadcastState("ERROR") {
+                            putExtra("message", state.message)
+                            putExtra("node_id", state.nodeId)
+                        }
+                    }
+                    else -> broadcastState("STOPPED")
+                }
+            } finally {
+                run = null
+                registry.release(owner, allowRecovery = recover)
+            }
+            if (recover) requestFreshConsent(owner)
+        }
+    }
+
+    private fun releaseResources() {
+        screenCaptureProvider?.let { provider ->
+            provider.onProjectionLost = null
+            runCatching { provider.stop() }.onFailure { Log.w(TAG, "Could not release capture", it) }
+        }
         screenCaptureProvider = null
         removeOverlay()
-        stopForeground(if (detachNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        if (!isStopping && ::executionEngine.isInitialized) executionEngine.stop()
-        screenCaptureProvider?.stop()
-        screenCaptureProvider = null
-        removeOverlay()
+        val owner = run
         scope.cancel()
+        releaseResources()
+        if (owner != null) {
+            // External service teardown can pre-empt finishRun. Hold the reservation
+            // until all children of the service scope have actually terminated.
+            broadcastState("STOPPED")
+            scope.coroutineContext[Job]?.invokeOnCompletion { registry.release(owner) }
+        }
+        super.onDestroy()
     }
 }

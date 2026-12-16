@@ -37,14 +37,50 @@ data class FlowGraph(
     fun outgoingEdges(nodeId: String): List<FlowEdge> =
         edges.filter { it.fromNodeId == nodeId }
 
-    internal fun missKey(node: FlowNode) = outgoingEdges(node.id).firstNotNullOfOrNull {
-        (it.condition as? EdgeCondition.IfNotImageFound)?.contextKey
-    } ?: if (failureEdge(node.id) != null || outgoingEdges(node.id).any { it.condition is EdgeCondition.IfImageFound }) resultKey(node) else null
+    /** Bind a check to its own output. An unrelated context comparison cannot retarget a scan. */
+    internal fun missKey(node: FlowNode): String? {
+        val key = resultKey(node)
+        return key.takeIf {
+            outgoingEdges(node.id).any { edge ->
+                edge.isFailurePath || edge.condition == EdgeCondition.IfNotImageFound(key) ||
+                    edge.condition == EdgeCondition.IfImageFound(key)
+            }
+        }
+    }
 
     private fun FlowEdge.isContinuation() = !isFailurePath && (condition == null ||
         condition is EdgeCondition.Always || condition is EdgeCondition.WaitSeconds)
 
-    internal fun hasOpenSuccessPort(id: String) = outgoingEdges(id).none { it.isContinuation() || it.condition is EdgeCondition.Else || it.condition is EdgeCondition.StopExecution }
+    private fun FlowEdge.coversSuccess(key: String?) = !isFailurePath && (isContinuation() ||
+        key != null && condition == EdgeCondition.IfImageFound(key))
+
+    internal fun hasOpenSuccessPort(id: String): Boolean {
+        val key = nodeById(id)?.let(::resultKey)
+        return outgoingEdges(id).none {
+            it.coversSuccess(key) || it.condition is EdgeCondition.Else || it.condition is EdgeCondition.StopExecution
+        }
+    }
+
+    /** Structural reachability alone cannot detect two routes that consume the same outcome. */
+    internal fun branchWarnings(): List<String> = reachableNodes().mapNotNull { node ->
+        branchWarning(node)
+    }
+
+    internal fun branchWarning(node: FlowNode): String? {
+        val routes = outgoingEdges(node.id)
+        val key = resultKey(node)
+        return when {
+            routes.count { it.isFailurePath || it.condition == EdgeCondition.IfNotImageFound(key) } > 1 ->
+                "“${node.label}” has two missing or failure paths. Keep only one."
+            routes.count { it.coversSuccess(key) } > 1 ->
+                "“${node.label}” has competing success paths. Continue from the last step on the chosen path."
+            routes.any { it.isFailurePath && it.condition is EdgeCondition.IfImageFound } ->
+                "Review the conflicting Found condition on the failure path from “${node.label}”."
+            node.isRecordedInteraction() && routes.any { it.condition is EdgeCondition.Retry } ->
+                "Use a missing-target branch on “${node.label}” instead of Retry on Failure."
+            else -> null
+        }
+    }
 
     /** A miss branch can use an ordinary Repeat whose body explicitly reconnects to the check. */
     internal fun recoveryReturn(repeat: FlowNode, checkId: String): FlowEdge? {
@@ -59,7 +95,7 @@ data class FlowGraph(
         }
     }
 
-    private fun resultKey(target: FlowNode) = when (target) {
+    internal fun resultKey(target: FlowNode) = when (target) {
         is VisualTriggerNode -> target.outputContextKey
         is ScreenMLNode -> target.outputContextKey
         is ClipboardNode -> target.contextKey
@@ -69,7 +105,8 @@ data class FlowGraph(
     internal fun addRecovery(target: FlowNode, pkg: String, action: MissingTargetAction, attempts: Int? = null): FlowGraph {
         val body = if (action == MissingTargetAction.WAIT) DelayNode(label = "Wait", delayMs = 1000)
             else GestureNode(label = "Swipe up", gestureType = GestureType.SWIPE, recordedSwipe = RecordedSwipe(pkg, "up"))
-        return addBranch(target, AssistedBranch(body, recheck = true, attempts = attempts))
+        // null is an explicit unlimited loop, zero means perform the action once with no return edge.
+        return addBranch(target, AssistedBranch(body, recheck = attempts != 0, attempts = attempts?.takeUnless { it == 0 }))
     }
 
     internal fun addBranch(target: FlowNode, branch: AssistedBranch): FlowGraph {
@@ -80,7 +117,7 @@ data class FlowGraph(
                 target is ClipboardNode && target.operation == ClipboardOperation.READ) { "Choose a step that produces text for this condition." }
         }
         val condition = when (branch.whenResult) {
-            BranchWhen.MISSING -> null
+            BranchWhen.MISSING -> EdgeCondition.IfNotImageFound(key)
             BranchWhen.FOUND -> EdgeCondition.IfImageFound(key)
             BranchWhen.CONTAINS -> EdgeCondition.IfTextContains(key, branch.value)
             BranchWhen.EQUALS -> EdgeCondition.IfContextEquals(key, branch.value)
@@ -88,18 +125,27 @@ data class FlowGraph(
             BranchWhen.NOT_EQUALS -> EdgeCondition.IfNotContextEquals(key, branch.value)
         }
         val missing = branch.whenResult == BranchWhen.MISSING
+        require(!branch.recheck || missing) { "Only a missing target can be rechecked." }
+        require(branch.whenResult != BranchWhen.FOUND || hasOpenSuccessPort(target.id)) {
+            "This step already has a success path. Continue from its last step or edit its connection."
+        }
         val outgoing = outgoingEdges(target.id)
         require(if (missing) outgoing.none { it.isFailurePath || it.condition is EdgeCondition.IfNotImageFound }
             else outgoing.none { !it.isFailurePath && it.condition == condition }) { "This branch already exists. Edit its connection on the canvas." }
         // Keep a branch below the failure port and clear of the main path and any earlier branch.
         val row = NodeDimensions.ROW_STEP
-        val rows = 1 + (if (branch.attempts != null) 1 else 0) + (if (branch.nextStep != null) 1 else 0)
+        require(branch.intervalMs == 0L || branch.intervalMs > 0L && missing && branch.recheck)
+        // A timed unlimited loop needs a Repeat node to carry the interval. The existing
+        // untimed unlimited loop still reconnects the action directly to the target.
+        val repeatCount = branch.attempts ?: 0.takeIf { branch.intervalMs > 0 }
+        val rows = 1 + (if (repeatCount != null) 1 else 0) + (if (branch.nextStep != null) 1 else 0)
         val rightmost = nodes.filter { it.position.y > target.position.y && it.position.y <= target.position.y + rows * row }
             .maxOfOrNull { it.position.x } ?: target.position.x
         val pos = NodePosition(maxOf(target.position.x, rightmost) + NodeDimensions.COLUMN_STEP, target.position.y + row)
-        val repeat = branch.attempts?.let {
-            require(it > 0 && missing && branch.recheck)
-            RepeatNode(label = "Repeat if missing", repeatCount = it, delayBetweenMs = 0, position = pos)
+        val repeat = repeatCount?.let {
+            require((branch.attempts == null || it > 0) && missing && branch.recheck)
+            RepeatNode(label = "Repeat if missing", repeatCount = it, delayBetweenMs = branch.intervalMs,
+                fixedInterval = branch.intervalMs > 0, position = pos)
         }
         val dest = branch.destination
         val bodyPos = if (repeat == null) pos else pos.copy(y = pos.y + row)
@@ -108,6 +154,13 @@ data class FlowGraph(
         // Evaluate the approved conditional route before any existing unconditional continuation.
         var graph = withNode(body).copy(edges = listOf(first) + edges)
         if (repeat != null) graph = graph.withNode(repeat).withEdge(FlowEdge(fromNodeId = repeat.id, toNodeId = body.id))
+        if (branch.backAfterLimit) {
+            requireNotNull(repeat)
+            val swipe = requireNotNull((body as? GestureNode)?.recordedSwipe)
+            val back = GestureNode(label = "Back after ${repeat.repeatCount} retries", recordedBackPackage = swipe.packageName,
+                position = pos.copy(x = pos.x + NodeDimensions.COLUMN_STEP))
+            graph = graph.withNode(back).withEdge(FlowEdge(fromNodeId = repeat.id, toNodeId = back.id, isFailurePath = true))
+        }
         val tail = branch.nextStep?.atPosition(bodyPos.copy(y = bodyPos.y + row))
         if (tail != null) graph = graph.withNode(tail).withEdge(FlowEdge(fromNodeId = body.id, toNodeId = tail.id))
         if (branch.recheck) graph = graph.withEdge(FlowEdge(fromNodeId = tail?.id ?: body.id, toNodeId = target.id))
@@ -162,7 +215,9 @@ data class FlowGraph(
     /** Recording can start with the search editor open, although the launcher later opens the app's home screen. */
     internal fun withLaunchSearchOpener(input: InputNode): FlowGraph {
         val field = input.recordedField ?: return this
-        if (!input.submitAfterInput || (input.inputSource as? InputSource.Static)?.text?.length !in 1..200 || field.requiresFocus || !field.identifiable ||
+        val query = input.inputSource
+        if (!input.submitAfterInput || (query !is InputSource.FromContext && (query as? InputSource.Static)?.text?.length !in 1..200) ||
+            field.requiresFocus || !field.identifiable ||
             input.replaceSearchQuery != null || input.ifMissing != null || missKey(input) != null) return this
         val edge = incomingSteps(input.id).singleOrNull()?.takeIf { it.isContinuation() } ?: return this
         val launch = nodeById(edge.fromNodeId)
@@ -223,9 +278,11 @@ data class FlowGraph(
         val target = opener.recordedSelector ?: return null
         val saved = opener.reopenSearch
         if (saved?.previousQuery != null) return saved
-        if (opener.recordedSearchQuery != null || opener.recordedMessage != null ||
-            (saved == null && !target.title.equals("Search", ignoreCase = true) && !target.hasSearchActionId())) return null
-        return next(opener).submittedSearch()?.takeIf {
+        if (opener.recordedSearchQuery != null || opener.recordedMessage != null || opener.recordedSearchResult) return null
+        val submitted = next(opener).submittedSearch()
+        if (saved == null && !opener.recordedSearchOpener && !target.title.equals("Search", ignoreCase = true) && !target.hasSearchActionId() &&
+            submitted?.matchesQueryBar(target) != true) return null
+        return submitted?.takeIf {
             it.field.packageName == target.packageName && (saved == null || saved.field == it.field)
         } ?: saved
     }
@@ -315,7 +372,16 @@ data class FlowGraph(
     fun withEdge(edge: FlowEdge): FlowGraph {
         val updated = edges.toMutableList()
         val idx = updated.indexOfFirst { it.id == edge.id }
-        if (idx >= 0) updated[idx] = edge else updated.add(edge)
+        // Editing the condition must also change the port. Legacy failure edges may have no
+        // condition. Keep them intact until the user explicitly changes their outcome.
+        val source = nodeById(edge.fromNodeId)
+        val routed = when {
+            edge.condition is EdgeCondition.IfImageFound -> edge.copy(isFailurePath = false)
+            source != null && edge.condition == EdgeCondition.IfNotImageFound(resultKey(source)) ->
+                edge.copy(isFailurePath = true)
+            else -> edge
+        }
+        if (idx >= 0) updated[idx] = routed else updated.add(routed)
         return copy(edges = updated, updatedAt = System.currentTimeMillis())
     }
 

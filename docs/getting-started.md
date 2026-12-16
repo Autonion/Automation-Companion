@@ -30,13 +30,37 @@ The home menu includes **Excluded Apps** and **Backup & Restore**. [Feature guid
 
 ## Connect an AI engine
 
-Open the floating Omni-Chat button on Home and use its settings to choose an inference mode. The **FAQ** tab displays answers offline. The **Chat** input is enabled when the chosen engine is ready.
+In Flow Builder, choose **Record with assistance** → **Assistant settings**, or open the settings in Omni-Chat. You can use the offline FAQ, build a graph and record manually without a model.
 
-- **On-Device SLM.** Open the model manager from **Semantic Automation** (which also lets you switch between all three inference modes). Download or select a compatible model file, import it, and select it as active in local mode. Once loaded, inference runs on your phone. The manager supports GGUF and legacy MediaPipe model files.
+- **On-Device SLM.** Open the model manager from the recorder and choose on-device inference. Download or select a compatible model file, import it, and select it as active in local mode. Once loaded, inference runs on your phone. The manager supports GGUF and legacy MediaPipe model files.
 - **Server LLM.** Run Ollama on a computer with a model installed. Make the server reachable on your local network, enter that computer’s LAN address in Autonion’s server settings, connect, and select a model.
 - **Cloud API.** Review the cloud consent prompt. Choose a provider, enter your API key and choose a model. A custom provider also needs its OpenAI-compatible endpoint. This mode sends the prompt and relevant context to that provider.
 
-Once connected, try “open Settings” from **Semantic Automation**. Follow the accessibility and overlay prompts. The floating stop control ends the run. [Android app guide](../app/src/main/assets/knowledge/android_app_guide.md)
+### Record a guided flow
+
+1. On Android 14 or later, open a flow and choose **Record with assistance**. Enable Accessibility when prompted.
+2. Enter “Open YouTube and go to Shorts” and choose **Ask assistant**. Confirm the app and the proposed launch. The recorder sets Start and inspects the visible screen.
+3. Check that the highlight is on the Shorts tab. Choose **UI element · preview** or **Image · Visual Trigger**. For an image, allow screen capture and review the crop and search area.
+4. Choose **Save only** to keep the step without performing it, or choose the action that saves and tries it. If the highlight is wrong, reject it and rescan or select the target manually.
+5. Choose **Save and review flow** to save immediately, or **Finish · review graph** to edit the draft before saving. **Run** replays the saved steps locally. Use **Stop** to end a run.
+
+### Handle a missing image
+
+For “Play one piece video in YouTube”, review the search text before approving it. If the assistant picks the wrong field, reject it and choose the field manually. At the results, choose a thumbnail with **Image Match**. Review the crop, search area and time allowed for the image to appear.
+
+After saving the target, choose **Add condition**. For example, enter “on image not found, open Notes”, confirm the installed app and review the **Missing** connection. If capture is blocked or several identical images match, the run stops for review. Neither case opens Notes.
+
+| When the image is missing | What happens |
+| --- | --- |
+| “Wait 2 seconds” | The flow waits once and continues along that path. |
+| “Wait 2 seconds and retry” | The flow waits and checks the image one more time. |
+| “Retry 3 times” | The flow makes up to three more checks after the initial search. |
+| “Swipe down every 3 seconds” | The assistant asks how many times to retry. Enter a count or choose **Retry until found or stopped**, then review and save. The interval includes the swipe and image check. |
+| **Retry until found or stopped** | The flow keeps checking while the image is missing. Use **Stop** to end the loop. |
+
+After a swipe, the flow checks fresh frames before tapping the image at its latest stable position. A slow screen can extend the interval. If the image keeps moving or matches multiple locations, the flow stops without tapping.
+
+[Android app guide](../app/src/main/assets/knowledge/android_app_guide.md#semantic-automation)
 
 ## Pair a Windows PC
 

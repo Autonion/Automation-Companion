@@ -20,6 +20,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
+import com.autonion.automationcompanion.R
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,7 +37,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.autonion.automationcompanion.features.flow_automation.model.*
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.assistedImageWaitMs
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.withAssistedImageWaitMs
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.FlowEditorColors
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.NodeColors
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.flowEditorColors
@@ -49,7 +59,7 @@ fun NodeConfigPanel(
     onLaunchOverlay: (FlowNode) -> Unit,
     onDone: () -> Unit,
     onRecordAgain: (() -> Unit)? = null,
-    onAddRecovery: ((MissingTargetAction) -> Unit)? = null,
+    onAddRecovery: ((MissingTargetAction, Int?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
@@ -85,7 +95,7 @@ fun NodeConfigPanel(
                     fontSize = 18.sp
                 )
                 TextButton(onClick = onDone) {
-                    Text("Done", color = editorColors.accentTealText)
+                    Text(stringResource(R.string.flow_edge_done), color = editorColors.accentTealText)
                 }
             }
 
@@ -171,13 +181,12 @@ fun NodeConfigPanel(
                     val bitmap = remember(node.templateImagePath) { android.graphics.BitmapFactory.decodeFile(node.templateImagePath) }
                     bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "Saved crop", Modifier.heightIn(max = 96.dp)) }
                 }
-                if (onRecordAgain != null && message == null && (node as? ScreenMLNode)?.recordedSearchQuery == null) TextButton(onClick = onRecordAgain) { Text("Select target again") }
             } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
                 is GestureNode -> GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is VisualTriggerNode -> VisualTriggerNodeConfig(node, onUpdateNode, onLaunchOverlay)
                 is ScreenMLNode -> if (node.recordedTextSource != null) {
-                    Text("Read current text from ${node.recordedTextSource.packageName}")
+                    Text("Read ${if (node.firstLineOnly) "the first line" else "current text"} from ${node.recordedTextSource.packageName}")
                     Text(node.recordedTextSource.resourceId ?: "Selected position in the screen layout")
                     Text("Flow value · ${node.outputContextKey}")
                 } else ScreenMLNodeConfig(node, onUpdateNode, onLaunchOverlay)
@@ -188,15 +197,15 @@ fun NodeConfigPanel(
                 is InputNode -> InputNodeConfig(node, onUpdateNode)
             }
 
+            if (onRecordAgain != null && (node.isRecordedTap() ||
+                    node is InputNode && node.recordedField != null ||
+                    node is ScreenMLNode && node.recordedTextSource != null)) {
+                TextButton(onClick = onRecordAgain) { Text(stringResource(R.string.flow_branch_reselect)) }
+            }
             if (onAddRecovery != null && node.conditionTarget != null && node.missingTargetCondition == null) {
-                var adding by remember(node.id) { mutableStateOf(false) }
-                TextButton(onClick = { adding = true }) { Text("Add missing-target branch") }
-                DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
-                    MissingTargetAction.entries.forEach { action ->
-                        DropdownMenuItem(text = { Text(if (action == MissingTargetAction.WAIT) "Wait and check again" else "Swipe up and check again") },
-                            onClick = { adding = false; onAddRecovery(action) })
-                    }
-                }
+                var adding by rememberSaveable(node.id) { mutableStateOf(false) }
+                TextButton(onClick = { adding = true }) { Text(stringResource(R.string.flow_branch_add_missing)) }
+                if (adding) MissingBranchDialog(node, onAddRecovery, onDismiss = { adding = false })
             }
             node.missingTargetCondition?.let { condition ->
                 Text(condition.description, color = editorColors.panelText)
@@ -209,15 +218,15 @@ fun NodeConfigPanel(
                         editing = false
                     }
                     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-                    AlertDialog(onDismissRequest = { editing = false }, title = { Text("If the target is missing") },
+                    AlertDialog(onDismissRequest = { editing = false }, title = { Text(stringResource(R.string.flow_branch_target_missing)) },
                         text = {
                             Column {
                                 AndroidView(factory = { MissingTargetConditionForm(it, condition, textColor).also { view -> form = view } })
                                 TextButton(onClick = { applyCondition(null) }) { Text("Remove condition") }
                             }
                         },
-                        confirmButton = { TextButton(onClick = { form?.let { applyCondition(it.condition) } }) { Text("Save") } },
-                        dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } })
+                        confirmButton = { TextButton(onClick = { form?.let { applyCondition(it.condition) } }) { Text(stringResource(R.string.save)) } },
+                        dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.cancel)) } })
                 }
             }
 
@@ -240,6 +249,65 @@ fun NodeConfigPanel(
     }
 }
 
+private enum class RetryMode(@StringRes val label: Int) {
+    ONCE_ONLY(R.string.flow_branch_wait_once),
+    RETRY_ONCE(R.string.flow_branch_retry_once),
+    LIMITED(R.string.flow_branch_retry_limited),
+    UNLIMITED(R.string.flow_branch_retry_unlimited)
+}
+
+@Composable
+private fun MissingBranchDialog(
+    node: FlowNode,
+    onAdd: (MissingTargetAction, Int?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var action by rememberSaveable(node.id) { mutableStateOf(MissingTargetAction.WAIT) }
+    var mode by rememberSaveable(node.id) { mutableStateOf(RetryMode.RETRY_ONCE) }
+    var limit by rememberSaveable(node.id) { mutableStateOf("3") }
+    val count = when (mode) {
+        RetryMode.ONCE_ONLY -> 0
+        RetryMode.RETRY_ONCE -> 1
+        RetryMode.LIMITED -> limit.toIntOrNull()?.takeIf { it > 0 }
+        RetryMode.UNLIMITED -> null
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (node is ClipboardNode) stringResource(R.string.flow_branch_clipboard_empty) else stringResource(R.string.flow_branch_target_missing)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FilterChip(selected = action == MissingTargetAction.WAIT, onClick = { action = MissingTargetAction.WAIT },
+                    label = { Text(stringResource(R.string.flow_branch_wait)) })
+                if (node !is ClipboardNode) {
+                    FilterChip(selected = action == MissingTargetAction.SWIPE_UP, onClick = { action = MissingTargetAction.SWIPE_UP },
+                        label = { Text(stringResource(R.string.flow_branch_swipe)) })
+                }
+                RetryMode.entries.forEach { option ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(mode == option, role = Role.RadioButton) { mode = option },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = mode == option, onClick = null)
+                        Text(stringResource(option.label), Modifier.padding(start = 12.dp))
+                    }
+                }
+                if (mode == RetryMode.LIMITED) {
+                    OutlinedTextField(value = limit, onValueChange = { limit = it },
+                        label = { Text(stringResource(R.string.flow_edge_retries)) }, isError = count == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                }
+                if (mode == RetryMode.UNLIMITED) Text(stringResource(R.string.flow_branch_retry_warning))
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = mode != RetryMode.LIMITED || count != null, onClick = {
+                onDismiss()
+                onAdd(action, count)
+            }) { Text(stringResource(R.string.flow_branch_add)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
+    )
+}
+
 // ─── App Picker Composable ───────────────────────────────────────────────────
 
 /**
@@ -250,7 +318,7 @@ internal data class AppItem(
     val packageName: String
 )
 
-internal fun installedLaunchApps(context: android.content.Context): List<AppItem> {
+internal fun installedLaunchApps(context: android.content.Context, assisted: Boolean = false): List<AppItem> {
     val pm = context.packageManager
     val mainIntent = android.content.Intent(android.content.Intent.ACTION_MAIN, null).apply {
         addCategory(android.content.Intent.CATEGORY_LAUNCHER)
@@ -260,7 +328,8 @@ internal fun installedLaunchApps(context: android.content.Context): List<AppItem
             val pkgName = resolveInfo.activityInfo.packageName
             val appName = resolveInfo.loadLabel(pm).toString()
             // Exclude self
-            if (pkgName == context.packageName) null
+            if (pkgName == context.packageName ||
+                assisted && runCatching { RecorderWindow.requireEligible(pkgName, context) }.isFailure) null
             else AppItem(appName, pkgName)
         }
         .distinctBy { it.packageName }
@@ -277,13 +346,14 @@ private fun AppPickerDropdown(
     selectedPackage: String,
     onAppSelected: (String?) -> Unit,
     accentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    assisted: Boolean = false
 ) {
     val editorColors = flowEditorColors()
     val isDark = isSystemInDarkTheme()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val context = LocalContext.current
-    val installedApps = remember { installedLaunchApps(context) }
+    val installedApps = remember(context, assisted) { installedLaunchApps(context, assisted) }
 
     var expanded by remember { mutableStateOf(false) }
     var searchQuery by remember(selectedPackage) {
@@ -432,11 +502,17 @@ private fun LaunchAppNodeConfig(node: LaunchAppNode, onUpdate: (FlowNode) -> Uni
         onAppSelected = { pkg ->
             onUpdate(node.copy(appPackageName = pkg ?: ""))
         },
-        accentColor = NodeColors.LaunchAppTeal
+        accentColor = NodeColors.LaunchAppTeal,
+        assisted = node.awaitRecordedWindow
     )
 
     Spacer(Modifier.height(12.dp))
 
+    if (node.awaitRecordedWindow) {
+        Text(stringResource(R.string.flow_launch_wait),
+            color = editorColors.panelDimText, fontSize = 13.sp)
+        return
+    }
     var delay by remember(node.id) { mutableStateOf(node.launchDelayMs.toString()) }
     OutlinedTextField(
         value = delay,
@@ -587,6 +663,7 @@ private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Uni
 
 @Composable
 private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
+    if (node.appendOnNewLine) Text("Append on a new line below the existing text. An empty field stops the run.")
     if (node.submitAfterInput && node.inputSource is InputSource.Static) node.replaceSearchQuery?.let {
         Text("This search can replace the previous query “$it”.")
     }
@@ -689,6 +766,10 @@ private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
 
 @Composable
 private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, onLaunchOverlay: (FlowNode) -> Unit) {
+    node.recordedBackPackage?.let {
+        Text("Press Back once while $it is open, then stop.")
+        return
+    }
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     if (node.recordedActionsJson.isNotEmpty()) {
@@ -706,6 +787,10 @@ private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, o
     }
 
     node.recordedSwipe?.let { swipe ->
+        if (swipe.untilEnd) {
+            Text("Scroll down until the app reports the end of the page in ${swipe.packageName}.")
+            return
+        }
         Text("Swipe direction", color = editorColors.panelText)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (direction in listOf("up", "down", "left", "right")) {
@@ -854,22 +939,33 @@ private fun VisualTriggerNodeConfig(node: VisualTriggerNode, onUpdate: (FlowNode
 
     Spacer(Modifier.height(16.dp))
 
-    var threshold by remember(node.id) { mutableStateOf(node.threshold) }
     var outputKey by remember(node.id) { mutableStateOf(node.outputContextKey) }
-
-    Text("Threshold: ${String.format("%.2f", threshold)}", color = editorColors.panelText, fontSize = 13.sp)
-    Slider(
-        value = threshold,
-        onValueChange = {
-            threshold = it
-            onUpdate(node.copy(threshold = it))
-        },
-        valueRange = 0.5f..1.0f,
-        colors = SliderDefaults.colors(
-            thumbColor = NodeColors.VisualTriggerPurple,
-            activeTrackColor = NodeColors.VisualTriggerPurple
+    if (node.visionPresetJson.isNotBlank()) {
+        Text(stringResource(R.string.flow_image_preset_help),
+            color = editorColors.panelDimText, fontSize = 13.sp)
+        if (node.assistedPackage != null) {
+            var waitSeconds by remember(node.id, node.imageWaitMs) { mutableStateOf(node.assistedImageWaitMs / 1000f) }
+            Text(stringResource(R.string.flow_image_wait, waitSeconds.roundToInt()), color = editorColors.panelText)
+            Slider(
+                value = waitSeconds,
+                onValueChange = { waitSeconds = it },
+                onValueChangeFinished = { onUpdate(node.withAssistedImageWaitMs(waitSeconds.roundToInt() * 1000L)) },
+                valueRange = 1f..30f,
+                steps = 28
+            )
+        }
+    } else {
+        Text(stringResource(R.string.flow_image_threshold, node.threshold), color = editorColors.panelText, fontSize = 13.sp)
+        Slider(
+            value = node.threshold,
+            onValueChange = { onUpdate(node.copy(threshold = it)) },
+            valueRange = 0.5f..1.0f,
+            colors = SliderDefaults.colors(
+                thumbColor = NodeColors.VisualTriggerPurple,
+                activeTrackColor = NodeColors.VisualTriggerPurple
+            )
         )
-    )
+    }
 
     Spacer(Modifier.height(8.dp))
 
@@ -1269,7 +1365,7 @@ private fun RepeatNodeConfig(node: RepeatNode, onUpdate: (FlowNode) -> Unit) {
             val ms = it.toLongOrNull() ?: return@OutlinedTextField
             onUpdate(node.copy(delayBetweenMs = ms))
         },
-        label = { Text("Delay Between Iterations (ms)") },
+        label = { Text(if (node.fixedInterval) "Interval between starts (ms)" else "Delay Between Iterations (ms)") },
         modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
@@ -1279,7 +1375,8 @@ private fun RepeatNodeConfig(node: RepeatNode, onUpdate: (FlowNode) -> Unit) {
     if (node.delayBetweenMs > 0) {
         Spacer(Modifier.height(4.dp))
         Text(
-            "≈ ${(node.delayBetweenMs / 1000f)}s between each iteration",
+            if (node.fixedInterval) "Aim to start every ${node.delayBetweenMs / 1000f}s. Slow actions can extend the interval."
+            else "Pause for ${node.delayBetweenMs / 1000f}s after each iteration.",
             color = editorColors.panelDimText,
             fontSize = 12.sp
         )

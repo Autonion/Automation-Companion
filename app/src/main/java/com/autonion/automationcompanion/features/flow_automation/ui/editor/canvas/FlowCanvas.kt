@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorState
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.flowAppLabel
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -79,12 +80,17 @@ fun FlowCanvas(
     val context = LocalContext.current
     val packages = state.graph.nodes.mapNotNull { it.launchPackage() }.toSet()
     val appLabels = remember(context, packages) {
-        val pm = context.packageManager
-        packages.associateWith { pkg ->
-            try {
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-                pkg
+        packages.associateWith(context.packageManager::flowAppLabel)
+    }
+
+    val recoveryLabels = remember(state.graph) {
+        buildMap {
+            for (edge in state.graph.edges) {
+                if (!edge.isFailurePath) continue
+                val next = state.graph.nodeById(edge.toNodeId) ?: continue
+                if (state.graph.recoveryReturn(next, edge.fromNodeId) == null) continue
+                val limit = (next as? RepeatNode)?.repeatCount
+                put(edge.id, if (limit == null || limit == 0) "Retry ∞" else "Retry ×$limit")
             }
         }
     }
@@ -93,13 +99,14 @@ fun FlowCanvas(
     val isRunning = executionState is FlowExecutionState.Running
     val activeNodeId = (executionState as? FlowExecutionState.Running)?.currentNodeId
 
-    val inf = rememberInfiniteTransition(label = "marchingAnts")
-    val dashPhase by inf.animateFloat(
+    // Static graphs must settle, including when returning from an overlay or saving a draft.
+    val inf = if (isRunning || state.isConnecting) rememberInfiniteTransition(label = "marchingAnts") else null
+    val dashPhase = inf?.animateFloat(
         0f, 20f,
         infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Restart),
         label = "dashPhase"
     )
-    val glowAlpha by inf.animateFloat(
+    val glowAlpha = inf?.animateFloat(
         0.4f, 1f,
         infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "glowAlpha"
@@ -259,7 +266,7 @@ fun FlowCanvas(
                     edge, fn, tn,
                     isSelected = edge.id == state.selectedEdgeId,
                     isActive = isRunning && (edge.fromNodeId == activeNodeId || edge.toNodeId == activeNodeId),
-                    dashPhase, textMeasurer
+                    dashPhase?.value ?: 0f, textMeasurer, recoveryLabels[edge.id]
                 )
             }
 
@@ -270,7 +277,7 @@ fun FlowCanvas(
                     appLabel = node.launchPackage()?.let(appLabels::get),
                     isSelected = node.id == state.selectedNodeId,
                     isActive = node.id == activeNodeId,
-                    glowAlpha, textMeasurer, editorColors
+                    glowAlpha?.value ?: 0f, textMeasurer, editorColors
                 )
             }
 
@@ -294,7 +301,7 @@ fun FlowCanvas(
                     // Dashed rubber-band line
                     drawLine(
                         lineColor, startPos, dragEnd, 3f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), dashPhase)
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), dashPhase?.value ?: 0f)
                     )
                     // Small dot at endpoint
                     drawCircle(lineColor, 8f, dragEnd)
@@ -409,13 +416,20 @@ private fun DrawScope.drawNode(
     // ── Title (bold) ──
     val textStartX = x + 120f
     val maxTextW = (w - 140f).toInt()
-    val titleResult = textMeasurer.measure(
+    val title = textMeasurer.measure(
         AnnotatedString(node.label),
         TextStyle(colors.titleText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp),
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxTextW)
     )
-    drawText(titleResult, topLeft = Offset(textStartX, iconCenterY - titleResult.size.height - 2f))
+    val titleResult = if (!title.isLineEllipsized(0)) title else textMeasurer.measure(
+        AnnotatedString(node.label),
+        TextStyle(colors.titleText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+        maxLines = 2, overflow = TextOverflow.Ellipsis,
+        constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxTextW, maxHeight = (h * 0.6f).toInt())
+    )
+    val baseline = iconCenterY + if (titleResult.lineCount > 1) 24f else 0f
+    drawText(titleResult, topLeft = Offset(textStartX, baseline - titleResult.size.height - 2f))
 
     // ── Warning badge on top-right corner if unconfigured ──
     val warning = node.configurationWarning()
@@ -479,7 +493,7 @@ private fun DrawScope.drawNode(
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxTextW)
     )
-    val subY = iconCenterY + 4f
+    val subY = baseline + 4f
     val subW = Math.min(subText.size.width.toFloat(), maxTextW.toFloat()) + 16f
     val subH = subText.size.height + 8f
     drawRoundRect(
@@ -528,7 +542,7 @@ private fun DrawScope.drawNode(
 private fun DrawScope.drawEdge(
     edge: FlowEdge, fromNode: FlowNode, toNode: FlowNode,
     isSelected: Boolean, isActive: Boolean,
-    dashPhase: Float, textMeasurer: TextMeasurer
+    dashPhase: Float, textMeasurer: TextMeasurer, retryLabel: String?
 ) {
     val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
 
@@ -540,6 +554,13 @@ private fun DrawScope.drawEdge(
     }
 
     val isFailure = edge.isFailurePath
+    val caption = when {
+        edge.isFailurePath && (edge.condition is EdgeCondition.IfNotImageFound ||
+            fromNode.isRecordedInteraction() && fromNode.conditionTarget != null) ->
+            listOfNotNull(if (fromNode is ClipboardNode) "Empty" else "Missing", retryLabel).joinToString(" · ")
+        !isSelected && edge.condition is EdgeCondition.WaitSeconds -> null
+        else -> edgeConditionLabel(edge)
+    }
 
     // ── Self-loop ──
     if (edge.fromNodeId == edge.toNodeId) {
@@ -558,7 +579,7 @@ private fun DrawScope.drawEdge(
             )
             drawStyledEdgePath(p, col, isSelected, isActive, isFailure, dashPhase)
             drawArrowhead(endPt, Offset(endPt.x - loopRadius, endPt.y + loopRadius), col)
-            if (isSelected) edgeConditionLabel(edge)?.let {
+            caption?.let {
                 drawEdgeLabel(it, Offset(nx - loopRadius * 0.5f, ny + h + loopRadius * 0.5f), col, textMeasurer)
             }
         } else {
@@ -572,7 +593,7 @@ private fun DrawScope.drawEdge(
             )
             drawStyledEdgePath(p, col, isSelected, isActive, isFailure, dashPhase)
             drawArrowhead(endPt, Offset(endPt.x + loopRadius, endPt.y - loopRadius), col)
-            if (isSelected) edgeConditionLabel(edge)?.let {
+            caption?.let {
                 drawEdgeLabel(it, Offset(nx + w + loopRadius * 0.3f, ny - loopRadius * 0.8f), col, textMeasurer)
             }
         }
@@ -593,8 +614,7 @@ private fun DrawScope.drawEdge(
         drawStyledEdgePath(p, col, isSelected, isActive, true, dashPhase)
         drawArrowhead(end, cp2, col)
 
-        // Label only when selected
-        if (isSelected) edgeConditionLabel(edge)?.let {
+        caption?.let {
             drawEdgeLabel(it, Offset((start.x + end.x) / 2f + cpOff - 20f, (start.y + end.y) / 2f), col, textMeasurer)
         }
     } else {
@@ -610,12 +630,8 @@ private fun DrawScope.drawEdge(
         drawStyledEdgePath(p, col, isSelected, isActive, false, dashPhase)
         drawArrowhead(end, cp2, col)
 
-        // Label only when selected
-        if (isSelected) edgeConditionLabel(edge)?.let { label ->
-            val lr = textMeasurer.measure(AnnotatedString(label), TextStyle(col.copy(.8f), fontSize = 9.sp))
-            val lo = Offset((start.x + end.x) / 2f - lr.size.width / 2f, (start.y + end.y) / 2f - lr.size.height - 4f)
-            drawRoundRect(Color(0xFF1A1C1E), Offset(lo.x - 6f, lo.y - 3f), Size(lr.size.width + 12f, lr.size.height + 6f), androidx.compose.ui.geometry.CornerRadius(8f))
-            drawText(lr, topLeft = lo)
+        caption?.let {
+            drawEdgeLabel(it, Offset((start.x + end.x) / 2f, (start.y + end.y) / 2f), col, textMeasurer)
         }
     }
 }
@@ -652,7 +668,9 @@ private fun DrawScope.drawEdgeLabel(
 ) {
     val lr = textMeasurer.measure(
         AnnotatedString(label), 
-        TextStyle(col.copy(alpha = 0.9f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        TextStyle(Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        constraints = androidx.compose.ui.unit.Constraints(maxWidth = NodeDimensions.WIDTH.toInt())
     )
     val lo = Offset(position.x - lr.size.width / 2f, position.y - lr.size.height / 2f)
     drawRoundRect(
@@ -844,12 +862,12 @@ private fun edgeConditionLabel(edge: FlowEdge): String? {
     return when (val c = edge.condition) {
         null -> null; is EdgeCondition.Always -> null
         is EdgeCondition.WaitSeconds -> "⏱ ${c.seconds}s"
-        is EdgeCondition.IfTextContains -> "? \"${c.substring}\""
-        is EdgeCondition.IfNotTextContains -> "! \"${c.substring}\""
+        is EdgeCondition.IfTextContains -> "Contains text"
+        is EdgeCondition.IfNotTextContains -> "Excludes text"
         is EdgeCondition.IfContextEquals -> "= ${c.key}"
         is EdgeCondition.IfNotContextEquals -> "≠ ${c.key}"
-        is EdgeCondition.IfImageFound -> "🔍 found?"
-        is EdgeCondition.IfNotImageFound -> "🔍 not found"
+        is EdgeCondition.IfImageFound -> "Found"
+        is EdgeCondition.IfNotImageFound -> "Missing"
         is EdgeCondition.Retry -> "↻ ×${c.maxAttempts}"
         is EdgeCondition.Else -> "otherwise"
         is EdgeCondition.StopExecution -> "🛑 stop"

@@ -14,6 +14,7 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.mode
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
+import com.autonion.automationcompanion.features.flow_automation.data.requiredTemplates
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +50,16 @@ class BackupManager(private val context: Context) {
         BackupManifest.FEATURE_FLOW_ASSETS to "flow_assets"
     )
 
+    // The folder can also contain private drafts, undo history and in-flight captures.
+    // An assets-only backup must respect the same ownership rules as a flow backup.
+    private fun savedFlowAssets(): Set<String> = buildSet {
+        val directory = File(context.filesDir, "flows")
+        for (file in directory.listFiles().orEmpty()) {
+            if (file.extension != "json") continue
+            BackupImagePaths.collect(readJson(file)).forEach { path -> add(File(path).canonicalPath) }
+        }
+    }
+
     fun export(uri: Uri, features: List<String>, password: String?, onProgress: (Int) -> Unit = {}): Boolean = synchronized(operationLock) {
         val work = workspace()
         try {
@@ -58,7 +69,8 @@ class BackupManager(private val context: Context) {
             directories.forEach { (feature, directory) ->
                 if (feature in features) {
                     val root = File(context.filesDir, directory)
-                    if (root.isDirectory) root.walkTopDown().filter { it.isFile }.forEach { file ->
+                    val owners = if (feature == BackupManifest.FEATURE_FLOW_ASSETS) savedFlowAssets() else null
+                    if (root.isDirectory) root.walkTopDown().filter { it.isFile && (owners == null || it.canonicalPath in owners) }.forEach { file ->
                         val name = "$directory/${file.relativeTo(root).invariantSeparatorsPath}"
                         if (!name.endsWith(".bak") && !name.endsWith(".new")) files[name] = file
                     }
@@ -94,6 +106,11 @@ class BackupManager(private val context: Context) {
             }
             val portable = texts.mapValues { (_, text) ->
                 BackupImagePaths.rewrite(text) { paths[File(it).canonicalPath] ?: "" }
+            }
+            portable.filterKeys { it.startsWith("flows/") }.values.forEach { text ->
+                require(json.decodeFromString<FlowGraph>(text).requiredTemplates(allowMissingLegacyTemplate = true).all { path ->
+                    (files[path]?.length() ?: 0L) > 0L
+                }) { "A flow image template is missing. Recapture it before backing up." }
             }
             if (BackupManifest.FEATURE_SYSTEM_CONTEXT_DB in features) {
                 val snapshot = File(work, "snapshot.db")
@@ -202,6 +219,12 @@ class BackupManager(private val context: Context) {
             }
             accepted.forEach { (name, text) ->
                 val target = safeFile(context.filesDir, name)
+                if (name.startsWith("flows/")) {
+                    require(json.decodeFromString<FlowGraph>(text).requiredTemplates(allowMissingLegacyTemplate = true).all { path ->
+                        val entry = resolveImage(path, destinations.keys)
+                        entry != null && (staged[entry]?.length() ?: 0L) > 0L
+                    }) { "A required flow image template is missing from this backup." }
+                }
                 val remapped = BackupImagePaths.rewrite(text) { path ->
                     val entry = resolveImage(path, destinations.keys)
                     if (entry != null) destinations.getValue(entry).absolutePath
@@ -336,8 +359,10 @@ class BackupManager(private val context: Context) {
     }
 
     fun estimateBackupSize(features: List<String>): Long {
-        var total = directories.filterKeys { it in features }.values.sumOf { dir ->
-            File(context.filesDir, dir).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        var total = directories.filterKeys { it in features }.entries.sumOf { (feature, dir) ->
+            val owners = if (feature == BackupManifest.FEATURE_FLOW_ASSETS) runCatching { savedFlowAssets() }.getOrDefault(emptySet()) else null
+            File(context.filesDir, dir).walkTopDown()
+                .filter { it.isFile && (owners == null || it.canonicalPath in owners) }.sumOf { it.length() }
         }
         if (BackupManifest.FEATURE_VISION_IMAGES in features) total += context.filesDir.listFiles().orEmpty()
             .filter { it.isFile && it.name.startsWith("viz_") && it.extension == "png" }.sumOf { it.length() }

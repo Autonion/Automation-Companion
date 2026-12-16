@@ -17,7 +17,7 @@ import kotlin.coroutines.resume
 internal data class WindowStamp(val id: Int, val generation: Long, val bounds: Rect, val width: Int, val height: Int)
 internal class RecorderWindowChanged(message: String = "The screen changed. Find the control again.") : IllegalStateException(message)
 internal data class RecorderControl(val selector: RecordedSelector, val bounds: Rect, val node: AccessibilityNodeInfo,
-                                    val rowName: String? = null) {
+                                    val rowName: String? = null, val fieldPath: List<Int>? = null) {
     val isTextField get() = node.isEditable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
     val draft get() = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
     fun isSearchControl() = listOfNotNull(selector.description, selector.text, selector.resourceId?.substringAfterLast('/'))
@@ -31,7 +31,8 @@ internal data class VisibleText(val source: RecordedTextSource, val text: String
 internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<RecorderControl>,
                                     val fields: List<RecorderControl>, val titles: List<RecordedChatTitle>,
                                     val headers: List<RecordedChatTitle>, val texts: List<VisibleText> = emptyList(),
-                                    val selectedItems: List<RecordedSelector> = emptyList()) {
+                                    val selectedItems: List<RecordedSelector> = emptyList(),
+                                    val scrollAreas: List<AccessibilityNodeInfo> = emptyList()) {
     fun matchingTexts(source: RecordedTextSource): List<VisibleText> {
         if (source.path != null) return texts.filter { it.source == source }
         val matches = texts.filter { it.source.copy(parentId = source.parentId, path = null) == source }
@@ -43,9 +44,14 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
         return if (byId.resourceId != null && textAt(byId) != null) byId else text.source
     }
     fun matchingControls(target: RecordedSelector) = target.resolve(controls) { it.selectorFor(target) }
-    fun matchingFields(target: RecordedSelector) = if (target.requiresFocus) fields.filter {
-        it.node.isFocused && it.selector.packageName == target.packageName && it.selector.role == target.role
-    } else target.resolve(fields, field = true) { it.selector }
+    fun matchingFields(target: RecordedSelector): List<RecorderControl> {
+        if (!target.requiresFocus) return target.resolve(fields, field = true) { it.selector }
+        val candidates = fields.filter { target.matchesFocusedField(it.selector, it.fieldPath, fields.size) }
+        // Focus must agree with the saved identity. Focus alone must not choose
+        // between two otherwise identical candidates on a changed screen.
+        if (candidates.size > 1) return candidates
+        return candidates.filter { it.node.isFocused }.map { it.copy(selector = target) }
+    }
 
     /** A search hint can change after launch or after typing. An unchanged ID and editable role still identify the field. */
     fun searchFields(target: RecordedSelector): List<RecorderControl> = matchingFields(target).ifEmpty {
@@ -55,7 +61,10 @@ internal data class RecorderSnapshot(val stamp: WindowStamp, val controls: List<
     }
 
     fun fieldAfterImageTap(): RecorderControl? = fields.singleOrNull { it.node.isFocused }?.let { field ->
-        if (this.field(field.selector) != null) field else field.copy(selector = field.selector.copy(requiresFocus = true))
+        // Keep focus as a requirement even for a currently unique selector. If the
+        // approved field has no unique identity, bind it to its tree position too.
+        field.copy(selector = field.selector.copy(requiresFocus = true,
+            focusPath = if (this.field(field.selector) == null) field.fieldPath else null))
     }
     fun field(target: RecordedSelector) = matchingFields(target).singleOrNull()
     fun messageField(message: RecordedMessage): RecorderControl {
@@ -77,6 +86,7 @@ internal object RecorderWindow {
     private fun service() = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility and try again." }
 
     suspend fun awaitForeground(pkg: String, forImage: Boolean = false) {
+        requireEligible(pkg)
         var obstruction: String? = null
         val ready = withTimeoutOrNull(8_000L) {
             var previous: WindowStamp? = null
@@ -105,8 +115,7 @@ internal object RecorderWindow {
         }
     }
 
-    fun stamp(pkg: String): WindowStamp {
-        val service = service()
+    fun requireEligible(pkg: String, service: android.content.Context = service()) {
         check(Build.VERSION.SDK_INT >= 34) { "Protected-window checks require Android 14 or later." }
         check(pkg.isNotBlank() && pkg !in setOf(service.packageName, "android", "com.android.systemui",
             "com.android.settings", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -115,6 +124,11 @@ internal object RecorderWindow {
         check(!com.autonion.automationcompanion.core.settings.ExclusionManager.isExcluded(pkg)) {
             "This app is excluded from automation."
         }
+    }
+
+    fun stamp(pkg: String): WindowStamp {
+        requireEligible(pkg)
+        val service = service()
         val windows = service.windows
         val window = windows.singleOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         check(window != null && window.displayId == android.view.Display.DEFAULT_DISPLAY &&
@@ -211,6 +225,15 @@ internal object RecorderWindow {
         error("The window check did not complete.")
     }
 
+    /** Typing into our overlay can change the keyboard generation. Only rebind
+     * on the same app window, then require the caller to match the chosen control again. */
+    suspend fun reviewedScan(pkg: String, previous: WindowStamp, chatTitle: String? = null,
+                             discoverChat: Boolean = false): RecorderSnapshot {
+        val current = scan(pkg, chatTitle = chatTitle, discoverChat = discoverChat)
+        if (current.stamp.copy(generation = previous.generation) != previous) throw RecorderWindowChanged()
+        return current
+    }
+
     suspend fun scan(pkg: String, expected: WindowStamp? = null, chatTitle: String? = null,
                      discoverChat: Boolean = false, readText: Boolean = false): RecorderSnapshot {
         repeat(3) { attempt ->
@@ -235,6 +258,7 @@ internal object RecorderWindow {
         val headers = mutableListOf<RecordedChatTitle>()
         val texts = mutableListOf<VisibleText>()
         val selectedItems = mutableListOf<RecordedSelector>()
+        val scrollAreas = mutableListOf<AccessibilityNodeInfo>()
         val path = mutableListOf<Int>()
         var count = 0
         data class RowName(var label: String? = null, var score: Int = 0) {
@@ -259,6 +283,12 @@ internal object RecorderWindow {
             val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
             val canSetText = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
             val editor = node.isEditable || canSetText
+            if (node.isEnabled && node.isScrollable) scrollAreas.add(node)
+            if (readText && editor && !node.isShowingHintText && !text.isNullOrBlank()) {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds.intersect(current.bounds)) texts.add(VisibleText(
+                    RecordedTextSource(pkg, role, id, parentId, path.toList()), text, bounds))
+            }
             val clickable = node.isEnabled && node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
             val row = if (clickable) RowName() else enclosingRow
             val viewName = id.orEmpty().substringAfterLast('/').lowercase()
@@ -285,9 +315,9 @@ internal object RecorderWindow {
             var childLabel: String? = null
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: throw RecorderWindowChanged()
-                if (readText) path.add(i)
+                path.add(i)
                 val childText = visit(child, id ?: parentId, role, depth + 1, row, header)
-                if (readText) path.removeAt(path.lastIndex)
+                path.removeAt(path.lastIndex)
                 if (childLabel == null) childLabel = childText
             }
             if (node.isEnabled && canSetText) {
@@ -295,7 +325,7 @@ internal object RecorderWindow {
                 if (bounds.intersect(current.bounds)) {
                     val selector = RecordedSelector(pkg, role, id, node.hintText?.toString(),
                         desc?.takeIf { it != text }, parentId, parentRole)
-                    fields.add(RecorderControl(selector, bounds, node))
+                    fields.add(RecorderControl(selector, bounds, node, fieldPath = path.toList()))
                 }
             }
             if (clickable || (node.isSelected && node.isEnabled && !editor && id != null)) {
@@ -312,7 +342,7 @@ internal object RecorderWindow {
         }
         visit(root, null, null, 0, null, false)
         verify(pkg, current)
-        return RecorderSnapshot(current, controls, fields, titles, headers, texts, selectedItems)
+        return RecorderSnapshot(current, controls, fields, titles, headers, texts, selectedItems, scrollAreas)
     }
 
     /** Restrict image authoring and dispatch to the unobscured application content. */
@@ -350,8 +380,11 @@ internal object RecorderWindow {
                     if (cover.right >= area.right) { area.right = cover.left; continue }
                 }
             }
-            val message = if (other.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD)
-                "Close the keyboard and try again." else "Close the window covering the target app and try again."
+            val message = when {
+                other.isInPictureInPictureMode -> "Close the picture-in-picture window and try again."
+                other.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "Close the keyboard and try again."
+                else -> "Close the window covering the target app and try again."
+            }
             when (other.type) {
                 AccessibilityWindowInfo.TYPE_SYSTEM, AccessibilityWindowInfo.TYPE_INPUT_METHOD,
                 AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> throw RecorderWindowChanged(message)

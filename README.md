@@ -25,8 +25,8 @@ Autonion turns everyday Android tasks into automations. Set a battery reminder, 
 | **UI Recognition AI** | Capture a screen, select a control or a piece of text, and save steps that look for it again on replay. The Flow Builder version also supports accessibility-only matching. | [Watch](https://youtu.be/2dTMgr4hKRc) |
 | **Visual Triggers** | Draw regions around images to watch for. Set a match threshold and search area per region, track a moving target, or tap several matches together. | [Watch](https://youtu.be/zRNgHQE_CGQ) |
 | **System Context** | Run actions on location, time, battery level, Wi-Fi or app changes. Actions include notifications, SMS, volume and Do Not Disturb, display settings, launching an app and opening its info page. | [Watch](https://youtu.be/-0E6HDqMrvQ) |
-| **Omni-Chat** | Open the floating button on Home for the offline FAQ. Connect an AI engine to type commands, ask questions about the app, set repeating actions, and follow guided walkthroughs. | [Watch](https://youtu.be/EnItA5BEKrU) |
-| **Semantic Automation** | Describe a multi-step task. The agent reads the current interface, chooses an action and checks what changed. Choose an on-device model, an Ollama server on your network, or a cloud API. | [Watch](https://youtu.be/JgEbAtQ4Mos) |
+| **Omni-Chat** | Open the floating button on Home for the offline FAQ, device commands and guided walkthroughs. Connect an AI engine for assisted suggestions and chat. | [Watch](https://youtu.be/EnItA5BEKrU) |
+| **Semantic Automation** | In Flow Builder, choose **Record with assistance** on Android 14 or later. Describe a task, approve each proposed step, then review and replay the saved graph. | [Guide](docs/features.md#omni-chat-and-semantic-automation) |
 | **Cross-Device Sync** | Pair a Windows PC to run and monitor desktop flows, send commands, sync copied text, or map the phone’s volume buttons to desktop keys. | [Watch](https://youtu.be/8lM1ibF_swM) |
 | **Debugger** | Inspect timestamped execution logs by feature and severity. Open an entry to see which component reported it. | — |
 

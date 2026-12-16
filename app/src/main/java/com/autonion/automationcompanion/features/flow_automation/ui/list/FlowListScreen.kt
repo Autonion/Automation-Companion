@@ -66,7 +66,8 @@ fun FlowListScreen(
     onRunFlow: (String) -> Unit,
     onBack: () -> Unit
 ) {
-    val draft by viewModel.draft.collectAsState()
+    val drafts by viewModel.drafts.collectAsState()
+    val activeRun by com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.collectAsState()
     val flows by viewModel.flows.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDark = isSystemInDarkTheme()
@@ -100,6 +101,17 @@ fun FlowListScreen(
         exportingFlowId = null
     }
 
+    var confirmExport by remember { mutableStateOf(false) }
+    if (confirmExport) AlertDialog(
+        onDismissRequest = { confirmExport = false },
+        title = { Text("Export this flow?") },
+        text = { Text("The archive includes saved text, image crops and any app screenshots stored with this flow. Check for private information before sharing it.") },
+        confirmButton = { TextButton(onClick = {
+            confirmExport = false
+            exportLauncher.launch("$exportingFlowName.zip")
+        }) { Text("Export") } },
+        dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("Cancel") } }
+    )
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     LaunchedEffect(viewModel) {
@@ -183,8 +195,17 @@ fun FlowListScreen(
             containerColor = Color.Transparent
         ) { padding ->
             Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-                draft?.let { recovered ->
-                    TextButton(onClick = { onEditFlow(recovered.id) }) { Text("Resume draft · ${recovered.name}") }
+                activeRun?.let { running ->
+                    TextButton(onClick = {
+                        com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, running.flowId)
+                    }) { Text("Stop running flow") }
+                }
+                if (drafts.isNotEmpty()) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 144.dp)) {
+                        items(drafts, key = { it.id }) { recovered ->
+                            TextButton(onClick = { onEditFlow(recovered.id) }) { Text("Resume draft · ${recovered.name}") }
+                        }
+                    }
                 }
                 if (flows.isEmpty()) {
                     EmptyFlowState(
@@ -220,6 +241,7 @@ fun FlowListScreen(
                                     flow = flow,
                                     isDark = isDark,
                                     onEdit = { onEditFlow(flow.id) },
+                                    canRun = activeRun == null,
                                     onRun = {
                                         if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
                                             showAccessibilityDisclosure = true
@@ -230,7 +252,7 @@ fun FlowListScreen(
                                     onExport = {
                                         exportingFlowId = flow.id
                                         exportingFlowName = flow.name
-                                        exportLauncher.launch("${flow.name}.zip")
+                                        confirmExport = true
                                     },
                                     onDelete = { viewModel.deleteFlow(flow.id) },
                                     onRename = { newName -> viewModel.renameFlow(flow.id, newName) }
@@ -249,6 +271,7 @@ fun FlowListScreen(
                                     flow = flow,
                                     isDark = isDark,
                                     onEdit = { onEditFlow(flow.id) },
+                                    canRun = activeRun == null,
                                     onRun = {
                                         if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
                                             showAccessibilityDisclosure = true
@@ -259,7 +282,7 @@ fun FlowListScreen(
                                     onExport = {
                                         exportingFlowId = flow.id
                                         exportingFlowName = flow.name
-                                        exportLauncher.launch("${flow.name}.zip")
+                                        confirmExport = true
                                     },
                                     onDelete = { viewModel.deleteFlow(flow.id) },
                                     onRename = { newName -> viewModel.renameFlow(flow.id, newName) }
@@ -399,6 +422,7 @@ private fun FlowCard(
     flow: FlowGraph,
     isDark: Boolean,
     onEdit: () -> Unit,
+    canRun: Boolean,
     onRun: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -480,13 +504,14 @@ private fun FlowCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     // Run button
                     IconButton(
+                        enabled = canRun,
                         onClick = onRun,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             Icons.Default.PlayArrow,
                             contentDescription = "Run",
-                            tint = NodeColors.StartGreen,
+                            tint = if (canRun) NodeColors.StartGreen else textTertiary,
                             modifier = Modifier.size(20.dp)
                         )
                     }

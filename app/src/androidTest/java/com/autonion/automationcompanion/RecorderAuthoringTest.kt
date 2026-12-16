@@ -240,8 +240,8 @@ class RecorderAuthoringTest {
         }
         await("Step was not added") { nodes().any { it.text?.toString() == "Step added." } }
         if (!youtube) await("Recording changed the tap counter") { nodes().any { it.text?.toString() == "Taps 0" } }
-        press("Test this tap")
-        await("Test tap did not complete") { nodes().any { it.text?.toString() == "Tap completed." } }
+        press(if (image) "Run saved image actions" else "Test this tap")
+        await("Test tap did not complete") { nodes().any { it.text?.toString() == "Action sent. Check the app to confirm the result." } }
         if (!youtube) await("Test did not increment the tap counter exactly once") { nodes().any { it.text?.toString() == "Taps 1" } }
         if (youtube) {
             await("YouTube did not select Shorts after Test") { shortsSelected() }
@@ -287,13 +287,16 @@ class RecorderAuthoringTest {
                 assertTrue(crop.visionPresetJson.isNotBlank())
                 val recovery = graph.addRecovery(crop, requireNotNull(crop.assistedPackage), MissingTargetAction.WAIT, 1)
                 repo.save(recovery)
-                checkImageFailure(graph.id, 0, "Target missing after 1")
+                checkImageFailure(graph.id, 0, "Target missing after 1 retry")
                 context.getSystemService(android.app.ActivityManager::class.java).appTasks
                     .single { it.taskInfo?.taskId == editorTask }.moveToFront()
                 await("Editor lost the failed step after the service stopped") {
-                    nodes().any { it.text?.contains("Target missing after 1") == true }
+                    nodes().any { it.text?.contains("Target missing after 1 retry") == true }
                 }
-                press("Review graph")
+                press("Review failed step")
+                await("Review did not open the failed image step") {
+                    nodes().any { it.text?.startsWith("Wait for image ·") == true }
+                }
             }
         } finally { repo.delete(graph.id) }
     }
@@ -313,7 +316,10 @@ class RecorderAuthoringTest {
                 .setAction(FlowMediaProjectionActivity.ACTION_RUN_FLOW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(FlowMediaProjectionActivity.EXTRA_FLOW_ID, flowId))
             consent()
-            val error = errors.poll(12, java.util.concurrent.TimeUnit.SECONDS).orEmpty()
+            // The initial scan and one retry each use a six-second image window.
+            // Allow for both scans, the one-second delay and app launch.
+            val error = errors.poll(30, java.util.concurrent.TimeUnit.SECONDS)
+                ?: throw AssertionError("Missing-image recovery did not finish after one retry")
             assertTrue("Unexpected image replay result: $error", error.contains(reason))
             await("Image failure dispatched a tap") { nodes().any { it.text?.toString() == "Taps 0" } }
         } finally { events.unregisterReceiver(listener) }
@@ -447,7 +453,7 @@ class RecorderAuthoringTest {
             }
             assertFalse(shortsSelected())
             press("UI element · preview")
-            press("Yes, save this tap")
+            press("Save only")
             await("First step was not saved") { repo.latestDraft()?.nodes?.size == 2 }
             graphId = repo.latestDraft()?.id
             assertFalse(shortsSelected())
@@ -456,7 +462,7 @@ class RecorderAuthoringTest {
             awaitModel("The model did not find Home") {
                 nodes().any { it.text?.startsWith("I found") == true && it.text?.contains("Home", true) == true }
             }
-            press("Open Visual Trigger")
+            press("Image · Visual Trigger")
             consent()
             press("Save")
             await("Second step was not saved") { repo.draft(requireNotNull(graphId))?.nodes?.size == 3 }
@@ -523,7 +529,7 @@ class RecorderAuthoringTest {
             await("A retry suggested the rejected button") { nodes().any { it.text?.startsWith("I couldn’t verify another") == true } }
             pickElement("Bookmarks", "Show me where it is")
             press("UI element · preview")
-            press("Yes, save this tap")
+            press("Save only")
             press("I completed this step · continue")
             awaitModel("The assistant did not report a missing target") { nodes().any { it.text?.startsWith("I couldn’t find Archive", true) == true } }
             assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
@@ -549,18 +555,25 @@ class RecorderAuthoringTest {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and review steps")
             press("Show assistant controls")
-            id = repo.latestDraft()?.id
             press("Save step")
+            // Launch is committed only after the foreground app has been verified.
+            await("The repeat step was not committed") {
+                repo.latestDraft()?.nodes?.lastOrNull() is RepeatNode
+            }
+            id = requireNotNull(repo.latestDraft()).id
             press("Choose a Flow Builder node")
             press("Delay")
             press("Done")
-            press("Save node")
+            press("Replace this step")
             press("Continue on this screen")
             press("Save and swipe up")
             press("Save step")
             press("Finish · review graph")
             press("Save", prefix = true)
-            val nodes = requireNotNull(repo.load(requireNotNull(id))).nodes
+            await("The approved graph was not saved") { repo.load(id) != null }
+            val saved = requireNotNull(repo.load(id))
+            assertTrue("Expected the launcher's app name in the saved title", saved.name.startsWith("Recorder fixture · "))
+            val nodes = saved.nodes
             assertEquals(listOf(FlowNodeType.START, FlowNodeType.REPEAT, FlowNodeType.DELAY, FlowNodeType.GESTURE, FlowNodeType.CLIPBOARD), nodes.map { it.nodeType })
             assertEquals(2, nodes.filterIsInstance<RepeatNode>().single().repeatCount)
             assertEquals(DelayNode().delayMs, nodes.filterIsInstance<DelayNode>().single().delayMs)
@@ -605,6 +618,7 @@ class RecorderAuthoringTest {
             }
             press("Add condition")
             press("Wait and check again")
+            press("Retry until found or stopped")
             press("Yes, save condition")
             id = repo.latestDraft()?.id
             press("Finish · review graph")
@@ -651,7 +665,7 @@ class RecorderAuthoringTest {
             press("Image Match")
             consent()
             press("Save")
-            press("Test this tap and find Search field")
+            press("Run image actions and find Search field")
             press("Preview text entry")
             press("Save, search and find results")
             val saved = requireNotNull(repo.draft(requireNotNull(id)))
@@ -717,7 +731,7 @@ class RecorderAuthoringTest {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and find Search")
             press("Preview text entry")
-            press("Save search")
+            press("Save only")
             id = requireNotNull(repo.latestDraft()).id
             press("Finish · review graph")
             press("Save", prefix = true)
@@ -742,11 +756,218 @@ class RecorderAuthoringTest {
         } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
     }
 
+    @Test fun liveClockPreservesStartAndPause() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveClock") == "true" && Build.MODEL.contains("sdk", true))
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Clock, start the stopwatch, wait five seconds and pause it."))
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Clock and review steps")
+            press("Save and tap")
+            id = requireNotNull(repo.latestDraft()).id
+            press("Save and tap")
+            press("Save step")
+            press("Save and tap")
+            await("Pause was not saved and applied") {
+                repo.draft(id)?.nodes?.filterIsInstance<ScreenMLNode>()?.size == 3 &&
+                    nodes().any { it.contentDescription?.toString() == "Reset" } &&
+                    nodes().none { it.contentDescription?.toString() == "Pause" }
+            }
+            val graph = requireNotNull(repo.draft(id))
+            val taps = graph.nodes.filterIsInstance<ScreenMLNode>()
+            assertEquals(3, taps.size)
+            assertTrue(taps[1].recordedSelector?.title.orEmpty().contains("Start", true))
+            assertTrue(taps[2].recordedSelector?.title.orEmpty().contains("Pause", true))
+            assertEquals(5000L, graph.nodes.filterIsInstance<DelayNode>().single().delayMs)
+            assertNull(graph.outgoingEdges(taps[1].id).single().condition)
+            press("Finish · review graph")
+        } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
+    }
+
+    @Test fun timedSwipeAsksForLimitThenTapsAfterScrollSettles() {
+        assumeTrue(Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guided") == "true")
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        openFixture()
+        val existing = repo.listDrafts().map { it.id }.toSet()
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Recorder fixture and tap Bookmarks."))
+        var id: String? = null
+        fun enter(text: String) {
+            await("Input unavailable") {
+                nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    }) == true
+            }
+        }
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
+            await("Missing initial draft") { repo.listDrafts().any { it.id !in existing } }
+            id = repo.listDrafts().single { it.id !in existing }.id
+            press("Image · Visual Trigger")
+            consent()
+            press("Save")
+            press("Add condition")
+            press("Describe another condition")
+            enter("If image is missing, swipe down for every 3 seconds")
+            press("Review condition")
+            await("Expected a question about the retry limit") {
+                nodes().any { it.text?.contains("swipe down every 3 seconds. How many times") == true }
+            }
+            assertFalse(nodes().any { it.text?.toString() == "Yes, save condition" })
+            press("Retry until found or stopped")
+            await("Unlimited review lost the interval") {
+                nodes().any { it.text?.contains("every 3 seconds until found or stopped") == true }
+            }
+            press("Set a retry count")
+            enter("3")
+            press("Review retry count")
+            press("Yes, save condition")
+            press("Finish · review graph")
+            press("Save", prefix = true)
+            await("Flow was not saved") { repo.load(id) != null }
+            val graph = requireNotNull(repo.load(id))
+            val repeat = graph.nodes.filterIsInstance<RepeatNode>().single()
+            assertEquals(3, repeat.repeatCount)
+            assertEquals(3000L, repeat.delayBetweenMs)
+            assertTrue(repeat.fixedInterval)
+            assertEquals("down", graph.nodes.filterIsInstance<GestureNode>().single().recordedSwipe?.direction)
+            var task = -1
+            scenario.onActivity { task = it.taskId }
+            context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -5))
+            await("Expected a blank scroll fixture") { nodes().any { it.text?.toString() == "Swipes 0" } }
+            context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
+            press("Run")
+            consent()
+            await("The image was not tapped after two swipes", 30000) {
+                nodes().any { it.text?.toString() == "Taps 1" }
+            }
+            val timing = nodes().mapNotNull { it.text?.toString() }.single { it.startsWith("Swipes 2 interval ") }
+            android.util.Log.i("RecorderAuthoringTest", "$timing ms")
+            assertTrue(timing, timing.substringAfterLast(' ').toLong() in 2900L..5000L)
+        } finally {
+            scenario.close()
+            id?.let { repo.clearDraft(it); if (repo.load(it) != null) repo.delete(it) }
+            openFixture()
+        }
+    }
+
+    @Test fun boundedConditionCanBeSavedBeforeTheButton() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("guided") == "true")
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        openFixture()
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Recorder fixture and tap Bookmarks."))
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
+            press("UI element · preview")
+            id = requireNotNull(repo.latestDraft()).id
+            press("Add condition")
+            press("Describe another condition")
+            await("Condition field unavailable") {
+                nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            "If it’s missing, wait two seconds and check again. Retry at most three times.")
+                    }) == true
+            }
+            press("Review condition")
+            press("Yes, save condition")
+            await("Target and condition were not committed together") {
+                repo.draft(id)?.nodes?.any { it is RepeatNode } == true
+            }
+            val graph = requireNotNull(repo.draft(id))
+            assertTrue(graph.nodes.filterIsInstance<ScreenMLNode>().single().recordedSelector?.title.equals("Bookmarks", true))
+            assertEquals(3, graph.nodes.filterIsInstance<RepeatNode>().single().repeatCount)
+            assertEquals(2000L, graph.nodes.filterIsInstance<DelayNode>().single().delayMs)
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            press("Finish · review graph")
+        } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
+    }
+
     @Test fun guidedMediaSearchRecordsHomeQueryAndChosenResult() = guidedMediaSearch(false)
+
+    /** Opt in separately. This needs live, signed-out YouTube results on a disposable emulator. */
+    @Test fun liveYouTubeChoosesAVideoFromAnOpenFieldAndVerifiesReplay() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveVideo") == "true" && Build.MODEL.contains("sdk", true))
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        val youtube = "com.google.android.youtube"
+        context.startActivity(requireNotNull(context.packageManager.getLaunchIntentForPackage(youtube)))
+        press("Search", targetPackage = youtube)
+        await("YouTube search field did not open") { nodes().any { it.packageName == youtube && it.isEditable } }
+        val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("command", "Search YouTube for one piece. I’ll choose the video.")
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent)
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open YouTube and find Search")
+            press("Preview text entry")
+            press("Save, search and find results")
+            id = requireNotNull(repo.latestDraft()).id
+            await("No result choice was offered", 18000) {
+                nodes().any { it.packageName == context.packageName && it.text?.startsWith("Which result") == true }
+            }
+            val options = nodes().filter { it.packageName == context.packageName && it.isClickable }
+                .mapNotNull { it.text?.toString() }
+            assertFalse(options.any { it.startsWith("one piece ·", ignoreCase = true) })
+            val videos = options.filter { it.contains("one piece", true) && it.contains("views", true) &&
+                !it.contains("sponsored", true) && !it.contains("advertisement", true) }
+            val video = requireNotNull(videos.firstOrNull { it.contains("play Short", true) } ?: videos.firstOrNull()) {
+                "No public video with a title and view count was visible."
+            }
+            press(video)
+            press("UI element · preview")
+            press("Save only")
+            press("Finish · review graph")
+            press("Save", prefix = true)
+            val graph = requireNotNull(repo.load(id))
+            val chosen = requireNotNull(graph.nodes.filterIsInstance<ScreenMLNode>().single { it.recordedSearchResult }.recordedSelector)
+            assertTrue(video.startsWith(chosen.title))
+            assertEquals(InputSource.Static("one piece"), graph.nodes.filterIsInstance<InputNode>().single().inputSource)
+            val terminal = java.util.concurrent.LinkedBlockingQueue<String>()
+            val completed = "com.autonion.automationcompanion.flow.STATE_COMPLETED"
+            val events = androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(context)
+            val listener = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context?, event: Intent) {
+                    terminal.offer(event.getStringExtra("message") ?: event.action.orEmpty())
+                }
+            }
+            events.registerReceiver(listener, android.content.IntentFilter(completed).apply {
+                addAction("com.autonion.automationcompanion.flow.STATE_ERROR")
+            })
+            try {
+                press("Run")
+                assertEquals(completed, terminal.poll(35, java.util.concurrent.TimeUnit.SECONDS))
+                val live = nodes().filter { it.packageName == youtube }
+                assertFalse(live.any { it.isEditable && it.isFocused })
+                val title = chosen.title.substringBefore(", ").take(30)
+                assertTrue("The chosen title was missing from the player", live.any {
+                    it.text?.contains(title, true) == true || it.contentDescription?.contains(title, true) == true
+                })
+            } finally { events.unregisterReceiver(listener) }
+        } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
+    }
 
     @Test fun guidedFallbackSearchReusesFieldAndKeepsTheOrbOffTarget() = guidedMediaSearch(true)
 
-    private fun guidedMediaSearch(fallbackSearch: Boolean) {
+    @Test fun rejectedFieldThenManualImageAndNotes() = guidedMediaSearch(false, correctField = true)
+
+    private fun guidedMediaSearch(fallbackSearch: Boolean, correctField: Boolean = false) {
+        val imageResult = fallbackSearch || correctField
         assumeTrue(InstrumentationRegistry.getArguments().getString("guided") == "true")
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         awaitRecorderTestService(ui)
@@ -783,17 +1004,26 @@ class RecorderAuthoringTest {
                 press("UI element · preview")
                 press("Save, tap and continue")
             }
+            if (correctField) {
+                press("No · change this step")
+                press("Wrong control · look again")
+                await("Expected manual help after rejecting the only field") {
+                    nodes().any { it.text?.startsWith("I couldn’t verify another") == true }
+                }
+                assertTrue(repo.draft(requireNotNull(id))!!.nodes.none { it is InputNode })
+                pickElement("Search", "Show me where it is")
+            }
             press("Preview text entry")
             press("Save, search and find results")
             pickElement("One Piece - Instrumental", "Select in Screen Understanding")
             await("Expected the save and correction choices for the selected result") {
                 val options = nodes().map { it.text?.toString() }
-                "Save step" in options && "Reject and choose another" in options
+                "UI element · preview" in options && "Reject and choose another" in options
             }
             press("Add condition")
             press("Cancel")
-            if (fallbackSearch) {
-                press("Open Visual Trigger")
+            if (imageResult) {
+                press("Image · Visual Trigger")
                 consent()
                 press("Cancel")
                 press("Choose a Flow Builder node")
@@ -802,7 +1032,10 @@ class RecorderAuthoringTest {
                     nodes().any { it.contentDescription == "Captured screen" && it.stateDescription == "Target #1 selected" }
                 }
                 press("Save")
-            } else press("Save step")
+            } else {
+                press("UI element · preview")
+                press("Save only")
+            }
             await("Expected a condition suggestion after saving the final video") {
                 nodes().any { it.text?.startsWith("Add a condition for “") == true }
             }
@@ -824,8 +1057,8 @@ class RecorderAuthoringTest {
             press("Save", prefix = true)
             val graph = requireNotNull(repo.load(requireNotNull(id)))
             val steps = graph.nodes.filterIsInstance<ScreenMLNode>().filter { it.reopenSearch == null }
-            val resultNode = if (fallbackSearch) graph.nodes.filterIsInstance<VisualTriggerNode>().single() else steps.last()
-            assertEquals(if (fallbackSearch) listOf("Home", "Search") else listOf("Home", "Search", "One Piece - Instrumental"),
+            val resultNode = if (imageResult) graph.nodes.filterIsInstance<VisualTriggerNode>().single() else steps.last()
+            assertEquals(if (imageResult) listOf("Home", "Search") else listOf("Home", "Search", "One Piece - Instrumental"),
                 steps.map { it.recordedSelector?.title })
             assertEquals(InputSource.Static("one piece song"), graph.nodes.filterIsInstance<InputNode>().single { it.submitAfterInput && it.replaceSearchQuery == null }.inputSource)
             assertNull(steps.last().ifMissing)
@@ -834,23 +1067,38 @@ class RecorderAuthoringTest {
                 else graph.nodes.filterIsInstance<LaunchAppNode>().single()
             assertEquals(destination.id, graph.failureEdge(resultNode.id)?.toNodeId)
             assertTrue(steps.dropLast(1).all { it.ifMissing == null })
-            restartMedia(newToolbar = true)
-            var task = -1
-            scenario.onActivity { task = it.taskId }
-            context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
-            press("Run")
-            if (fallbackSearch) consent()
-            await("Saved flow did not play the chosen result", 30000) {
-                nodes().any { it.packageName == pkg && it.text?.toString() == "Playing One Piece - Instrumental" }
+            val events = androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(context)
+            val terminal = java.util.concurrent.LinkedBlockingQueue<String>()
+            val completed = "com.autonion.automationcompanion.flow.STATE_COMPLETED"
+            val listener = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: Intent) {
+                    terminal.offer(intent.getStringExtra("message") ?: intent.action.orEmpty())
+                }
             }
-            restartMedia(newToolbar = true, hideSelectedResult = true)
-            context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
-            press("Run")
-            if (fallbackSearch) consent()
-            await("The saved missing-result branch did not reach its destination", 30000) {
-                if (fallbackSearch) nodes().any { it.packageName == pkg && it.text?.toString() == "Submitted luffy (2)" }
-                else nodes().any { it.packageName == "com.autonion.test.notes" && it.isEditable }
-            }
+            events.registerReceiver(listener, android.content.IntentFilter(completed).apply {
+                addAction("com.autonion.automationcompanion.flow.STATE_ERROR")
+            })
+            try {
+                restartMedia(newToolbar = true)
+                var task = -1
+                scenario.onActivity { task = it.taskId }
+                context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
+                press("Run")
+                if (imageResult) consent()
+                await("Saved flow did not play the chosen result", 30000) {
+                    nodes().any { it.packageName == pkg && it.text?.toString() == "Playing One Piece - Instrumental" }
+                }
+                assertEquals(completed, terminal.poll(15, java.util.concurrent.TimeUnit.SECONDS))
+                restartMedia(newToolbar = true, hideSelectedResult = true)
+                context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
+                press("Run")
+                if (imageResult) consent()
+                await("The saved missing-result branch did not reach its destination", 30000) {
+                    if (fallbackSearch) nodes().any { it.packageName == pkg && it.text?.toString() == "Submitted luffy (2)" }
+                    else nodes().any { it.packageName == "com.autonion.test.notes" && it.isEditable }
+                }
+                assertEquals(completed, terminal.poll(15, java.util.concurrent.TimeUnit.SECONDS))
+            } finally { events.unregisterReceiver(listener) }
         } finally {
             scenario.close()
             id?.let { repo.clearDraft(it); repo.delete(it) }
@@ -891,7 +1139,7 @@ class RecorderAuthoringTest {
             assertTrue(nodes().any { it.packageName == inst.context.packageName && it.isEditable && it.text?.toString() == "L" })
             assertTrue(repo.draft(requireNotNull(id))!!.nodes.none { it is RepeatNode })
             press("UI element · preview")
-            press("Yes, save this tap")
+            press("Save Send for replay")
             assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
             press("Finish · review graph")
             press("Save", prefix = true)

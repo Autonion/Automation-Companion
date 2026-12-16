@@ -25,24 +25,33 @@ class InputExecutor : NodeExecutor {
             ?: return NodeResult.Failure("Expected InputNode but got ${node::class.simpleName}")
 
         inputNode.recordedField?.let { selector ->
-            val literal = inputNode.inputSource as? InputSource.Static
-            if (inputNode.submitAfterInput && literal != null && literal.text.length in 1..200) {
-                val scan = RecordedTapRunner.awaitSearchField(selector, inputNode.ifMissing, (inputNode.timeoutMs - 2_000L).coerceIn(0L, 6_000L))
-                val reopened = context.consumeOpenedFallback(inputNode.id, scan.stamp.id)
-                RecordedTapRunner.submitSearch(scan, selector, literal.text, inputNode.replaceSearchQuery ?: reopened)
-                return NodeResult.Success
-            }
-            val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
-            if (field.draft.isNotEmpty()) return NodeResult.Failure("The approved input field already contains text.")
             val source = inputNode.inputSource
-            val expected = when (source) {
+            val value = when (source) {
                 is InputSource.Static -> source.text
                 is InputSource.FromContext -> context.getString(source.key)
                 is InputSource.Clipboard -> null
             }
-            if (source !is InputSource.Clipboard && expected.isNullOrEmpty()) return NodeResult.Failure("The flow has no text to insert.")
+            if (inputNode.appendOnNewLine && (source !is InputSource.FromContext || inputNode.submitAfterInput))
+                return NodeResult.Failure("Appending requires a text source and cannot submit the field.")
+            if (source !is InputSource.Clipboard && value.isNullOrEmpty()) return NodeResult.Failure("The flow has no text to insert.")
+            if (inputNode.submitAfterInput && value != null) {
+                if (value.isBlank() || value.length > 200) return NodeResult.Failure("Review the search query. Use 1–200 characters.")
+                val scan = RecordedTapRunner.awaitSearchField(selector, inputNode.ifMissing, (inputNode.timeoutMs - 2_000L).coerceIn(0L, 6_000L))
+                val reopened = context.consumeOpenedFallback(inputNode.id, scan.stamp.id)
+                RecordedTapRunner.submitSearch(scan, selector, value, inputNode.replaceSearchQuery ?: reopened)
+                return NodeResult.Success
+            }
+            val (scan, field) = RecordedTapRunner.findTarget(selector.packageName, inputNode.ifMissing) { it.matchingFields(selector) }
+            val draft = field.draft
+            if (draft.isNotEmpty() && !inputNode.appendOnNewLine) return NodeResult.Failure("The approved input field already contains text.")
+            val expected = if (inputNode.appendOnNewLine) {
+                if (draft.isEmpty()) return NodeResult.Failure("Open the existing note before appending.")
+                draft + (if (draft.endsWith('\n')) "" else "\n") + value
+            } else value
             RecorderWindow.verify(selector.packageName, scan.stamp)
             currentCoroutineContext().ensureActive()
+            if (inputNode.appendOnNewLine && (!field.node.refresh() || field.draft != draft))
+                return NodeResult.Failure("The note changed before the append. Review it and try again.")
             val ok = if (source is InputSource.Clipboard) field.node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 else field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected)
@@ -55,6 +64,7 @@ class InputExecutor : NodeExecutor {
                 (expected != null && expected != updated.draft)) return NodeResult.Failure("Could not verify text in the selected field.")
             if (inputNode.submitAfterInput) {
                 RecorderWindow.verify(selector.packageName, fresh.stamp)
+                currentCoroutineContext().ensureActive()
                 if (!updated.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
                     return NodeResult.Failure("The selected field declined the submit action.")
             }
@@ -89,7 +99,7 @@ class InputExecutor : NodeExecutor {
             is InputSource.Clipboard -> ""
         }
 
-        Log.d(TAG, "Attempting to input text: '$textToInput'")
+        Log.d(TAG, "Attempting text entry")
 
         // By default, try setting text on the currently focused field.
         val success = AccessibilityTreeReader.performSetTextOnFocused(textToInput)

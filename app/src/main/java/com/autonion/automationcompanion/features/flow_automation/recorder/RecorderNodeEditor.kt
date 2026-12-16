@@ -16,6 +16,8 @@ import java.util.UUID
 
 /** One pending, user-opened editor. A result is consumed only by the recording that opened it. */
 internal object RecorderNodeEditor {
+    // Distinct from cancellation and from an absolute path returned by the vision editor.
+    const val RECAPTURE = "recorder:recapture"
     const val SESSION = "recorder_node_editor_session"
     const val PROPOSED_REGION = "recorder_proposed_region"
     private val pending = mutableMapOf<String, CompletableDeferred<String?>>()

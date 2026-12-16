@@ -9,7 +9,7 @@ Autonion Automation Companion is an Android application that enables intelligent
 Autonion has 8 core features. Here is a complete list:
 
 1. Omni-Chat (Unified Chatbot Interface) - The main interaction point. Accessible via the floating action button (FAB). Routes commands to the appropriate engine using on-device NLU.
-2. Semantic Automation - Guided flow recording with the model selected in Omni-Chat.
+2. Semantic Automation - Guided recording in Flow Builder, with optional assistance from your selected model.
 3. Cross-Device Automation - Send commands from Android to a desktop computer with secure OTP-based pairing. Includes remote Desktop Flow triggering, clipboard sync, and rule-based automation. Requires the Autonion Desktop Agent (github.com/Autonion/Autonion-Agent).
 4. Gesture Recording and Playback - Record touch interactions (taps, swipes, long presses, drags) and replay them automatically. Coordinate-based replay.
 5. Flow Builder - Visual drag-and-drop automation workflow builder. Create flows with triggers, actions, conditions, and connections. Includes Screen Understanding nodes with YOLO+UI attribute, UI attribute-only, and OCR modes.
@@ -21,7 +21,7 @@ Autonion has 8 core features. Here is a complete list:
 
 Autonion uses a layered architecture:
 - NLU (Natural Language Understanding) layer classifies every user input into an intent type
-- Each intent routes to a dedicated engine (direct actions, semantic agent, cross-device, FAQ, RAG knowledge)
+- Each intent routes to direct actions, assisted recording, the desktop, FAQ or knowledge search.
 - The Accessibility Service provides system-level control over the Android UI
 - An optional Python Bridge on desktop handles system-level desktop actions
 - A browser extension bridge enables web page DOM interaction for browser automation
@@ -54,7 +54,7 @@ Forcing a specific device:
 
 Contextual FAQ chips:
 - When you open Omni-Chat, suggested question chips appear at the top based on which screen you are on.
-- On the home screen you see general tips. On the Semantic Automation screen you see AI-related tips. On Cross-Device you see connection tips. On Flow Builder you see workflow tips.
+- On Home you see general tips. On Cross-Device you see connection tips. In Flow Builder you see workflow tips.
 
 FAQ Browser:
 - Tap the book icon in the chat header to open the FAQ Browser.
@@ -70,13 +70,17 @@ LLM settings inside Omni-Chat:
 
 ### Semantic Automation
 
-Semantic Automation opens assisted recording in Flow Builder on Android 14 and later. Choose an on-device model, an Ollama server, or a cloud model in Omni-Chat settings. Enter “Open YouTube and go to Shorts” and choose **Ask assistant**. Review the proposed app and ordered targets, edit them if needed, then confirm the app launch and first search.
+In Flow Builder on Android 14 or later, choose **Record with assistance**. Semantic Automation and supported Omni-Chat commands open the same recorder. Choose an on-device model, Ollama server or cloud model in **Assistant settings**. Manual recording also works without a model. To try guided recording, enter “Open YouTube and go to Shorts” and choose **Ask assistant**. Review the app and steps, edit them if needed and approve the launch.
 
-The assistant highlights one control at a time. **Save, tap and continue** records the approved tap, tries it once and searches the resulting screen. If you perform a saved step yourself, choose **I completed this step · continue**. If the control is missing, you can describe it differently, show the assistant a visible control, or record an intermediate tap to reach it. **Remember this control** lets the recorder recognize a unique match in the same app on this device. You can forget those corrections in recorder setup.
+The assistant uses Accessibility to inspect visible controls and highlight a proposed match. Check the label and position. Choose **UI element · preview** to identify a control by its attributes, or **Image · Visual Trigger** to capture a crop. Review the image search area. Choose **Save only** to keep an action without trying it, or approve **Save, tap and continue** to try a tap and inspect the next screen.
+
+If the highlighted control is wrong, choose **No · change this step**. You can reject the control and rescan or select the right one in Screen Understanding. Review the text before typing or submitting it. A field chosen by image still needs to support Accessibility text entry. When several results match, select the one to keep. If a floating video covers the app, bring the app back to the foreground and retry capture.
+
+Choose **Add condition** to define a branch. For example, describe “On image not found, open Notes” and confirm the app. A missing image can trigger a one-time wait, a fixed number of retries or an unlimited retry loop if you choose one. Use **Stop** to end a running loop. **Finish · review graph** opens the connected steps for inspection. Save the flow before choosing **Run**.
 
 For a message, review its text and repeat settings, open the app, then enter a chat name or choose a visible chat. The assistant locates the editable field and Send one at a time. You can try entering the text during recording. Saving Send adds it to the graph. Press **Run** to send. A repeating flow opens the recipient once, then repeats text entry and Send with the chosen delay between iterations. Replay checks the recorded chat title and draft.
 
-Server and cloud modes disclose which control labels and context they send. Screenshots and image crops stay on the device. Saved flows replay locally with the model disconnected.
+The selected server or cloud provider can receive your request, condition descriptions and a shortlist of visible controls with labels, roles, positions and IDs. The recorder processes screenshots and image crops locally. An exported flow or backup can include saved images. Review it before sharing. Replay runs locally with the model disconnected.
 
 ### NLU Intent Classifier (How Commands Are Routed)
 The Intent Classifier is the brain that decides what to do with every user message. It runs entirely on-device with no network calls.
@@ -295,25 +299,13 @@ Use cases:
 - Automating clicks on text identified by OCR (e.g., click on a specific label or price)
 - Detecting and interacting with UI elements in apps that have poor accessibility support
 - Handling dynamic UIs that change layout frequently
-- Supplementing the Semantic Automation engine with visual element detection
+- Adding a visual check to a recorded flow
 - Creating reliable automation steps in Flow Builder that work across app updates
 
 ### Browser Automation (Extension Bridge)
-For web browsing tasks, Autonion supports an extension-based approach that provides direct access to web page content through the browser DOM. This is the primary method for browser-based automation and produces significantly better results than the accessibility tree fallback.
+Assisted recording in an Android browser works through visible controls and screen images. Open the browser as the Start app and approve each step. If a page does not expose a recognizable control, select an image or configure Screen Understanding.
 
-How it works on Android:
-1. A WebSocket server runs inside the Android app (ExtensionBridgeServer on port 54321).
-2. A compatible browser with the Autonion Android Extension connects to this server.
-3. When the Semantic Engine detects a browser task, it launches the browser with the target URL.
-4. The extension captures the webpage DOM (interactive elements, text, links, buttons).
-5. The DOM elements are sent back to the Android app and presented to the LLM as numbered elements.
-6. The AI model maps the request to the next step (click element, type text, scroll) using element IDs from the DOM snapshot.
-7. The action commands are sent back to the extension which executes them in the webpage.
-8. After each action, the extension automatically captures a fresh DOM snapshot, enabling the automation loop: DOM Snapshot → LLM Decision → Action Command → DOM Snapshot → repeat.
-
-Supported browsers with extensions on Android: Kiwi Browser (recommended), Lemur Browser, Firefox Nightly.
-
-If no supported browser is installed, the engine will prompt you to install one and offer options. If a browser is installed but the extension is not connected, the engine will detect this and prompt you to download the extension.
+The separate Android extension bridge accepts page snapshots from supported browsers through a local WebSocket connection on port 54321. The desktop extension connects to the Windows Desktop Agent.
 
 #### Installing the Autonion Extension (Desktop Chrome/Edge)
 The Autonion Extension is a Chrome extension for desktop browsers that enables cross-device browser automation. When installed on your desktop Chrome or Edge browser, it allows the Autonion Desktop Agent to interact with web page content directly through the DOM instead of using the less-reliable Windows accessibility tree.
@@ -332,7 +324,7 @@ Step-by-step installation:
 Source code: github.com/Autonion/Autonion-Extension
 
 #### Installing the Autonion Android Extension (Mobile Browsers)
-The Autonion Android Extension (also called Autonion Semantic Bridge) is the mobile counterpart that runs inside Android browsers supporting extensions. It captures webpage DOM snapshots and relays them to the Autonion Android app via a local WebSocket connection on port 54321. This is essential for web automation tasks on your phone.
+The Autonion Android Extension (also called Autonion Semantic Bridge) is the mobile counterpart that runs inside Android browsers supporting extensions. It captures webpage DOM snapshots and relays them to the Autonion Android app via a local WebSocket connection on port 54321. Assisted recording in Flow Builder uses Android controls and screen images.
 
 Step-by-step installation using Lemur Browser (example):
 1. Go to github.com/Autonion/Autonion-Android-Extension/releases and download the latest ZIP file to your phone.
@@ -381,7 +373,7 @@ How to use:
 4. Tap any entry to see full details.
 5. Use this to diagnose why an automation failed or behaved unexpectedly.
 
-Tip: When reporting bugs or issues, check the Semantic Actions logs to see exactly what the LLM predicted and why the automation took unexpected steps.
+For a stopped flow, review the highlighted step in Flow Builder and check the Flow Builder logs for the failure reason.
 
 ### Knowledge Base and RAG System
 Omni-Chat can answer questions about the app using a built-in knowledge system.
@@ -442,7 +434,7 @@ Supported Cloud API providers:
 - Custom: Any OpenAI-compatible endpoint. Enter your own base URL.
 
 Step-by-step Cloud API setup:
-1. Open the AI Engine Hub: Open Omni-Chat settings and choose the on-device inference mode.
+1. In Flow Builder, choose **Record with assistance** → **Assistant settings** and select on-device inference.
 2. Switch to Cloud API mode: In the "Inference Engine" section, tap "Cloud API".
 3. A privacy disclaimer will appear since Cloud API sends screen data to external servers. Read and accept to proceed.
 4. Select your provider: Choose from the list of supported providers.
@@ -457,7 +449,7 @@ Important: Cloud API sends screen element data to external servers. This is the 
 To run AI models directly on your Android phone without any server, you can install an on-device Small Language Model (SLM). This is called Local SLM mode and it runs entirely on your phone with no network connection needed. The app supports two model formats: GGUF (via llama.cpp) and MediaPipe (.bin/.task).
 
 Step-by-step guide to install an SLM model on your mobile device:
-1. Open the AI Engine Hub: Open Omni-Chat settings and switch to On-Device SLM.
+1. Open **Assistant settings** from the recorder and switch to On-Device SLM.
 2. Check your device hardware: The AI Engine Hub shows your device's total RAM. Models require a minimum amount of RAM to run. 3B models need at least 4GB RAM. 7B models need at least 8GB RAM.
 3. Browse the model catalog: The AI Engine Hub lists available models with their size, RAM requirements, quantization type, and format (GGUF or MediaPipe). Models marked as "Recommended for your device" are the best fit for your hardware.
 4. Download the model file: Tap the "Download" button on a compatible model. For GGUF models, this opens HuggingFace where you can download the .gguf file. For MediaPipe models, this opens Kaggle. Download the model file to your phone's storage.
@@ -507,12 +499,10 @@ The Desktop Agent has 7 navigation tabs: Dashboard, Connect, Automate, Flows, AI
 ## Troubleshooting
 
 ### Automation does random or unexpected things
-This is usually caused by the LLM making poor predictions:
-- Try a larger model. Models with 7B parameters or more produce much better results than 3B models.
-- Break complex commands into simpler steps. Instead of "open WhatsApp, find Mom's chat, and send her a birthday wish", try "open WhatsApp" first, then "search for Mom" separately.
-- Close unnecessary apps to reduce screen UI noise. The fewer elements on screen, the easier it is for the LLM to identify the right target.
-- Check the Automation Debugger > Semantic Actions to see exactly what the LLM predicted. This helps identify whether the issue is with element detection or action selection.
-- Use Omni-Chat for simple commands (like "press next" or "turn off wifi") which execute instantly via direct actions.
+- During recording, reject an incorrect target. Rescan or select it manually and verify the highlight before accepting.
+- During replay, inspect the failed node and its incoming connections. Choose **Select target again** to replace a stale control.
+- If an image moved or appeared late, adjust the search area or wait time. Make sure the crop uniquely identifies the target.
+- Check which path handles a missing target. An unlimited loop repeats until the target is found or you choose **Stop**.
 
 ### Cannot connect to desktop
 - Make sure the Autonion Desktop Agent (from github.com/Autonion/Autonion-Agent/releases) is installed and running on your PC.

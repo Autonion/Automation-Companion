@@ -272,43 +272,42 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
         get() = _capturePages.value.size > 1
 
     /**
-     * Load a preset directly from JSON String (used for Flow mode)
+     * A crop-only flow has no frame to reopen. Rebind the editable targets to the newly
+     * captured frame so saving cannot read an old source file or lose the target actions.
      */
-    fun loadFlowPreset(json: String, onResult: (Boolean) -> Unit) {
+    fun loadFlowPreset(json: String, freshImagePath: String, onFrameReady: (stored: Boolean) -> Unit) {
         viewModelScope.launch {
             try {
                 val preset = Json.decodeFromString<VisionPreset>(json)
-                val capturePath = preset.captureImagePath
-
-                if (capturePath == null || !File(capturePath).exists()) {
-                    withContext(Dispatchers.Main) { onResult(false) }
-                    return@launch
-                }
+                val saved = preset.captureImagePath?.takeIf { File(it).isFile }
+                val capturePath = saved ?: freshImagePath
 
                 currentImagePath = capturePath
                 val (fullRes, display) = withContext(Dispatchers.IO) {
-                    val full = BitmapFactory.decodeFile(capturePath)
-                    val sampled = BitmapUtils.decodeSampledBitmapFromFile(capturePath, displayWidth, displayHeight)
+                    val full = requireNotNull(BitmapFactory.decodeFile(capturePath))
+                    val sampled = requireNotNull(BitmapUtils.decodeSampledBitmapFromFile(capturePath, displayWidth, displayHeight))
                     full to sampled
                 }
                 _fullResBitmap.value = fullRes
-                _fullResWidth.value = fullRes?.width ?: 0
-                _fullResHeight.value = fullRes?.height ?: 0
+                _fullResWidth.value = fullRes.width
+                _fullResHeight.value = fullRes.height
                 _displayBitmap.value = display
 
                 // Restore regions
                 _executionMode.value = preset.executionMode
                 _tapDispatchMode.value = preset.tapDispatchMode
-                val tempRegions = preset.regions.map { region ->
+                val frame = Rect(0, 0, fullRes.width, fullRes.height)
+                val valid = preset.regions.all { frame.contains(it.toRect()) }
+                val tempRegions = if (!valid) emptyList() else preset.regions.map { region ->
                     TempRegion(
                         id = region.id,
                         rect = region.toRect(),
                         color = region.color,
                         action = region.action,
-                        sourceCapturePath = region.sourceCapturePath,
+                        sourceCapturePath = if (saved == null) freshImagePath else region.sourceCapturePath,
                         matchThreshold = region.matchThreshold,
                         rotationDegrees = region.rotationDegrees,
-                        searchRect = region.customSearchRect(),
+                        searchRect = sanitizeSearchRect(region.customSearchRect()),
                         matchMode = region.matchMode,
                         movingMatchThreshold = region.movingMatchThreshold,
                         tapLeadMs = region.tapLeadMs
@@ -318,9 +317,12 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
                 allRegions.addAll(tempRegions)
                 _regions.value = tempRegions
 
-                withContext(Dispatchers.Main) { onResult(true) }
+                onFrameReady(saved != null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { onResult(false) }
+                onFrameReady(false)
+                loadImage(freshImagePath)
             }
         }
     }
@@ -576,10 +578,10 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
         launchSave(onComplete) { persistSnapshot(snapshot) }
     }
 
-    fun saveForFlowMode(flowNodeId: String, onComplete: (String) -> Unit) {
+    fun saveForFlowMode(flowNodeId: String, keepScreenshot: Boolean = true, onComplete: (String) -> Unit) {
         if (_isSaving.value || saveCompleted) return
         val snapshot = snapshotForSave("Flow Vision Config") ?: return
-        launchSave(onComplete) { persistSnapshot(snapshot, flowNodeId) }
+        launchSave(onComplete) { persistSnapshot(snapshot, flowNodeId, keepScreenshot) }
     }
 
     private fun launchSave(onComplete: (String) -> Unit, save: suspend () -> String) {
@@ -606,7 +608,9 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private suspend fun persistSnapshot(snapshot: SaveSnapshot, flowNodeId: String? = null): String {
+    private suspend fun persistSnapshot(
+        snapshot: SaveSnapshot, flowNodeId: String? = null, keepScreenshot: Boolean = true
+    ): String {
         val application = getApplication<Application>()
         val existingId = snapshot.appendId ?: snapshot.editingId
         val existing = if (flowNodeId == null && existingId != null) {
@@ -645,13 +649,13 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
                     "Could not read the captured image. Recapture the screen and try again."
                 }
                 try {
-                    val capturePath = if (sourcePath in reusableCaptures) sourcePath else {
+                    val capturePath = if (!keepScreenshot) null else if (sourcePath in reusableCaptures) sourcePath else {
                         val capture = File(dir, "viz_capture_${id}_${revision}_$pageIndex.png")
                         created.add(capture)
                         writeBitmap(source, capture)
                         capture.absolutePath
                     }
-                    storedCaptures[sourcePath] = capturePath
+                    if (capturePath != null) storedCaptures[sourcePath] = capturePath
                     pageRegions.forEach { region ->
                         currentCoroutineContext().ensureActive()
                         val template = File(dir, "viz_${id}_${revision}_${region.id}.png")
@@ -676,7 +680,7 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
                 }
             }
             val newRegions = regions.map { savedRegions.getValue(it.id) }
-            val capturePath = storedCaptures[snapshot.sourcePath] ?: storedCaptures.values.last()
+            val capturePath = storedCaptures[snapshot.sourcePath] ?: storedCaptures.values.lastOrNull()
             val preset = if (snapshot.appendId != null) {
                 existing!!.copy(regions = existing.regions + newRegions, captureImagePath = capturePath)
             } else VisionPreset(
@@ -698,6 +702,11 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
                     created.add(jsonFile)
                     jsonFile.writeText(Json.encodeToString(preset))
                     result = jsonFile.absolutePath
+                    // RecorderNodeEditor clears its own session file. A direct editor capture
+                    // has a separate temporary image created by CaptureOverlayService.
+                    val source = File(snapshot.sourcePath)
+                    if (!keepScreenshot && source.parentFile == application.cacheDir &&
+                        Regex("""capture_\d+\.png""").matches(source.name)) source.delete()
                 } else {
                     repository.savePreset(preset)
                 }

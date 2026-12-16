@@ -14,8 +14,10 @@ data class RecordedSelector(
     val parentRole: String?,
     /** Full visible name the user approved on a clickable chat row. */
     val chatRowName: String? = null,
-    /** A preceding approved image tap focuses an editable field with no unique tree identity. */
-    val requiresFocus: Boolean = false
+    /** A preceding approved image tap must focus this editable field. */
+    val requiresFocus: Boolean = false,
+    /** Tree position only for fields without a unique label/ID. No screen coordinates or typed text. */
+    val focusPath: List<Int>? = null
 ) {
     val identifiable get() = listOf(chatRowName, resourceId, text, description).any { !it.isNullOrBlank() }
     val title get() = chatRowName ?: description ?: text ?: resourceId?.substringAfterLast('/') ?: role.substringAfterLast('.')
@@ -35,6 +37,25 @@ private fun normalizedLabel(value: String?) = value?.trim()?.lowercase(java.util
 
 private val navigationId = Regex("""(?:^|_)(?:navigation|nav|tab|tabs)(?:_|$)""")
 
+private fun RecordedSelector.isNavigationItem(): Boolean =
+    listOfNotNull(resourceId, parentId, role, parentRole).any {
+        val name = it.substringAfterLast('/').substringAfterLast('.').lowercase(java.util.Locale.ROOT)
+        navigationId.containsMatchIn(name) || name.contains("navigation") || name == "tablayout"
+    } || listOfNotNull(description, text).any { tabPosition.containsMatchIn(it.lowercase(java.util.Locale.ROOT)) }
+
+internal fun RecordedSelector.matchesFocusedField(
+    field: RecordedSelector, path: List<Int>?, fieldCount: Int
+): Boolean {
+    if (packageName != field.packageName || role != field.role ||
+        resourceId != field.resourceId || parentId != field.parentId || parentRole != field.parentRole) return false
+    if (focusPath != null && path != focusPath) return false
+    if (!identifiable) {
+        // Older anonymous fields have no path. Never accept a competing editor.
+        return !field.identifiable && (focusPath != null || fieldCount == 1)
+    }
+    return resolve(listOf(field), field = true) { it }.isNotEmpty()
+}
+
 /** A selected Material navigation item can lose ACTION_CLICK. Require the recorded
  * ID and label together so a page title or selected list row cannot satisfy a tap. */
 internal fun RecordedSelector.isActiveTab(selected: List<RecordedSelector>): Boolean {
@@ -53,12 +74,21 @@ internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = 
                                         observed: (T) -> RecordedSelector?): List<T> {
     if (!identifiable) return emptyList()
     val name = normalizedLabel(description ?: text)
+    val navigation = isNavigationItem()
     val result = mutableListOf<T>()
     var best = 0
     for (candidate in candidates) {
         val other = observed(candidate) ?: continue
         if (other.packageName != packageName || other.chatRowName != chatRowName) continue
         val idMatch = !resourceId.isNullOrBlank() && resourceId == other.resourceId
+        // A label alone cannot override conflicting resource names or turn an
+        // approved navigation tab into a content shelf after the tab disappears.
+        if (!resourceId.isNullOrBlank() &&
+            resourceId.substringAfterLast('/') != other.resourceId?.substringAfterLast('/')) continue
+        if (navigation && (!other.isNavigationItem() || (resourceId != null && !idMatch) ||
+                (parentId != null && parentId != other.parentId))) continue
+        if (resourceId.isNullOrBlank() && parentRole != null && parentRole != other.parentRole &&
+            (parentId == null || parentId != other.parentId)) continue
         if (chatRowName != null && !resourceId.isNullOrBlank() && !idMatch) continue
         val labels = listOfNotNull(normalizedLabel(other.description), normalizedLabel(other.text))
         val nameMatch = name != null && name in labels
@@ -79,6 +109,23 @@ internal fun <T> RecordedSelector.resolve(candidates: List<T>, field: Boolean = 
 
 private val queryBarIds = setOf("search", "searchquery", "searchbox", "searchbar", "searchfield", "searchtext", "searchsrctext")
 private val editSearchLabels = setOf("edit search", "edit search query", "search box", "search field", "change search")
+
+internal fun RecordedSelector.isSearchChrome(): Boolean {
+    if (hasSearchActionId() || listOf(description, text).any { it?.trim()?.lowercase() in editSearchLabels }) return true
+    return listOfNotNull(resourceId, parentId).any {
+        val id = it.substringAfterLast('/').replace("_", "").lowercase()
+        id in queryBarIds || "toolbar" in id || "suggest" in id || "searchhistory" in id || "searchbar" in id
+    }
+}
+
+/** Media cards often append view counts and channel details which disappear in the player. */
+internal fun RecordedSelector.resultTitleVisible(labels: List<String>): Boolean {
+    val heading = title.substringBefore(", ").trim()
+    val words = Regex("""[\p{L}\p{N}]+""")
+    fun tokens(label: String) = words.findAll(label.lowercase()).map { it.value }.toList()
+    val wanted = tokens(heading).take(6)
+    return wanted.isNotEmpty() && labels.any { tokens(it).windowed(wanted.size).contains(wanted) }
+}
 
 @Serializable
 data class RecordedSearchField(val field: RecordedSelector, val previousQuery: String? = null) {
@@ -104,7 +151,7 @@ data class RecordedTextSource(val packageName: String, val role: String, val res
                               val parentId: String?, val path: List<Int>? = null, val fromDescription: Boolean = false)
 
 @Serializable
-data class RecordedSwipe(val packageName: String, val direction: String)
+data class RecordedSwipe(val packageName: String, val direction: String, val untilEnd: Boolean = false)
 
 @Serializable
 data class RecordedChatTitle(val label: String, val role: String, val resourceId: String?)

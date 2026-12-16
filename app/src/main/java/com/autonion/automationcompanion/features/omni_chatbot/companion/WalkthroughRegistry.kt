@@ -195,23 +195,23 @@ object WalkthroughRegistry {
         "semantic_automation" to WalkthroughScript(
             featureId = "semantic_automation",
             featureName = "Semantic Automation",
-            description = "Record an app launch and taps in Flow Builder.",
+            description = "Approve steps in Flow Builder, then replay the saved flow on your device.",
             steps = listOf(
                 WalkthroughStep(
-                    instruction = "Open the assisted recorder.",
+                    instruction = "Open Record with assistance in Flow Builder. Recording requires Android 14 or later.",
                     targetRoute = AutomationRoutes.SEMANTIC_AUTOMATION,
                     stepType = StepType.NAVIGATE
                 ),
                 WalkthroughStep(
-                    instruction = "Describe the flow, check the app and control, then open the app.",
+                    instruction = "Connect a model in Assistant settings or record manually. To try guided recording, describe the flow, choose Ask assistant and confirm the app launch.",
                     stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "Choose Find to inspect the screen. Select the control and preview its UI attributes or image crop.",
+                    instruction = "Review the highlighted control. Choose UI element · preview or Image · Visual Trigger. If the highlight is wrong, choose No · change this step to rescan or show the target.",
                     stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "Choose Add step to keep the tap. Choose Finish to review and save the flow.",
+                    instruction = "Choose Save only or approve an action to try it now. Add a condition if needed. Choose Finish · review graph to inspect the connections, then save the flow. Run replays your saved steps.",
                     stepType = StepType.ACTION
                 )
             )

@@ -330,7 +330,7 @@ private fun ExportCard(
             FeatureToggle("System presets, chat history & logs", Icons.Default.SettingsSystemDaydream, uiState.systemContextDb, onToggleSystemContext)
             FeatureToggle("Excluded Apps", Icons.Default.Security, uiState.excludedApps, onToggleExcludedApps)
 
-            Text("Images referenced by selected presets and flows are included automatically. Models, AI credentials/settings, device pairings and Android permissions are not included.",
+            Text("Selected flows can include typed text, image crops and full app screenshots. Referenced images are included automatically. Flow Assets includes images from all saved flows. Models, AI credentials, device pairings and Android permissions are excluded.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp))
 

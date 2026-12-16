@@ -60,10 +60,11 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
 
-        fun flowRecoveryIntent(context: Context, flowId: String): Intent =
+        fun flowRecoveryIntent(context: Context, flowId: String, runId: String): Intent =
             Intent(context, FlowMediaProjectionActivity::class.java).apply {
                 action = ACTION_RUN_FLOW
                 putExtra(EXTRA_FLOW_ID, flowId)
+                putExtra(EXTRA_CAPTURE_RECOVERY_ID, runId)
                 putExtra(EXTRA_RECOVERY_REQUEST, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
@@ -134,13 +135,14 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                 }
                 ACTION_RUN_FLOW -> {
                     val flowId = intent.getStringExtra(EXTRA_FLOW_ID) ?: ""
-                    val serviceIntent = FlowExecutionService.createIntent(
+                    FlowExecutionService.start(
                         context = this,
                         flowId = flowId,
                         resultCode = result.resultCode,
-                        resultData = result.data
+                        resultData = result.data,
+                        recoverRunId = if (isRecoveryRequest) intent.getStringExtra(EXTRA_CAPTURE_RECOVERY_ID)
+                            ?: "" else null
                     )
-                    androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
                 }
                 ACTION_RECOVER_VISUAL_TRIGGER -> {
                     val presetId = intent.getStringExtra(EXTRA_PRESET_ID) ?: return@registerForActivityResult

@@ -2,6 +2,7 @@ package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import com.autonion.automationcompanion.R
 import android.graphics.Rect
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.InputExecutor
@@ -16,7 +17,8 @@ internal class GuidedPlanReview(
     private val switchPackage: (String) -> Unit, private val assistant: RecorderAssistant,
     private val append: (FlowNode, AssistedBranch?) -> Unit, private val hide: suspend () -> Long,
     private val runImage: suspend (FlowNode, WindowStamp) -> NodeResult,
-    private val pick: suspend (WindowStamp, List<Pair<String, Rect>>) -> Int?
+    private val pick: suspend (WindowStamp, List<Pair<String, Rect>>) -> Int?,
+    private val removePending: () -> Unit
 ) {
     private var index = 0
     val complete get() = index == steps.size
@@ -33,9 +35,17 @@ internal class GuidedPlanReview(
     private var prerequisite = false
     private val preview = FlowContext()
     private val key = "recorded_text_${UUID.randomUUID()}"
+    private var lastSource: RecordedTextSource? = null
     private var savedTap: Pair<FlowNode, WindowStamp>? = null
-    val selectingField get() = !complete && !prerequisite && (input || step.action == GuideAction.QUERY)
-    private val input get() = step.action in setOf(GuideAction.INPUT_TEXT, GuideAction.INPUT_VALUE, GuideAction.INPUT_CLIPBOARD)
+    val pending get() = savedTap != null
+    private var attempted = false
+    private var pendingPrerequisite = false
+    val selectingField get() = !complete && !prerequisite && (input || querying)
+    val pickingResult get() = !complete && !prerequisite && step.action == GuideAction.PICK_RESULT
+    private val input get() = step.action in setOf(GuideAction.INPUT_TEXT, GuideAction.INPUT_VALUE, GuideAction.INPUT_CLIPBOARD, GuideAction.APPEND_VALUE)
+    private val reading get() = step.action in setOf(GuideAction.READ_TEXT, GuideAction.READ_FIRST_LINE)
+    private val querying get() = step.action in setOf(GuideAction.QUERY, GuideAction.QUERY_VALUE)
+    private val tapping get() = step.action in setOf(GuideAction.TAP, GuideAction.PICK_RESULT)
 
     private fun clearChoices() {
         controls = emptyList(); texts = emptyList(); scan = null
@@ -46,34 +56,44 @@ internal class GuidedPlanReview(
         clearChoices()
         if (index == steps.size) return
         val action = step.action
-        if (!prerequisite && !input && action !in setOf(GuideAction.TAP, GuideAction.QUERY, GuideAction.READ_TEXT)) return
-        val snapshot = RecorderWindow.scan(pkg(), readText = action == GuideAction.READ_TEXT && !prerequisite)
+        if (!prerequisite && !input && !tapping && !querying && !reading) return
+        val snapshot = RecorderWindow.scan(pkg(), readText = reading && !prerequisite)
         scan = snapshot
-        if (action == GuideAction.READ_TEXT && !prerequisite) {
+        if (reading && !prerequisite) {
             texts = snapshot.texts
             text = texts.filter { snapshot.sourceFor(it) !in rejectedSources }.singleOrNull()
             return
         }
-        if (action == GuideAction.QUERY && !prerequisite && snapshot.fields.none { it.isSearchBox() } &&
+        if (querying && !prerequisite && snapshot.fields.none { it.isSearchBox() } &&
             snapshot.controls.any { it.isSearchControl() && !it.isTextField }) {
             prerequisite = true
             controls = snapshot.controls.filter { it.isSearchControl() && !it.isTextField }
-        } else if (!prerequisite && (input || action == GuideAction.QUERY)) {
+        } else if (!prerequisite && (input || querying)) {
             controls = snapshot.fields.filter { snapshot.field(it.selector) != null }
-            chosen = if (fieldWasFocused) snapshot.fieldAfterImageTap() else if (action == GuideAction.QUERY) controls.singleOrNull { it.isSearchBox() } else null
+            chosen = if (fieldWasFocused) snapshot.fieldAfterImageTap() else if (querying) controls.singleOrNull { it.isSearchBox() } else null
         } else {
             val counts = snapshot.controls.groupingBy { it.selector }.eachCount()
+            val afterSearch = !prerequisite && steps.getOrNull(index - 1)?.action in setOf(GuideAction.QUERY, GuideAction.QUERY_VALUE)
             controls = snapshot.controls.filter { !it.isTextField && it.selector.identifiable &&
-                counts[it.selector] == 1 }
+                counts[it.selector] == 1 && (!afterSearch || !it.selector.isSearchChrome()) }
         }
         val available = controls.filter { it.selector !in rejected }
-        chosen = chosen?.takeIf { it.selector !in rejected } ?: available.singleOrNull()?.takeUnless { fieldWasFocused && selectingField }
+        chosen = chosen?.takeIf { it.selector !in rejected } ?: available.singleOrNull()?.takeUnless {
+            fieldWasFocused && selectingField || !prerequisite && tapping
+        }
+        if (pickingResult) {
+            controls = available.filterNot { it.selector.isSearchChrome() }
+            chosen = null
+            return
+        }
         if (!prerequisite && action == GuideAction.TAP && chosen == null && controls.isNotEmpty()) {
             val ranked = available.sortedByDescending { RecorderHints.score(step.value, it.selector) }
             val options = ranked.take(24).mapIndexed { i, c -> ControlOption(i, c.selector.title.take(72),
                 c.selector.role.substringAfterLast('.'), position(c.bounds), c.selector.parentId.orEmpty().takeLast(40),
                 c.selector.resourceId.orEmpty().takeLast(40)) }
-            val hit = NavigationControls(step.value).exact(options).singleOrNull()?.id ?: assistant.locate(step.value, options)
+            val exact = NavigationControls(step.value).exact(options)
+            val hit = if (exact.isNotEmpty()) exact.singleOrNull()?.id else assistant.locate(step.value, options)
+                ?.takeIf { options[it].supportsName(step.value) }
             RecorderWindow.verify(pkg(), snapshot.stamp)
             chosen = hit?.let(ranked::get)
         }
@@ -108,79 +128,116 @@ internal class GuidedPlanReview(
         clearChoices()
     }
 
-    suspend fun acceptConfigured(node: FlowNode) {
+    fun acceptConfigured(node: FlowNode, replace: Boolean) {
         append(node, null)
         if (node is LaunchAppNode) switchPackage(node.appPackageName)
-        advance()
+        if (replace) advance() else clearChoices()
     }
 
     fun imageSaved(node: FlowNode, stamp: WindowStamp) {
+        markSaved(node, stamp)
+        if (selectingField || !complete && reading) prerequisite = true
+    }
+
+    private fun markSaved(node: FlowNode, stamp: WindowStamp) {
         savedTap = node to stamp
-        if (selectingField || !complete && step.action == GuideAction.READ_TEXT) prerequisite = true
+        attempted = false
+        pendingPrerequisite = prerequisite
+        clearChoices()
+    }
+
+    private suspend fun continueAfterSave(test: Boolean) {
+        val (node, original) = requireNotNull(savedTap)
+        if (test) {
+            val stamp = if (attempted) RecorderWindow.stamp(pkg()) else original
+            attempted = true
+            if (node is InputNode) {
+                RecorderWindow.verify(pkg(), stamp)
+                hide()
+                success(InputExecutor().execute(node, preview))
+            } else success(runImage(node, stamp))
+        }
+        savedTap = null
+        val preserveFocus = fieldWasFocused && prerequisite
         advance()
+        fieldWasFocused = preserveFocus
+        if (test && !complete) delay(650)
+        inspect()
     }
 
     fun draw(label: (String) -> Unit, button: (String, suspend () -> Unit) -> Unit, image: (RecorderControl?, WindowStamp?) -> Unit,
              condition: (String, suspend (AssistedBranch) -> Unit) -> Unit) {
-        savedTap?.let { (node, stamp) ->
-            label("Step saved.")
-            button(if (node is VisualTriggerNode) "Test the saved image tap" else "Test the saved tap") {
-                success(runImage(node, stamp))
-                savedTap = null
-                if (index < steps.size) { delay(650); inspect() }
+        savedTap?.let { (node, _) ->
+            label(if (attempted) service.getString(R.string.flow_recorder_this_step_is_saved_check_the) else service.getString(R.string.flow_recorder_step_saved))
+            val action = when (node) {
+                is VisualTriggerNode -> service.getString(R.string.flow_recorder_run_the_saved_image_actions)
+                is InputNode -> if (node.submitAfterInput) service.getString(R.string.flow_recorder_enter_and_submit_search) else service.getString(R.string.flow_recorder_enter_the_approved_text)
+                is GestureNode -> service.getString(R.string.flow_recorder_perform_the_swipe)
+                else -> service.getString(R.string.flow_recorder_test_the_saved_tap)
             }
-            button("Continue without testing") { savedTap = null; inspect() }
+            button(if (attempted) "Retry · $action" else action) { continueAfterSave(true) }
+            button(if (attempted) service.getString(R.string.flow_recorder_i_completed_this_step_continue) else service.getString(R.string.flow_recorder_continue_without_testing)) { continueAfterSave(false) }
+            button(service.getString(R.string.flow_recorder_remove_and_replace_this_step)) {
+                removePending()
+                savedTap = null
+                prerequisite = pendingPrerequisite
+                inspect()
+            }
             return
         }
-        if (index == steps.size) { label("All requested steps are saved."); return }
+        if (index == steps.size) { label(service.getString(R.string.flow_recorder_all_requested_steps_are_saved)); return }
         label("Step ${index + 1} of ${steps.size} · ${if (prerequisite) "Choose a tap to reach the next screen" else step.description}")
         if (step.action == GuideAction.IMAGE && !prerequisite) {
             image(null, null)
             return
         }
-        if (prerequisite || input || step.action in setOf(GuideAction.TAP, GuideAction.QUERY, GuideAction.READ_TEXT)) {
+        if (prerequisite || input || tapping || querying || reading) {
             val selectedText = text
             val selected = chosen
             if (selectedText != null) {
-                label("Use “${selectedText.text.take(180)}”? Replay reads the current text from this ${if (scan?.sourceFor(selectedText)?.path == null) "element" else "position in the screen layout"}.")
-                button("Save text source") { saveSource(selectedText) }
-                button("That’s not it · look again") { rejectedSources.add(requireNotNull(scan).sourceFor(selectedText)); inspect() }
+                val shown = if (step.action == GuideAction.READ_FIRST_LINE) selectedText.text.lineSequence().first() else selectedText.text
+                label("Use “${shown.take(180)}”? Replay reads the current text from this ${if (scan?.sourceFor(selectedText)?.path == null) "element" else "position in the screen layout"}.")
+                button(service.getString(R.string.flow_recorder_save_text_source)) { saveSource(selectedText) }
+                button(service.getString(R.string.flow_recorder_thats_not_it_look_again)) { rejectedSources.add(requireNotNull(scan).sourceFor(selectedText)); inspect() }
             } else if (selected != null) {
                 label(if (selectingField && step.action in setOf(GuideAction.QUERY, GuideAction.INPUT_TEXT))
-                    "Enter “${step.value}” in “${selected.selector.title.take(120)}”" + (if (step.action == GuideAction.QUERY) " and submit?" else "?")
+                    "Enter “${step.value}” in “${selected.selector.title.take(120)}”" + (if (querying) " and submit?" else "?")
                 else "Use “${selected.selector.title.take(120)}” at the ${position(selected.bounds)}?")
-                button(if (prerequisite || step.action == GuideAction.TAP) "Save and tap" else if (input) "Save input field" else "Save and search") {
+                button(if (prerequisite || tapping) service.getString(R.string.flow_recorder_save_and_tap) else if (input) service.getString(R.string.flow_recorder_save_input_field) else service.getString(R.string.flow_recorder_save_and_search)) {
                     confirmControl(selected)
                 }
-                button("That’s not it · look again") { rejected.add(selected.selector); inspect() }
-                if (prerequisite || step.action == GuideAction.TAP) condition(selected.selector.title) { rule ->
+                if (prerequisite || tapping || querying)
+                    button(service.getString(R.string.flow_recorder_save_only)) { confirmControl(selected, saveOnly = true) }
+                button(service.getString(R.string.flow_recorder_thats_not_it_look_again)) { rejected.add(selected.selector); inspect() }
+                if (prerequisite || tapping) condition(selected.selector.title) { rule ->
                     confirmControl(selected, ifMissing = rule)
                 }
-                if (!prerequisite && input && (step.action != GuideAction.INPUT_VALUE || preview.contains(key)))
-                    button("Save and enter text now") { confirmControl(selected, testInput = true) }
+                if (!prerequisite && input && (step.action !in setOf(GuideAction.INPUT_VALUE, GuideAction.APPEND_VALUE) || preview.contains(key)))
+                    button(service.getString(R.string.flow_recorder_save_and_enter_text_now)) { confirmControl(selected, testInput = true) }
             } else {
-                label(if (rejected.isEmpty() && rejectedSources.isEmpty()) "Select the target in Screen Understanding or record a tap to reach it."
-                    else "I couldn’t verify another match. Show me the right target.")
+                label(if (rejected.isEmpty() && rejectedSources.isEmpty()) service.getString(R.string.flow_recorder_select_the_target_in_screen_understanding)
+                    else service.getString(R.string.flow_recorder_i_couldnt_verify_another_match_show))
             }
-            button("Select in Screen Understanding") { selectOnScreen() }
-            if (prerequisite || step.action == GuideAction.TAP || selectingField) image(chosen, scan?.stamp)
-            button("Check this screen") { inspect() }
-            if (!prerequisite) button("Record a tap first") { prerequisite = true; inspect(); chosen = null }
-            else button("Return to planned step") { prerequisite = false; inspect() }
+            button(service.getString(R.string.flow_recorder_select_in_screen_understanding)) { selectOnScreen() }
+            if (prerequisite || tapping || selectingField) image(chosen, scan?.stamp)
+            button(service.getString(R.string.flow_recorder_check_this_screen)) { inspect() }
+            if (!prerequisite) button(service.getString(R.string.flow_recorder_record_a_tap_first)) { prerequisite = true; inspect(); chosen = null }
+            else button(service.getString(R.string.flow_recorder_return_to_planned_step)) { prerequisite = false; inspect() }
             return
         }
         button(when (step.action) {
             GuideAction.OPEN_APP -> "Save and open ${step.value}"
+            GuideAction.SCROLL_TO_END -> "Save and scroll to the bottom"
             GuideAction.SWIPE -> "Save and swipe ${step.value}"
             else -> "Save step"
         }) { confirmOperation() }
     }
 
-    val canPickElement get() = !complete && (prerequisite || selectingField || step.action in setOf(GuideAction.TAP, GuideAction.READ_TEXT))
+    val canPickElement get() = !complete && (prerequisite || selectingField || tapping || reading)
 
     suspend fun selectOnScreen() {
         val old = requireNotNull(scan) { "Check this screen first." }
-        val read = !prerequisite && step.action == GuideAction.READ_TEXT
+        val read = !prerequisite && reading
         val candidates = if (read) texts.map { it.text to it.bounds } else controls.map { it.selector.title to it.bounds }
         val choice = pick(old.stamp, candidates)
         val source = if (read) (choice?.let(texts::get) ?: text)?.let(old::sourceFor) else null
@@ -188,10 +245,14 @@ internal class GuidedPlanReview(
         val fresh = RecorderWindow.scan(pkg(), readText = read)
         scan = fresh
         texts = fresh.texts
-        controls = if (!prerequisite && (input || step.action == GuideAction.QUERY)) fresh.fields else fresh.controls
+        controls = when {
+            selectingField -> fresh.fields
+            pickingResult -> fresh.controls.filterNot { it.isTextField || it.selector.isSearchChrome() }
+            else -> fresh.controls
+        }
         text = source?.let { requireNotNull(fresh.textAt(it)) { "Selected text changed. Check again." } }
         chosen = selector?.let {
-            val hit = if (!prerequisite && (input || step.action == GuideAction.QUERY)) fresh.field(it)
+            val hit = if (!prerequisite && (input || querying)) fresh.field(it)
                 else fresh.matchingControls(it).singleOrNull()
             requireNotNull(hit) { "Selected control changed. Check again." }
         }
@@ -202,67 +263,77 @@ internal class GuidedPlanReview(
         val source = previous.sourceFor(selected)
         val fresh = RecorderWindow.scan(pkg(), previous.stamp, readText = true)
         check(fresh.textAt(source)?.text == selected.text) { "The text changed. Check this screen again." }
-        append(ScreenMLNode(label = "Read ${step.value}", mode = ScreenMLMode.UI_ATTRIBUTE,
-            recordedTextSource = source, outputContextKey = key), null)
-        preview.put(key, selected.text)
+        append(ScreenMLNode(label = step.description, mode = ScreenMLMode.UI_ATTRIBUTE,
+            recordedTextSource = source, outputContextKey = key,
+            firstLineOnly = step.action == GuideAction.READ_FIRST_LINE), null)
+        preview.put(key, if (step.action == GuideAction.READ_FIRST_LINE) selected.text.lineSequence().first() else selected.text)
+        lastSource = source
         advance(); inspect()
     }
 
-    private suspend fun confirmControl(control: RecorderControl, testInput: Boolean = false, ifMissing: AssistedBranch? = null) {
+    private suspend fun confirmControl(control: RecorderControl, testInput: Boolean = false, ifMissing: AssistedBranch? = null, saveOnly: Boolean = false) {
         val previous = requireNotNull(scan)
         val selector = control.selector
-        val tap = prerequisite || step.action == GuideAction.TAP
+        val tap = prerequisite || tapping
         val node = if (tap) {
-            ScreenMLNode(label = "Tap " + selector.title, mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector)
-        } else InputNode(label = step.description, inputSource = when (step.action) {
-            GuideAction.INPUT_VALUE -> InputSource.FromContext(key)
+            ScreenMLNode(label = "Tap " + selector.title, mode = ScreenMLMode.UI_ATTRIBUTE,
+                recordedSelector = selector, recordedSearchResult = pickingResult,
+                recordedSearchOpener = prerequisite && querying && control.isSearchControl())
+        } else InputNode(label = if (querying) service.getString(R.string.flow_recorder_enter_and_submit_search) else "Enter text", inputSource = when (step.action) {
+            GuideAction.INPUT_VALUE, GuideAction.APPEND_VALUE, GuideAction.QUERY_VALUE -> InputSource.FromContext(key)
             GuideAction.INPUT_CLIPBOARD -> InputSource.Clipboard
             else -> InputSource.Static(step.value)
-        }, recordedField = selector, submitAfterInput = step.action == GuideAction.QUERY)
-        val fresh = RecorderWindow.scan(pkg(), previous.stamp)
+        }, recordedField = selector, submitAfterInput = querying, appendOnNewLine = step.action == GuideAction.APPEND_VALUE)
+        val fresh = RecorderWindow.reviewedScan(pkg(), previous.stamp)
         if (node is InputNode) {
             check(fresh.field(selector) != null) { "The selected field changed. Check again." }
-            if (testInput || node.submitAfterInput) { hide(); success(InputExecutor().execute(node, preview)) }
-        } else {
-            if (ifMissing != null) {
-                check(fresh.matchingControls(selector).size == 1) { "The selected control changed. Check again." }
-                append(node, ifMissing)
-                savedTap = node to fresh.stamp
-                advance()
-                return
-            }
-            hide()
-            success(RecordedTapRunner.run(node, expected = fresh.stamp))
-        }
+        } else check(fresh.matchingControls(selector).size == 1) { "The selected control changed. Check again." }
+        // Commit first. A failed write must never dispatch a tap or submit text.
         append(node, ifMissing)
-        advance()
-        if (node is ScreenMLNode || node is InputNode && node.submitAfterInput) delay(650)
-        inspect()
+        markSaved(node, fresh.stamp)
+        if (!saveOnly && ifMissing == null && (step.action != GuideAction.QUERY_VALUE || tap || preview.contains(key)))
+            continueAfterSave(tap || testInput || (node is InputNode && node.submitAfterInput))
     }
 
     private suspend fun confirmOperation() {
         val node: FlowNode = when (step.action) {
             GuideAction.OPEN_APP -> {
                 val target = requireNotNull(destinations[step.value])
+                val source = if (step.verifyReturn) requireNotNull(lastSource?.takeIf { it.packageName == target }) {
+                    "Choose the original app and record its page title before returning."
+                } else null
+                RecorderWindow.requireEligible(target)
                 val launch = requireNotNull(service.packageManager.getLaunchIntentForPackage(target)) { "The destination app is unavailable." }
                 service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                LaunchAppNode(label = "Open ${step.value}", appPackageName = target, awaitRecordedWindow = true)
+                RecorderWindow.awaitForeground(target)
+                if (source != null) {
+                    val current = RecorderWindow.scan(target, readText = true).textAt(source)
+                    check(current != null && current.text == preview.getString(key)) { "Reopen the original tab and check its page title." }
+                }
+                LaunchAppNode(label = step.description, appPackageName = target, awaitRecordedWindow = true,
+                    returnSource = source, returnValueKey = key.takeIf { source != null })
             }
+            GuideAction.SCROLL_TO_END -> GestureNode(label = step.description, gestureType = GestureType.SWIPE,
+                recordedSwipe = RecordedSwipe(pkg(), "up", untilEnd = true), timeoutMs = 120_000L)
             GuideAction.SWIPE -> GestureNode(label = step.description, gestureType = GestureType.SWIPE,
-                recordedSwipe = RecordedSwipe(pkg(), step.value)).also { hide(); success(RecordedTapRunner.run(it)) }
+                recordedSwipe = RecordedSwipe(pkg(), step.value))
             GuideAction.WAIT -> DelayNode(label = step.description, delayMs = step.amount * 1000L,
                 timeoutMs = step.amount * 1000L + 5000L)
             GuideAction.REPEAT -> RepeatNode(label = step.description, repeatCount = step.amount)
             GuideAction.READ_CLIPBOARD -> ClipboardNode(label = step.description, contextKey = key, requireCurrentText = true)
-            GuideAction.WRITE_CLIPBOARD -> ClipboardNode(label = step.description, operation = ClipboardOperation.WRITE,
+            GuideAction.WRITE_CLIPBOARD -> ClipboardNode(label = "Write clipboard", operation = ClipboardOperation.WRITE,
                 contextKey = key, inputSource = if (step.value.isEmpty()) InputSource.FromContext(key) else InputSource.Static(step.value),
                 requireCurrentText = true)
             else -> error("Choose the target first.")
         }
+        val stamp = if (node is GestureNode) RecorderWindow.stamp(pkg()) else null
         append(node, null)
+        if (stamp != null) {
+            markSaved(node, stamp)
+            return continueAfterSave(true)
+        }
         if (node is LaunchAppNode) switchPackage(node.appPackageName)
         advance()
-        if (node is LaunchAppNode) RecorderWindow.awaitForeground(node.appPackageName)
         inspect()
     }
 

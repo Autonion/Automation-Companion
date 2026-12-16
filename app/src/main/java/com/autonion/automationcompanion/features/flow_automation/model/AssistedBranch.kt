@@ -9,7 +9,9 @@ internal data class AssistedBranch(
     val value: String = "",
     val recheck: Boolean = false,
     val attempts: Int? = null,
-    val nextStep: FlowNode? = null
+    val nextStep: FlowNode? = null,
+    val backAfterLimit: Boolean = false,
+    val intervalMs: Long = 0L
 )
 
 internal fun FlowNode.atPosition(pos: NodePosition): FlowNode = when (this) {

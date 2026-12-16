@@ -8,18 +8,22 @@ import android.util.AtomicFile
 import androidx.core.util.writeBytes
 import android.util.Log
 import com.autonion.automationcompanion.core.backup.BackupImagePaths
+import com.autonion.automationcompanion.features.flow_automation.model.EdgeCondition
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.model.FlowNode
+import com.autonion.automationcompanion.features.flow_automation.model.InputNode
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
-import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -28,6 +32,10 @@ private const val TAG = "FlowRepository"
 private const val FLOW_JSON_ENTRY = "flow.json"
 private const val ASSETS_DIR_PREFIX = "assets/"
 private val flowSaveLock = Any()
+private val editingAssets = WeakHashMap<FlowRepository, MutableSet<String>>()
+
+@Serializable
+private data class FlowDraft(val baseRevision: String, val graph: FlowGraph)
 
 /**
  * File-based persistence for flow graphs.
@@ -55,38 +63,111 @@ class FlowRepository(private val context: Context) {
     private val flowAssetsDir: File
         get() = File(context.filesDir, "flow_assets").also { it.mkdirs() }
 
+    private val assets = FlowAssets(context.filesDir)
     private fun draftFile(id: String) = AtomicFile(File(context.filesDir, "flow_drafts/$id.json"))
+    private fun savedFile(id: String) = AtomicFile(File(flowsDir, "$id.json"))
 
     private fun decodeGraph(text: String) = json.decodeFromString<FlowGraph>(text).upgradeLaunchSearches()
 
-    fun checkpoint(graph: FlowGraph) {
-        draftFile(graph.id).writeBytes(json.encodeToString(graph).toByteArray())
+    // Undo can restore a graph with an older updatedAt. Bind a checkpoint to the exact saved
+    // revision instead of comparing editable graph timestamps.
+    private fun savedRevision(id: String): String {
+        val file = savedFile(id)
+        if (!file.baseFile.exists()) return ""
+        return UUID.nameUUIDFromBytes(file.readFully()).toString()
     }
 
-    fun draft(id: String): FlowGraph? = runCatching {
-        decodeGraph(draftFile(id).readFully().decodeToString())
-    }.getOrNull()
+    fun checkpoint(graph: FlowGraph) = synchronized(flowSaveLock) {
+        val old = draftPaths(graph.id)
+        val draft = FlowDraft(savedRevision(graph.id), graph)
+        draftFile(graph.id).writeBytes(json.encodeToString(draft).toByteArray())
+        retainForUndo(graph)
+        release(old)
+    }
 
-    fun latestDraft(): FlowGraph? = File(context.filesDir, "flow_drafts").listFiles()
+    fun draft(id: String): FlowGraph? = synchronized(flowSaveLock) {
+        runCatching {
+            val file = draftFile(id)
+            val text = file.readFully().decodeToString()
+            val root = json.parseToJsonElement(text).jsonObject
+            if ("baseRevision" in root) {
+                val draft = json.decodeFromJsonElement(FlowDraft.serializer(), root)
+                draft.graph.takeIf { draft.baseRevision == savedRevision(id) }?.upgradeLaunchSearches()
+            } else {
+                // Existing installations wrote plain graphs. Ignore older recrop checkpoints.
+                decodeGraph(text).takeIf { file.baseFile.lastModified() >= savedFile(id).baseFile.lastModified() }
+            }
+        }.getOrNull()
+    }
+
+    fun listDrafts(): List<FlowGraph> = File(context.filesDir, "flow_drafts").listFiles()
         ?.filter { it.extension == "json" }?.sortedByDescending { it.lastModified() }
-        ?.firstNotNullOfOrNull { draft(it.nameWithoutExtension) }
+        ?.mapNotNull { draft(it.nameWithoutExtension) }.orEmpty()
 
-    fun clearDraft(id: String) = draftFile(id).delete()
+    fun latestDraft(): FlowGraph? = listDrafts().firstOrNull()
 
-    /** Undo history owns crops until its editor closes. */
-    fun pruneRecordedCrops(id: String) {
-        val keep = listOfNotNull(load(id), draft(id)).flatMap { graph ->
-            graph.nodes.filterIsInstance<VisualTriggerNode>().map { it.templateImagePath }
-        }.toSet()
-        File(flowAssetsDir, "recorded_$id").listFiles()?.filter { it.absolutePath !in keep }?.forEach { it.delete() }
+    private fun draftPaths(id: String) = runCatching {
+        BackupImagePaths.collect(draftFile(id).readFully().decodeToString())
+    }.getOrDefault(emptySet())
+
+    fun clearDraft(id: String) = synchronized(flowSaveLock) {
+        val old = draftPaths(id)
+        draftFile(id).delete()
+        release(old)
     }
 
-    /** Save or update a flow graph. */
-    fun save(graph: FlowGraph): FlowGraph = synchronized(flowSaveLock) {
-        val directory = File(context.filesDir, "flow_assets/ml_${UUID.randomUUID()}")
+    fun beginEditing(graph: FlowGraph) = synchronized(flowSaveLock) {
+        editingAssets[this] = mutableSetOf()
+        retainForUndo(graph)
+    }
+
+    fun retainForUndo(graph: FlowGraph) = synchronized(flowSaveLock) {
+        editingAssets[this]?.addAll(collectImagePaths(graph))
+        Unit
+    }
+
+    fun retainVisionAssets(visionPresetJson: String) = synchronized(flowSaveLock) {
+        if (visionPresetJson.isNotBlank()) editingAssets[this]?.addAll(BackupImagePaths.collect(visionPresetJson))
+        Unit
+    }
+
+    /** Release this editor's undo history. Other editors and persisted owners still hold references. */
+    fun pruneRecordedCrops(id: String) = synchronized(flowSaveLock) {
+        release(editingAssets.remove(this).orEmpty() + assets.recordedPaths(id))
+    }
+
+    private fun release(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        editingAssets[this]?.let { it.addAll(paths); return }
         try {
+            assets.release(paths, editingAssets.values.flatten())
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not verify all flow asset owners. Keeping the files.", failure)
+        }
+    }
+
+    /** Replace the saved graph first. A crash before deleting the draft leaves a stale revision. */
+    fun save(graph: FlowGraph): FlowGraph = synchronized(flowSaveLock) {
+        val old = load(graph.id)?.let(::collectImagePaths).orEmpty() + draftPaths(graph.id)
+        val saved = writeGraph(graph)
+        draftFile(graph.id).delete()
+        retainForUndo(saved)
+        release(old)
+        saved
+    }
+
+    fun rename(id: String, newName: String) = synchronized(flowSaveLock) {
+        val draft = draft(id)
+        load(id)?.let { writeGraph(it.copy(name = newName)) }
+        draft?.let { checkpoint(it.copy(name = newName)) }
+        Unit
+    }
+
+    private fun writeGraph(graph: FlowGraph): FlowGraph {
+        val directory = File(context.filesDir, "flow_assets/ml_${UUID.randomUUID()}")
+        return try {
             val saved = retainCachedMlCaptures(graph, directory)
-            AtomicFile(File(flowsDir, "${graph.id}.json")).writeBytes(json.encodeToString(saved).toByteArray())
+            savedFile(graph.id).writeBytes(json.encodeToString(saved).toByteArray())
             saved
         } catch (failure: Throwable) {
             directory.deleteRecursively()
@@ -151,18 +232,14 @@ class FlowRepository(private val context: Context) {
     }
 
     /** Delete a flow graph by ID. Returns true if deleted. */
-    fun delete(id: String): Boolean {
+    fun delete(id: String): Boolean = synchronized(flowSaveLock) {
+        val candidates = load(id)?.let(::collectImagePaths).orEmpty() + draftPaths(id) + assets.recordedPaths(id)
         val file = File(flowsDir, "$id.json")
-        val removed = file.delete()
-        if (removed) {
-            clearDraft(id)
-            pruneRecordedCrops(id)
-            // Newly imported archives own a directory named with their generated graph UUID.
-            if (runCatching { UUID.fromString(id).toString() }.getOrNull() == id) {
-                File(flowAssetsDir, "import_$id").deleteRecursively()
-            }
-        }
-        return removed
+        val existed = file.exists() || draftFile(id).baseFile.exists()
+        if (file.exists() && !file.delete()) return@synchronized false
+        draftFile(id).delete()
+        release(candidates)
+        existed
     }
 
     /** Check if a flow exists. */
@@ -189,8 +266,7 @@ class FlowRepository(private val context: Context) {
         return try {
             // 1. Collect all image file paths from the graph
             val imagePaths = collectImagePaths(graph)
-            check(graph.nodes.filterIsInstance<VisualTriggerNode>().filter { it.recordedImage != null }
-                .all { File(it.templateImagePath).isFile }) { "A recorded crop is missing." }
+            requireLocalTemplates(graph)
             Log.d(TAG, "Export: found ${imagePaths.size} image assets to bundle")
 
             // 2. Build a map of absolute path → relative archive name
@@ -200,7 +276,7 @@ class FlowRepository(private val context: Context) {
             val usedArchiveNames = mutableSetOf<String>()
             for (path in imagePaths) {
                 val file = File(path)
-                if (file.exists()) {
+                if (isLocalAsset(file)) {
                     var candidate = "$ASSETS_DIR_PREFIX${file.name}"
                     if (candidate in usedArchiveNames) {
                         // Collision — add incrementing counter prefix
@@ -232,14 +308,9 @@ class FlowRepository(private val context: Context) {
                     // Write each image asset
                     for ((absolutePath, archiveName) in pathToArchiveName) {
                         val file = File(absolutePath)
-                        if (file.exists()) {
-                            zip.putNextEntry(ZipEntry(archiveName))
-                            FileInputStream(file).use { fis ->
-                                fis.copyTo(zip)
-                            }
-                            zip.closeEntry()
-                            Log.d(TAG, "Export: packed $archiveName (${file.length()} bytes)")
-                        }
+                        zip.putNextEntry(ZipEntry(archiveName))
+                        FileInputStream(file).use { fis -> fis.copyTo(zip) }
+                        zip.closeEntry()
                     }
                 }
             }
@@ -259,7 +330,7 @@ class FlowRepository(private val context: Context) {
      * 1. **ZIP archive** (new) — Contains `flow.json` + `assets/` images.
      *    Images are extracted to [flowAssetsDir] and paths are rewritten.
      * 2. **Plain JSON** (legacy) — Read directly as a [FlowGraph].
-     *    Image paths will remain as-is (likely broken if from another device).
+     *    Required image templates must already be available in this app's storage.
      *
      * The imported flow is assigned a new ID to avoid collisions.
      * Returns the imported graph, or null on failure.
@@ -312,7 +383,8 @@ class FlowRepository(private val context: Context) {
                         entry.name.startsWith(ASSETS_DIR_PREFIX) && !entry.isDirectory -> {
                             val fileName = entry.name.removePrefix(ASSETS_DIR_PREFIX)
                             val outFile = File(importDir, fileName)
-                            require(!fileName.contains('\\') && !fileName.startsWith('/') &&
+                            require(entry.name !in extractedAssets && !fileName.contains('\\') && !fileName.startsWith('/') &&
+                                fileName.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
                                 outFile.canonicalPath.startsWith(importDir.canonicalPath + File.separator)) { "Invalid asset path" }
                             outFile.parentFile?.mkdirs()
                             outFile.outputStream().use { out ->
@@ -346,12 +418,13 @@ class FlowRepository(private val context: Context) {
             }
 
             // Remap the relative archive paths back to the extracted local paths
-            require(imported.nodes.filterIsInstance<VisualTriggerNode>().filter { it.recordedImage != null }
-                .all { it.templateImagePath in extractedAssets }) { "An approved crop is missing from the archive." }
+            require(imported.requiredTemplates().all { it in extractedAssets }) {
+                "An image template is missing from the archive."
+            }
             val remapped = remapImagePaths(imported, extractedAssets)
-
-            // Validate that all referenced image files actually exist on disk
-            validateImagePaths(remapped)
+            requireLocalTemplates(remapped)
+            val referenced = collectImagePaths(remapped)
+            extractedAssets.values.filterNot { it in referenced }.forEach { File(it).delete() }
 
             // Regenerate IDs to avoid collisions (same logic as before)
             return finalizeImport(remapped, importId).also { committed = true }
@@ -364,6 +437,7 @@ class FlowRepository(private val context: Context) {
 
     private fun importFromJson(text: String): FlowGraph? {
         val imported = decodeGraph(text)
+        requireLocalTemplates(imported)
         return finalizeImport(imported)
     }
 
@@ -395,9 +469,20 @@ class FlowRepository(private val context: Context) {
 
         // Remap edges with new IDs and updated from/to node references
         val remappedEdges = imported.edges.map { edge ->
+            val from = nodeIdMap[edge.fromNodeId] ?: edge.fromNodeId
+            // Text-entry outcomes are keyed by the source node ID. Explicit output keys on
+            // image, clipboard and screen nodes remain stable across imports.
+            val condition = if (imported.nodeById(edge.fromNodeId) is InputNode) {
+                when (edge.condition) {
+                    EdgeCondition.IfImageFound(edge.fromNodeId) -> EdgeCondition.IfImageFound(from)
+                    EdgeCondition.IfNotImageFound(edge.fromNodeId) -> EdgeCondition.IfNotImageFound(from)
+                    else -> edge.condition
+                }
+            } else edge.condition
             edge.copy(
                 id = edgeIdMap[edge.id]!!,
-                fromNodeId = nodeIdMap[edge.fromNodeId] ?: edge.fromNodeId,
+                condition = condition,
+                fromNodeId = from,
                 toNodeId = nodeIdMap[edge.toNodeId] ?: edge.toNodeId
             )
         }
@@ -483,22 +568,20 @@ class FlowRepository(private val context: Context) {
      * - [ScreenMLNode.captureImagePath]
      */
     private fun remapImagePaths(graph: FlowGraph, pathMap: Map<String, String>): FlowGraph {
-        if (pathMap.isEmpty()) return graph
-
         val remappedNodes = graph.nodes.map { node ->
             when (node) {
                 is VisualTriggerNode -> {
-                    var newTemplatePath = pathMap[node.templateImagePath] ?: node.templateImagePath
+                    val newTemplatePath = pathMap[node.templateImagePath].orEmpty()
                     var newPresetJson = node.visionPresetJson
 
                     // Remap paths inside visionPresetJson
                     if (node.visionPresetJson.isNotBlank()) {
                         try {
                             val preset = json.decodeFromString<VisionPreset>(node.visionPresetJson)
-                            val newCapturePath = preset.captureImagePath?.let { pathMap[it] ?: it }
+                            val newCapturePath = preset.captureImagePath?.let { pathMap[it] }
                             val newRegions = preset.regions.map { region ->
-                                val newRegionPath = pathMap[region.templatePath] ?: region.templatePath
-                                val newSourceCapture = region.sourceCapturePath?.let { pathMap[it] ?: it }
+                                val newRegionPath = pathMap.getValue(region.templatePath)
+                                val newSourceCapture = region.sourceCapturePath?.let { pathMap[it] }
                                 region.copy(
                                     templatePath = newRegionPath,
                                     sourceCapturePath = newSourceCapture
@@ -520,9 +603,9 @@ class FlowRepository(private val context: Context) {
                     )
                 }
                 is ScreenMLNode -> {
-                    val newCapturePath = pathMap[node.captureImagePath] ?: node.captureImagePath
+                    val newCapturePath = pathMap[node.captureImagePath].orEmpty()
                     val steps = if (node.automationStepsJson.isBlank()) node.automationStepsJson
-                        else BackupImagePaths.rewrite(node.automationStepsJson) { pathMap[it] ?: it }
+                        else BackupImagePaths.rewrite(node.automationStepsJson) { pathMap[it] }
                     node.copy(captureImagePath = newCapturePath, automationStepsJson = steps)
                 }
                 else -> node
@@ -532,30 +615,13 @@ class FlowRepository(private val context: Context) {
         return graph.copy(nodes = remappedNodes)
     }
 
-    /**
-     * Validate that all image paths referenced in the graph point to files
-     * that actually exist on disk. Logs warnings for any missing assets
-     * to aid in diagnosing import issues.
-     */
-    private fun validateImagePaths(graph: FlowGraph) {
-        val allPaths = collectImagePaths(graph)
-        var missingCount = 0
-        for (path in allPaths) {
-            // Skip relative archive paths (those starting with "assets/") —
-            // they haven't been remapped yet or are intentionally relative.
-            if (path.startsWith(ASSETS_DIR_PREFIX)) continue
-            val file = File(path)
-            if (!file.exists()) {
-                Log.w(TAG, "Import validation: referenced image file MISSING: $path")
-                missingCount++
-            } else {
-                Log.d(TAG, "Import validation: image OK: $path (${file.length()} bytes)")
-            }
-        }
-        if (missingCount > 0) {
-            Log.w(TAG, "Import validation: $missingCount image file(s) missing out of ${allPaths.size}")
-        } else {
-            Log.d(TAG, "Import validation: all ${allPaths.size} image files present ✓")
+    private fun isLocalAsset(file: File): Boolean = file.isFile && file.length() > 0 &&
+        (file.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator) ||
+            file.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator))
+
+    private fun requireLocalTemplates(graph: FlowGraph) {
+        require(graph.requiredTemplates().all { isLocalAsset(File(it)) }) {
+            "A required image template is unavailable. Recapture it before exporting or importing."
         }
     }
 

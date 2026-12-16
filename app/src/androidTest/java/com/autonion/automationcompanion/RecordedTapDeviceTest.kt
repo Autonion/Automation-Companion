@@ -146,6 +146,38 @@ class RecordedTapDeviceTest {
         } finally { file.delete(); template.recycle() }
     }
 
+    @Test fun assistedCaptureRequestsANewBufferAfterSilenceAndAStaleFrame() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        awaitRecorderTestService(automation)
+        open()
+        val stamp = RecorderWindow.scan(pkg).stamp
+        val area = RecorderWindow.imageBounds(pkg, stamp)
+        val reader = android.media.ImageReader.newInstance(stamp.width, stamp.height, android.graphics.PixelFormat.RGBA_8888, 2)
+        var requests = 0
+        val frames = object : FlowCaptureFrames {
+            override fun requestFreshFrame() { requests++ }
+            override suspend fun captureFrame(timeoutMs: Long): Bitmap? = error("Expected an app-bound frame")
+            override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? {
+                if (requests == 1) return null
+                val stale = requests == 2
+                val canvas = reader.surface.lockCanvas(null)
+                canvas.drawColor(if (stale) android.graphics.Color.RED else android.graphics.Color.GREEN)
+                reader.surface.unlockCanvasAndPost(canvas)
+                val image = requireNotNull(reader.acquireNextImage())
+                val acquired = if (stale) 0L else SystemClock.uptimeMillis()
+                return VisionFrame(image, acquired, requests, image::close).use(block)
+            }
+        }
+        try {
+            val frame = RecordedTapRunner.appFrame(frames, pkg, stamp, area, SystemClock.uptimeMillis())
+            try {
+                assertEquals(3, requests)
+                assertEquals(android.graphics.Color.GREEN, frame.getPixel(0, 0))
+            } finally { frame.recycle() }
+            assertTrue(taps(0))
+        } finally { reader.close() }
+    }
+
     @Test fun assistedImageReacquiresAChangedWindowOnlyBeforeDispatch() = runBlocking {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         awaitRecorderTestService(automation)
@@ -158,11 +190,20 @@ class RecordedTapDeviceTest {
         for (y in 0 until 48) for (x in 0 until 48) template.setPixel(x, y, android.graphics.Color.rgb(x * 5, y * 5, (x xor y) * 4))
         val reader = android.media.ImageReader.newInstance(scan.stamp.width, scan.stamp.height, android.graphics.PixelFormat.RGBA_8888, 2)
         var observations = 0
-        var transitionAt = 2
+        var afterFirstAction = false
+        var transitioned = false
         val frames = object : FlowCaptureFrames {
             override suspend fun captureFrame(timeoutMs: Long): Bitmap? = error("Expected an app-bound frame")
             override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? {
-                if (++observations == transitionAt) withContext(Dispatchers.Main) {
+                observations++
+                // Settling can require several frames. In the sequential case, signal a
+                // window change only once the fixture has received the first action.
+                val ready = if (afterFirstAction) {
+                    automation.clearCache()
+                    taps(2)
+                } else observations == 2
+                if (!transitioned && ready) withContext(Dispatchers.Main) {
+                    transitioned = true
                     val transition = android.view.accessibility.AccessibilityEvent.obtain(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
                     transition.packageName = pkg
                     AccessibilityRouter.onEvent(requireNotNull(AccessibilityRouter.getService()), transition)
@@ -184,12 +225,14 @@ class RecordedTapDeviceTest {
             val executor = VisualTriggerNodeExecutor(frames)
             val result = executor.execute(node, FlowContext())
             assertEquals(result.toString(), NodeResult.Success, result)
+            assertTrue(transitioned)
             await { taps(1) }
-            observations = 0
-            transitionAt = 3
+            afterFirstAction = true
+            transitioned = false
             val sequential = preset.copy(regions = listOf(region, region.copy(id = 2)),
                 executionMode = com.autonion.automationcompanion.features.visual_trigger.models.ExecutionMode.MANDATORY_SEQUENTIAL)
             val stopped = executor.execute(node.copy(visionPresetJson = kotlinx.serialization.json.Json.encodeToString(sequential)), FlowContext())
+            assertTrue(transitioned)
             assertTrue(stopped.toString(), stopped is NodeResult.Failure && !stopped.allowRecovery)
             await { taps(2) }
         } finally { reader.close(); template.recycle(); file.delete() }

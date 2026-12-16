@@ -212,11 +212,10 @@ fun VisionEditorScreen(
     viewModel: VisionEditorViewModel = viewModel()
 ) {
     val initialized = rememberSaveable { mutableStateOf(false) }
+    var keepScreenshot by rememberSaveable { mutableStateOf(false) }
     if (!initialized.value) {
         if (flowVisionJson != null) {
-            viewModel.loadFlowPreset(flowVisionJson) { success ->
-                if (!success) viewModel.loadImage(imagePath)
-            }
+            viewModel.loadFlowPreset(flowVisionJson, imagePath) { stored -> keepScreenshot = stored }
         } else if (presetId != null) {
             viewModel.loadExistingPreset(presetId) { success ->
                 if (!success) viewModel.loadImage(imagePath)
@@ -647,7 +646,7 @@ fun VisionEditorScreen(
             EditorToolAction("Run behavior", Icons.Default.Settings) { showRunSettings = true },
             EditorToolAction("Save", Icons.Default.Check, enabled = regions.isNotEmpty() && !isSaving, tint = Color(0xFF47E78B)) {
                 if (isFlowMode && flowNodeId != null) {
-                    viewModel.saveForFlowMode(flowNodeId) { path -> onSaved(path) }
+                    viewModel.saveForFlowMode(flowNodeId, keepScreenshot) { path -> onSaved(path) }
                 } else viewModel.savePreset(presetName) { id -> onSaved(id) }
             }
         )
@@ -688,6 +687,8 @@ fun VisionEditorScreen(
         VisionRunSettings(executionMode, tapDispatchMode, hasTapRegion,
             regions.any { it.matchMode == VisionMatchMode.MOVING },
             viewModel::updateExecutionMode, viewModel::updateTapDispatchMode,
+            keepScreenshot = keepScreenshot.takeIf { isFlowMode },
+            onKeepScreenshot = { keepScreenshot = it },
             onDismiss = { showRunSettings = false })
     }
     if (showRegionDialog && dialogRegion != null) {

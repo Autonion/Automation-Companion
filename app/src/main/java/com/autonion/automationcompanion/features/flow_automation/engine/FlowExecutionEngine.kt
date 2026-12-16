@@ -7,6 +7,7 @@ import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.*
 import com.autonion.automationcompanion.features.flow_automation.model.*
+import com.autonion.automationcompanion.features.visual_trigger.service.AwaitGestureCompletion
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,20 @@ import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "FlowExecutionEngine"
 private val DBG_CATEGORY = LogCategory.FLOW_BUILDER
+
+/** Labels may contain literal queries, recipients, typed text or clipboard data. */
+internal val FlowNode.executionLabel: String
+    get() = when (this) {
+        is StartNode -> "Start"
+        is GestureNode -> "Gesture"
+        is VisualTriggerNode -> "Image Match"
+        is ScreenMLNode -> "Screen Understanding"
+        is DelayNode -> "Delay"
+        is LaunchAppNode -> "Launch App"
+        is RepeatNode -> "Repeat"
+        is ClipboardNode -> "Clipboard"
+        is InputNode -> "Input"
+    }
 
 /**
  * State emitted during flow execution for UI updates.
@@ -72,7 +87,7 @@ class FlowExecutionEngine(
         prefillClipboardReadNodes(graph, flowContext)
         isPaused = false
 
-        executionJob = scope.launch(Dispatchers.Default) {
+        executionJob = scope.launch(Dispatchers.Default + AwaitGestureCompletion) {
             try {
                 executeGraph(graph, flowContext)
             } catch (e: CancellationException) {
@@ -80,9 +95,10 @@ class FlowExecutionEngine(
                 DebugLogger.info(appContext, DBG_CATEGORY, "Flow Cancelled", "Flow execution was cancelled by user", TAG)
                 if (executionJob === currentCoroutineContext()[Job]) _state.value = FlowExecutionState.Stopped
             } catch (e: Exception) {
-                Log.e(TAG, "Flow execution error: ${e.message}", e)
-                DebugLogger.error(appContext, DBG_CATEGORY, "Flow Error", "Execution error: ${e.message}", TAG)
-                _state.value = FlowExecutionState.Error(null, e.message ?: "Unknown error")
+                Log.e(TAG, "Flow execution error: ${e.javaClass.simpleName}")
+                DebugLogger.error(appContext, DBG_CATEGORY, "Flow Error", "Execution stopped unexpectedly", TAG)
+                val nodeId = (_state.value as? FlowExecutionState.Running)?.currentNodeId
+                _state.value = FlowExecutionState.Error(nodeId, "Execution stopped unexpectedly. Review the flow.")
             }
         }
     }
@@ -125,50 +141,50 @@ class FlowExecutionEngine(
             return
         }
 
-        DebugLogger.info(appContext, DBG_CATEGORY, "Flow Started", "Starting flow '${graph.name}' with ${graph.nodes.size} nodes", TAG)
+        DebugLogger.info(appContext, DBG_CATEGORY, "Flow Started", "Starting flow with ${graph.nodes.size} nodes", TAG)
         val traversal = FlowGraphTraversal(graph, flowContext,
             executeNode = { node -> executeNode(node, flowContext) },
             onRetry = { node, attempt, limit ->
-                DebugLogger.info(appContext, DBG_CATEGORY, "Node Retry", "Retrying '${node.label}' ($attempt/$limit)", TAG)
+                DebugLogger.info(appContext, DBG_CATEGORY, "Node Retry", "Retrying ${node.executionLabel} ($attempt/$limit)", TAG)
             },
             onIteration = { node, iteration ->
-                DebugLogger.info(appContext, DBG_CATEGORY, "Repeat Iteration", "'${node.label}' iteration $iteration", TAG)
+                DebugLogger.info(appContext, DBG_CATEGORY, "Repeat Iteration", "${node.executionLabel} iteration $iteration", TAG)
             }
         )
         val outcome = traversal.run(startNode)
         currentCoroutineContext().ensureActive()
         _state.value = outcome
         if (outcome == FlowExecutionState.Completed) {
-            DebugLogger.success(appContext, DBG_CATEGORY, "Flow Completed", "Flow '${graph.name}' finished successfully", TAG)
+            DebugLogger.success(appContext, DBG_CATEGORY, "Flow Completed", "Flow finished successfully", TAG)
         }
     }
 
     private suspend fun executeNode(node: FlowNode, context: FlowContext): NodeResult {
         while (isPaused) delay(200)
         currentCoroutineContext().ensureActive()
-        _state.value = FlowExecutionState.Running(node.id, node.label)
+        _state.value = FlowExecutionState.Running(node.id, node.executionLabel)
         val executor = executors.getValue(node.nodeType)
         val result = try {
             // A recorded condition can require another protected-window check and a fresh frame per attempt.
             val recoveryMs = (node.missingTargetCondition?.attempts ?: 0) * 7_000L
             val timeout = node.timeoutMs.coerceAtMost(Long.MAX_VALUE - recoveryMs) + recoveryMs
             withTimeoutOrNull(timeout) { executor.execute(node, context) }
-                ?: NodeResult.Failure("Timed out after ${timeout}ms", allowRecovery = node !is VisualTriggerNode)
+                ?: NodeResult.Failure("Timed out after ${timeout}ms", allowRecovery = node !is VisualTriggerNode && node !is ScreenMLNode)
         } catch (e: CancellationException) {
             throw e
         } catch (e: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedTapRunner.MissingTarget) {
             context.graph?.missKey(node)?.let { NodeResult.NoImageMatch(it) } ?: NodeResult.Failure(e.message.orEmpty())
         } catch (e: Exception) {
-            NodeResult.Failure(e.message ?: "Could not execute ${node.label}")
+            NodeResult.Failure(e.message ?: "Could not execute ${node.executionLabel}", allowRecovery = false)
         }
         currentCoroutineContext().ensureActive()
         when (result) {
             is NodeResult.Failure ->
-                DebugLogger.error(appContext, DBG_CATEGORY, "Node Failed", "'${node.label}' failed: ${result.reason}", TAG)
+                DebugLogger.error(appContext, DBG_CATEGORY, "Node Failed", "${node.executionLabel} failed", TAG)
             else -> {
                 _state.value = FlowExecutionState.NodeCompleted(node.id)
                 val detail = if (result is NodeResult.NoImageMatch) "found no image match" else "completed successfully"
-                DebugLogger.success(appContext, DBG_CATEGORY, "Node Completed", "'${node.label}' $detail", TAG)
+                DebugLogger.success(appContext, DBG_CATEGORY, "Node Completed", "${node.executionLabel} $detail", TAG)
             }
         }
         return result
@@ -193,6 +209,13 @@ class FlowExecutionEngine(
         _state.value = FlowExecutionState.Stopped
         Log.d(TAG, "Flow stopped")
         DebugLogger.info(appContext, DBG_CATEGORY, "Flow Stopped", "Flow execution stopped", TAG)
+    }
+
+    internal suspend fun cancelAndJoin() {
+        val running = executionJob ?: return
+        running.cancelAndJoin()
+        executionJob = null
+        isPaused = false
     }
 
     fun isRunning(): Boolean = executionJob?.isActive == true

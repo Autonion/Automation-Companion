@@ -187,7 +187,11 @@ fun ModelManagerScreen(
     var fetchedCloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var isFetchingCloudModels by remember { mutableStateOf(false) }
 
-    LaunchedEffect(cloudConnectionStatus, selectedCloudProvider, customBaseUrlInput, apiKeyInput) {
+    LaunchedEffect(inferenceMode, cloudConnectionStatus, selectedCloudProvider, customBaseUrlInput, apiKeyInput) {
+        if (inferenceMode != SemanticAutomationEngine.InferenceMode.CLOUD_API || !CloudApiConsentManager.hasConsent(context)) {
+            isFetchingCloudModels = false
+            return@LaunchedEffect
+        }
         val isOllamaProvider = selectedCloudProvider.id == "ollama"
         val isOllamaCustom = selectedCloudProvider.id == "custom" && customBaseUrlInput.contains("ollama.com", ignoreCase = true)
         val isOllamaUrl = selectedCloudProvider.baseUrl.contains("ollama.com", ignoreCase = true)

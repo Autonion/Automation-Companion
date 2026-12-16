@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.engine.executors
 
 import android.content.Context
+import com.autonion.automationcompanion.AccessibilityRouter
 import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
@@ -33,6 +34,17 @@ import com.autonion.automationcompanion.features.screen_understanding_ml.core.te
 
 private const val TAG = "ScreenMLNodeExecutor"
 
+/** Missing branches handle successful scans only. A partial sequence must never
+ * loop back and repeat an already dispatched gesture. */
+internal fun ScreenMLNode.missingResult(context: FlowContext, dispatched: Boolean = false): NodeResult {
+    if (dispatched) return NodeResult.Failure("A later target was missing after an action.", allowRecovery = false)
+    val key = context.graph?.missKey(this) ?: return NodeResult.Failure("The selected target was not found.")
+    context.put("${key}_target_found", false)
+    context.remove("${key}_target_x")
+    context.remove("${key}_target_y")
+    return NodeResult.NoImageMatch(key)
+}
+
 /**
  * Executor for [ScreenMLNode].
  *
@@ -56,10 +68,15 @@ class ScreenMLNodeExecutor(
             chatAfterTap = context.graph?.messageAfterChat(mlNode), context = context, missKey = context.graph?.missKey(mlNode))
         mlNode.recordedTextSource?.let { source ->
             context.remove(mlNode.outputContextKey)
+            fun saveText(text: String): NodeResult {
+                val selected = if (mlNode.firstLineOnly) text.lineSequence().first() else text
+                if (selected.isBlank()) return NodeResult.Failure("The selected text is empty.")
+                context.put(mlNode.outputContextKey, selected)
+                return NodeResult.Success
+            }
             if (mlNode.ifMissing != null || context.graph?.missKey(mlNode) != null) {
                 val (_, match) = RecordedTapRunner.findTarget(source.packageName, mlNode.ifMissing, readText = true) { it.matchingTexts(source) }
-                context.put(mlNode.outputContextKey, match.text)
-                return NodeResult.Success
+                return saveText(match.text)
             }
             // A submitted search can return before the result is rendered.
             val deadline = SystemClock.elapsedRealtime() + 10_000L
@@ -70,15 +87,21 @@ class ScreenMLNodeExecutor(
                     null
                 }
                 if (value != null) {
-                    context.put(mlNode.outputContextKey, value)
-                    return NodeResult.Success
+                    return saveText(value)
                 }
                 kotlinx.coroutines.delay(400)
             } while (SystemClock.elapsedRealtime() < deadline)
             return NodeResult.Failure("The approved text source did not appear or was ambiguous.")
         }
 
-        Log.d(TAG, "Screen ML: mode=${mlNode.mode}, outputKey=${mlNode.outputContextKey}")
+        val result = scanAndExecute(mlNode, context)
+        // Failure to observe the screen must never take a "missing" path.
+        return if (result is NodeResult.Failure && context.graph?.missKey(mlNode) != null)
+            result.copy(allowRecovery = false) else result
+    }
+
+    private suspend fun scanAndExecute(mlNode: ScreenMLNode, context: FlowContext): NodeResult {
+        Log.d(TAG, "Screen ML: mode=${mlNode.mode}")
 
         if (mlNode.automationStepsJson.isNotEmpty()) {
             if (mlNode.mode == ScreenMLMode.UI_ATTRIBUTE) {
@@ -128,8 +151,6 @@ class ScreenMLNodeExecutor(
                 }
             }
 
-            Log.d(TAG, "OCR result: '${result.fullText.take(200)}'")
-
             // 4. If targetLabel set, search for it in recognized text
             if (!node.targetLabel.isNullOrBlank()) {
                 val found = result.fullText.contains(node.targetLabel, ignoreCase = true)
@@ -137,21 +158,23 @@ class ScreenMLNodeExecutor(
 
                 if (found) {
                     // Find the block containing the target text and write its position
-                    val matchBlock = result.blocks.firstOrNull {
+                    val candidates = result.blocks.filter {
                         it.text.contains(node.targetLabel, ignoreCase = true)
                     }
-                    matchBlock?.bounds?.let { b ->
+                    if (candidates.size > 1 && context.graph?.missKey(node) != null)
+                        return NodeResult.Failure("More than one text block matches.", allowRecovery = false)
+                    candidates.firstOrNull()?.bounds?.let { b ->
                         val cx = (b.left + b.right) / 2f
                         val cy = (b.top + b.bottom) / 2f
                         context.put("${node.outputContextKey}_target_x", cx)
                         context.put("${node.outputContextKey}_target_y", cy)
                     }
-                    Log.d(TAG, "  ✓ Target text '${node.targetLabel}' found")
-                    DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "OCR Target Found", "Text '${node.targetLabel}' found on screen", TAG)
+                    Log.d(TAG, "Target text found")
+                    DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "OCR Target Found", "Text found on screen", TAG)
                 } else {
-                    Log.d(TAG, "  ✗ Target text '${node.targetLabel}' not found")
-                    DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "OCR Target Missing", "Text '${node.targetLabel}' not found on screen", TAG)
-                    return NodeResult.Failure("Target text '${node.targetLabel}' not found on screen")
+                    Log.d(TAG, "Target text missing")
+                    DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "OCR Target Missing", "Text not found on screen", TAG)
+                    return node.missingResult(context)
                 }
             }
 
@@ -196,9 +219,10 @@ class ScreenMLNodeExecutor(
 
             // 4. If targetLabel specified, check for its presence
             if (node.targetLabel != null) {
-                val target = detections.find {
-                    it.label.equals(node.targetLabel, ignoreCase = true)
-                }
+                val candidates = detections.filter { it.label.equals(node.targetLabel, ignoreCase = true) }
+                if (candidates.size > 1 && context.graph?.missKey(node) != null)
+                    return NodeResult.Failure("More than one element matches.", allowRecovery = false)
+                val target = candidates.firstOrNull()
 
                 if (target != null) {
                     val cx = (target.bounds.left + target.bounds.right) / 2f
@@ -208,13 +232,13 @@ class ScreenMLNodeExecutor(
                     context.put("${node.outputContextKey}_target_y", cy)
                     context.put("${node.outputContextKey}_target_label", target.label)
                     context.put("${node.outputContextKey}_target_confidence", target.confidence)
-                    Log.d(TAG, "  ✓ Target '${node.targetLabel}' found at ($cx, $cy), confidence=${target.confidence}")
-                    DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "Target Found", "'${node.targetLabel}' found at ($cx,$cy) conf=${target.confidence}", TAG)
+                    Log.d(TAG, "  ✓ Target found at ($cx, $cy), confidence=${target.confidence}")
+                    DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "Target Found", "target found at ($cx,$cy) conf=${target.confidence}", TAG)
                 } else {
                     context.put("${node.outputContextKey}_target_found", false)
-                    Log.d(TAG, "  ✗ Target '${node.targetLabel}' not found among ${detections.size} detections")
-                    DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "Target Missing", "'${node.targetLabel}' not found among ${detections.size} detections", TAG)
-                    return NodeResult.Failure("Target element '${node.targetLabel}' not found on screen")
+                    Log.d(TAG, "  ✗ Target not found among ${detections.size} detections")
+                    DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "Target Missing", "target not found among ${detections.size} detections", TAG)
+                    return node.missingResult(context)
                 }
             }
 
@@ -247,8 +271,9 @@ class ScreenMLNodeExecutor(
             val screenH = dm.heightPixels.toFloat()
 
             try {
+                var dispatched = false
                 for (step in steps.sortedBy { it.orderIndex }) {
-                    Log.d(TAG, "Executing step ${step.orderIndex}: ${step.label} (text=${step.anchor.text ?: "null"})")
+                    Log.d(TAG, "Executing step ${step.orderIndex}")
                     
                     // Allow UI to settle
                     kotlinx.coroutines.delay(500)
@@ -272,20 +297,22 @@ class ScreenMLNodeExecutor(
                             type = step.actionType,
                             targetPoint = android.graphics.PointF(cx, cy),
                             inputText = step.inputText,
-                            description = step.label
+                            description = "Step ${step.orderIndex}"
                         )
                         
+                        currentCoroutineContext().ensureActive()
+                        dispatched = true
                         val success = com.autonion.automationcompanion.features.screen_understanding_ml.logic.ActionExecutor.execute(ctx, intent)
                         if (!success && !step.isOptional) {
-                            return NodeResult.Failure("Failed to execute action for step ${step.label}")
+                            return NodeResult.Failure("Failed to execute action for step ${step.orderIndex}", allowRecovery = false)
                         }
                         
                         // Wait after action for screen to settle
                         kotlinx.coroutines.delay(1000)
                     } else {
-                        Log.d(TAG, "Could not find element '${step.anchor.label}' (text=${step.anchor.text}) for step ${step.orderIndex}")
+                        Log.d(TAG, "No target for step ${step.orderIndex}")
                         if (!step.isOptional) {
-                            return NodeResult.Failure("Mandatory element '${step.anchor.label}' not found")
+                            return node.missingResult(context, dispatched)
                         }
                     }
                 }
@@ -297,9 +324,9 @@ class ScreenMLNodeExecutor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed playing back ML automation steps", e)
-            DebugLogger.error(ctx, LogCategory.FLOW_BUILDER, "ML Steps Failed", "Error: ${e.message}", TAG)
-            return NodeResult.Failure("Malformed ML steps: ${e.message}")
+            Log.e(TAG, "Failed playing back ML automation steps")
+            DebugLogger.error(ctx, LogCategory.FLOW_BUILDER, "ML Steps Failed", "Could not complete the selected steps", TAG)
+            return NodeResult.Failure("Could not verify the selected ML steps.")
         }
     }
     /**
@@ -337,18 +364,17 @@ class ScreenMLNodeExecutor(
         val normAnchorCx = if (capW > 0) anchorCx / capW else anchorCx
         val normAnchorCy = if (capH > 0) anchorCy / capH else anchorCy
 
-        Log.d(TAG, "findElement: label=${step.anchor.label}, text=$anchorText, " +
-                "bounds=$anchorBounds, captureSize=${capW}x${capH}, screen=${screenW}x${screenH}")
 
         val timeout = 5000L
         val startTime = System.currentTimeMillis()
-
+        var scanned = false
         while (System.currentTimeMillis() - startTime < timeout) {
             val bitmap = provider.captureFrame() ?: run {
                 kotlinx.coroutines.delay(300)
                 continue
             }
 
+            scanned = true
             val curW = bitmap.width.toFloat()
             val curH = bitmap.height.toFloat()
             val detections = try {
@@ -377,7 +403,7 @@ class ScreenMLNodeExecutor(
                     val best = textMatches.minByOrNull { el ->
                         normalizedDistance(el, curW, curH, normAnchorCx, normAnchorCy)
                     }!!
-                    Log.d(TAG, "findElement: TEXT match '${best.text}' at ${best.bounds} (source=${best.source ?: "yolo"})")
+                    Log.d(TAG, "Found the approved text")
                     return best
                 }
                 // HARD GATE: If anchor text was captured, do NOT fall through to spatial/distance matches
@@ -417,6 +443,7 @@ class ScreenMLNodeExecutor(
 
             kotlinx.coroutines.delay(300)
         }
+        check(scanned && provider.isActive()) { "Could not capture the screen." }
         return null
     }
 
@@ -443,7 +470,8 @@ class ScreenMLNodeExecutor(
         step: AutomationStep, provider: ScreenCaptureProvider,
         screenW: Float, screenH: Float, ocrEngine: Lazy<OcrEngine>
     ): UIElement? {
-        if (step.anchor.text.isNullOrBlank()) return null
+        require(!step.anchor.text.isNullOrBlank()) { "No text was selected." }
+        var scanned = false
         val started = SystemClock.elapsedRealtime()
         while (SystemClock.elapsedRealtime() - started < 5000) {
             currentCoroutineContext().ensureActive()
@@ -453,6 +481,7 @@ class ScreenMLNodeExecutor(
             if (bitmap != null) {
                 try {
                     val result = ocrEngine.value.recognizeText(bitmap)
+                    scanned = true
                     OcrMatching.findBest(result.textElements(includeBlocks = true), step,
                         bitmap.width.toFloat(), bitmap.height.toFloat())?.let { return it }
                 } catch (e: CancellationException) {
@@ -465,6 +494,7 @@ class ScreenMLNodeExecutor(
             }
             kotlinx.coroutines.delay(200)
         }
+        check(scanned && provider.isActive()) { "Could not read text from the screen." }
         return null
     }
 
@@ -476,8 +506,9 @@ class ScreenMLNodeExecutor(
             Log.d(TAG, "Playing back ${steps.size} A11y-only automation steps")
             DebugLogger.info(ctx, LogCategory.FLOW_BUILDER, "A11y Steps Started", "Playing back ${steps.size} automation steps via Accessibility", TAG)
 
+            var dispatched = false
             for (step in steps.sortedBy { it.orderIndex }) {
-                Log.d(TAG, "Executing A11y step ${step.orderIndex}: ${step.label} (text=${step.anchor.text ?: "null"})")
+                Log.d(TAG, "Executing A11y step ${step.orderIndex}")
                 
                 // Allow UI to settle
                 kotlinx.coroutines.delay(500)
@@ -493,19 +524,21 @@ class ScreenMLNodeExecutor(
                         type = step.actionType,
                         targetPoint = PointF(cx, cy),
                         inputText = step.inputText,
-                        description = step.label
+                        description = "Step ${step.orderIndex}"
                     )
                     
+                    currentCoroutineContext().ensureActive()
+                    dispatched = true
                     val success = ActionExecutor.execute(ctx, intent)
                     if (!success && !step.isOptional) {
-                        return NodeResult.Failure("Failed to execute action for step ${step.label}")
+                        return NodeResult.Failure("Failed to execute action for step ${step.orderIndex}", allowRecovery = false)
                     }
                     
                     kotlinx.coroutines.delay(1000)
                 } else {
-                    Log.d(TAG, "Could not find element '${step.anchor.label}' (text=${step.anchor.text}) via A11y for step ${step.orderIndex}")
+                    Log.d(TAG, "No target for step ${step.orderIndex}")
                     if (!step.isOptional) {
-                        return NodeResult.Failure("Mandatory element '${step.anchor.label}' not found via accessibility")
+                        return node.missingResult(context, dispatched)
                     }
                 }
             }
@@ -513,9 +546,9 @@ class ScreenMLNodeExecutor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed playing back A11y automation steps", e)
-            DebugLogger.error(ctx, LogCategory.FLOW_BUILDER, "A11y Steps Failed", "Error: ${e.message}", TAG)
-            return NodeResult.Failure("Malformed A11y steps: ${e.message}")
+            Log.e(TAG, "Failed playing back A11y automation steps")
+            DebugLogger.error(ctx, LogCategory.FLOW_BUILDER, "A11y Steps Failed", "Could not complete the selected steps", TAG)
+            return NodeResult.Failure("Could not verify the selected accessibility steps.")
         }
     }
 
@@ -524,7 +557,7 @@ class ScreenMLNodeExecutor(
         val anchorText = step.anchor.text
 
         while (System.currentTimeMillis() - startTime < timeout) {
-            val elements = AccessibilityAugmenter.captureAllInteractiveElements()
+            val elements = interactiveElements()
 
             // Strategy 1: Text match
             if (!anchorText.isNullOrBlank()) {
@@ -551,9 +584,18 @@ class ScreenMLNodeExecutor(
         return null
     }
 
+    private fun interactiveElements(): List<UIElement> {
+        check(AccessibilityRouter.isServiceConnected()) { "Accessibility disconnected." }
+        val elements = AccessibilityAugmenter.captureAllInteractiveElements()
+        check(elements.isNotEmpty() || AccessibilityRouter.getService()?.rootInActiveWindow != null) {
+            "The app window is unavailable."
+        }
+        return elements
+    }
+
     private suspend fun executeUIAttributeSearch(node: ScreenMLNode, context: FlowContext): NodeResult {
         val ctx = appContext ?: return NodeResult.Failure("App context not available")
-        val elements = AccessibilityAugmenter.captureAllInteractiveElements()
+        val elements = interactiveElements()
 
         val json = elements.joinToString(";") { el ->
             "${el.label}:${el.bounds.left},${el.bounds.top},${el.bounds.right},${el.bounds.bottom}:${el.confidence}"
@@ -563,8 +605,11 @@ class ScreenMLNodeExecutor(
         context.put("${node.outputContextKey}_element_count", elements.size)
 
         if (node.targetLabel != null) {
-            val target = elements.find { it.label.equals(node.targetLabel, ignoreCase = true) }
-                ?: elements.find { it.text?.contains(node.targetLabel, ignoreCase = true) == true }
+            val candidates = elements.filter { it.label.equals(node.targetLabel, ignoreCase = true) }
+                .ifEmpty { elements.filter { it.text?.contains(node.targetLabel, ignoreCase = true) == true } }
+            if (candidates.size > 1 && context.graph?.missKey(node) != null)
+                return NodeResult.Failure("More than one element matches.", allowRecovery = false)
+            val target = candidates.firstOrNull()
 
             if (target != null) {
                 val cx = (target.bounds.left + target.bounds.right) / 2f
@@ -572,11 +617,11 @@ class ScreenMLNodeExecutor(
                 context.put("${node.outputContextKey}_target_found", true)
                 context.put("${node.outputContextKey}_target_x", cx)
                 context.put("${node.outputContextKey}_target_y", cy)
-                DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "Target Found", "'${node.targetLabel}' found via accessibility at ($cx, $cy)", TAG)
+                DebugLogger.success(ctx, LogCategory.FLOW_BUILDER, "Target Found", "target found via accessibility at ($cx, $cy)", TAG)
             } else {
                 context.put("${node.outputContextKey}_target_found", false)
-                DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "Target Missing", "'${node.targetLabel}' not found via accessibility", TAG)
-                return NodeResult.Failure("Target '${node.targetLabel}' not found via accessibility")
+                DebugLogger.warning(ctx, LogCategory.FLOW_BUILDER, "Target Missing", "target not found via accessibility", TAG)
+                return node.missingResult(context)
             }
         }
         return NodeResult.Success

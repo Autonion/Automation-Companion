@@ -238,9 +238,9 @@ class RecordedTapTest {
         val assistant = RecorderAssistant { _, _ ->
             """{"whenResult":"CONTAINS","value":"ready","action":"WAIT","argument":"2"}"""
         }
-        val uncapped = assistant.interpretBranch("if the element is missing, scroll down and check again")
-        assertNull(uncapped.attempts)
-        assertEquals("down", uncapped.argument)
+        val once = assistant.interpretBranch("if the element is missing, scroll down and check again")
+        assertEquals(1, once.attempts)
+        assertEquals("down", once.argument)
         val capped = assistant.interpretBranch("when image not found wait 2 seconds and retry up to 4 times")
         assertEquals(4, capped.attempts)
         val proposal = assistant.interpretBranch("wait a moment if the text includes ready")
@@ -375,7 +375,9 @@ class RecordedTapTest {
         val selector = RecordedSelector("pkg", "tab", null, "Library", null, "navigation", "bar")
         val step = ScreenMLNode(mode = ScreenMLMode.UI_ATTRIBUTE, recordedSelector = selector)
         val graph = FlowGraph(name = "Library", nodes = listOf(step))
-        assertEquals(graph, Json.decodeFromString<FlowGraph>(Json.encodeToString(graph)))
+        // FlowRepository encodes dynamic defaults, including the original creation and update times.
+        val persisted = Json { encodeDefaults = true }
+        assertEquals(graph, persisted.decodeFromString<FlowGraph>(persisted.encodeToString(graph)))
         assertNull(Json.decodeFromString<ScreenMLNode>("{}").recordedSelector)
         assertNull(Json.decodeFromString<VisualTriggerNode>("{}").recordedImage)
         assertNull(Json.decodeFromString<ScreenMLNode>("{}").ifMissing)

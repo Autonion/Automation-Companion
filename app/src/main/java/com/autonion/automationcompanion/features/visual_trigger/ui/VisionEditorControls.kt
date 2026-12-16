@@ -93,7 +93,8 @@ internal fun EditorSettingsSheet(title: String, onDismiss: () -> Unit, content: 
 @Composable
 internal fun VisionRunSettings(
     mode: ExecutionMode, dispatch: TapDispatchMode, hasTap: Boolean, hasRotating: Boolean,
-    onMode: (ExecutionMode) -> Unit, onDispatch: (TapDispatchMode) -> Unit, onDismiss: () -> Unit
+    onMode: (ExecutionMode) -> Unit, onDispatch: (TapDispatchMode) -> Unit,
+    keepScreenshot: Boolean?, onKeepScreenshot: (Boolean) -> Unit, onDismiss: () -> Unit
 ) {
     EditorSettingsSheet("Run behavior", onDismiss) {
         EditorChoice("React to matches", mode == ExecutionMode.DETECT_ONLY) { onMode(ExecutionMode.DETECT_ONLY) }
@@ -109,6 +110,17 @@ internal fun VisionRunSettings(
             Text("Tap delivery", style = MaterialTheme.typography.titleSmall)
             EditorChoice("One at a time", dispatch == TapDispatchMode.SEQUENTIAL) { onDispatch(TapDispatchMode.SEQUENTIAL) }
             EditorChoice("Concurrent", dispatch == TapDispatchMode.CONCURRENT) { onDispatch(TapDispatchMode.CONCURRENT) }
+        }
+        if (keepScreenshot != null) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("Images saved with this flow", style = MaterialTheme.typography.titleSmall)
+            EditorChoice("Target crops only", !keepScreenshot) { onKeepScreenshot(false) }
+            EditorChoice("Crops and screenshot", keepScreenshot) { onKeepScreenshot(true) }
+            Text(
+                if (keepScreenshot) "The screenshot lets you edit the crop later. It will also be included in exports and backups."
+                else "Replay uses the crops. To edit them later, capture the screen again.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }

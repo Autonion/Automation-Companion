@@ -10,10 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -36,8 +34,7 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.Gest
 import com.autonion.automationcompanion.features.nlu.IntentClassifier
 import com.autonion.automationcompanion.features.omni_chatbot.OmniChatbotViewModel
 import com.autonion.automationcompanion.features.omni_chatbot.ui.OmniChatbotScaffold
-import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
-import com.autonion.automationcompanion.features.semantic_automation.ui.ModelManagerScreen
+import com.autonion.automationcompanion.features.semantic_automation.ui.ModelManagerRoute
 import com.autonion.automationcompanion.features.system_context_automation.SystemContextMainScreen
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
@@ -119,6 +116,7 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                omniViewModel.refreshInferenceMode()
                 clipboardScope.launch {
                     delay(200)
                     crossDeviceManager.syncClipboard(context)
@@ -320,31 +318,10 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
         }
 
         composable(AutomationRoutes.MODEL_MANAGER) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val localServerEngine = remember { com.autonion.automationcompanion.features.semantic_automation.ml.LocalServerLLMEngine.getInstance(context) }
-            val inferencePrefs = remember { context.getSharedPreferences("inference_prefs", android.content.Context.MODE_PRIVATE) }
-            var inferenceMode by remember {
-                mutableStateOf(
-                    try {
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.valueOf(
-                            inferencePrefs.getString("mode", com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM.name)!!
-                        )
-                    } catch (_: Exception) {
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM
-                    }
-                )
+            ModelManagerRoute {
+                omniViewModel.refreshInferenceMode()
+                navController.popBackStack()
             }
-
-            ModelManagerScreen(
-                storageManager = ModelStorageManager(context),
-                localServerEngine = localServerEngine,
-                inferenceMode = inferenceMode,
-                onInferenceModeChanged = { newMode ->
-                    inferenceMode = newMode
-                    inferencePrefs.edit().putString("mode", newMode.name).apply()
-                },
-                onNavigateBack = { navController.popBackStack() }
-            )
         }
 
         composable(AutomationRoutes.FLOW_BUILDER) {

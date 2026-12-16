@@ -72,8 +72,8 @@ class VisionEditorActivity : ComponentActivity() {
                         finish()
                     },
                     onRecapture = {
-                        // Just close this activity — overlay will re-show and user can capture again
-                        showOverlayAgain(null)
+                        if (intent.hasExtra(RecorderNodeEditor.SESSION)) savedPath = RecorderNodeEditor.RECAPTURE
+                        else showOverlayAgain(null)
                         finish()
                     },
                     flowVisionJson = flowVisionJson

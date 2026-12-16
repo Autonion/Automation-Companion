@@ -5,17 +5,24 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal enum class GuideAction {
     TAP, IMAGE, QUERY, READ_TEXT, OPEN_APP, INPUT_TEXT, INPUT_VALUE, INPUT_CLIPBOARD,
-    SWIPE, WAIT, REPEAT, READ_CLIPBOARD, WRITE_CLIPBOARD
+    SWIPE, WAIT, REPEAT, READ_CLIPBOARD, WRITE_CLIPBOARD,
+    READ_FIRST_LINE, QUERY_VALUE, APPEND_VALUE, PICK_RESULT, SCROLL_TO_END
 }
 
 @Serializable
-internal data class GuideStep(val action: GuideAction, val value: String = "", val amount: Int = 0) {
+internal data class GuideStep(val action: GuideAction, val value: String = "", val amount: Int = 0,
+                              val verifyReturn: Boolean = false) {
     val description get() = when (action) {
         GuideAction.TAP -> "Tap $value"
         GuideAction.IMAGE -> "Select an image to tap • $value"
         GuideAction.QUERY -> "Search for “$value”"
         GuideAction.READ_TEXT -> "Read the current $value from the screen"
-        GuideAction.OPEN_APP -> "Open $value"
+        GuideAction.READ_FIRST_LINE -> "Read the first line of the selected text"
+        GuideAction.QUERY_VALUE -> "Search for the text read earlier and submit"
+        GuideAction.APPEND_VALUE -> "Append the text read earlier on a new line in the selected field"
+        GuideAction.PICK_RESULT -> "Choose a result to open"
+        GuideAction.SCROLL_TO_END -> "Scroll down slowly until the end of the page"
+        GuideAction.OPEN_APP -> if (verifyReturn) "Return to $value and check the original page title" else "Open $value"
         GuideAction.INPUT_TEXT -> "Enter “$value”"
         GuideAction.INPUT_VALUE -> "Enter the text read earlier"
         GuideAction.INPUT_CLIPBOARD -> "Paste the clipboard"
@@ -33,6 +40,7 @@ internal fun RecorderRequest.checkedPlan(): RecorderRequest {
     var loop = false
     for ((index, step) in steps.withIndex()) {
         require(step.value.length <= 2000) { "Shorten the step text." }
+        require(!step.verifyReturn || step.action == GuideAction.OPEN_APP && hasValue) { "Read the page title before returning to its app." }
         when (step.action) {
             GuideAction.SWIPE -> require(step.value in setOf("up", "down", "left", "right")) { "Choose a swipe direction." }
             GuideAction.WAIT -> require(step.amount in 1..3600) { "Choose a wait of 1–3600 seconds." }
@@ -40,8 +48,12 @@ internal fun RecorderRequest.checkedPlan(): RecorderRequest {
                 require(!loop && index < steps.lastIndex && step.amount >= 0) { "Choose one repeat with steps after it." }
                 loop = true
             }
-            GuideAction.READ_TEXT, GuideAction.READ_CLIPBOARD -> hasValue = true
-            GuideAction.INPUT_VALUE -> require(hasValue) { "Choose a text source before inserting its value." }
+            GuideAction.READ_TEXT, GuideAction.READ_FIRST_LINE, GuideAction.READ_CLIPBOARD -> {
+                require(step.action != GuideAction.READ_TEXT || step.value.isNotBlank()) { "Which text should I read from the source screen?" }
+                hasValue = true
+            }
+            GuideAction.QUERY_VALUE, GuideAction.INPUT_VALUE, GuideAction.APPEND_VALUE ->
+                require(hasValue) { "Choose a text source before inserting its value." }
             GuideAction.WRITE_CLIPBOARD -> require(hasValue || step.value.isNotBlank()) { "Choose text to copy." }
             GuideAction.QUERY -> require(step.value.isNotBlank() && step.value.length <= 200) { "Review the search query." }
             GuideAction.OPEN_APP, GuideAction.TAP, GuideAction.INPUT_TEXT -> require(step.value.isNotBlank()) { "Specify the app, control or text for this step." }
@@ -78,14 +90,19 @@ internal fun RecorderRequest.checkInstructions(prompt: String): RecorderRequest 
         error("Record the target first, then add this condition to its output. Running every step in order would skip the condition.")
     }
     for (step in steps) when (step.action) {
+        GuideAction.READ_FIRST_LINE -> require(mentions("first line")) { "Which line should I read?" }
+        GuideAction.QUERY_VALUE -> require(mentions("search|look it up|look up") && !actions.hasProhibition("search|submit")) { "Should I submit the text as a search?" }
+        GuideAction.APPEND_VALUE -> require(mentions("below|after|append")) { "Where should I append the text?" }
+        GuideAction.PICK_RESULT -> require(mentions("choose|pick|select|page title")) { "Which result should I open?" }
+        GuideAction.SCROLL_TO_END -> require(mentions("scroll") && mentions("bottom|end") && !actions.hasProhibition("scroll")) { "Where should I stop scrolling?" }
         GuideAction.SWIPE -> require(mentions("swipe|scroll|flick|drag") && !actions.hasProhibition("swipe|scroll")) {
-            "I couldn't confirm a swipe. Choose the next action in Flow Builder."
+            "The suggested plan added an unrequested swipe. Review the actions or choose a step manually."
         }
         GuideAction.REPEAT -> require(mentions("times|twice|every|repeat|loop|until") &&
             (step.amount > 0 || mentions("forever|indefinitely|until stopped|until I stop"))) {
             "How many times should the steps repeat?"
         }
-        GuideAction.WAIT -> require(mentions("wait|delay|seconds?|pause|apart")) { "How long should the delay be?" }
+        GuideAction.WAIT -> require(mentions("wait|delay|seconds?|pause|apart")) { "The suggested plan added an unrequested wait. Review the actions or choose a step manually." }
         GuideAction.INPUT_TEXT, GuideAction.WRITE_CLIPBOARD -> require(step.value.isEmpty() ||
             prompt.contains(step.value) || step.value.lines().all { it.isNotBlank() && prompt.contains(it) }) {
             "The proposed text wasn't in your request. Select live text or enter the exact words to use."

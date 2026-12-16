@@ -36,6 +36,7 @@ class LaunchAppNodeExecutor(private val appContext: Context) : NodeExecutor {
         }
 
         return try {
+            if (launchNode.awaitRecordedWindow) RecorderWindow.requireEligible(packageName)
             val pm = appContext.packageManager
             val launchIntent = pm.getLaunchIntentForPackage(packageName)
                 ?: return NodeResult.Failure("Cannot find launch intent for $packageName")
@@ -47,6 +48,12 @@ class LaunchAppNodeExecutor(private val appContext: Context) : NodeExecutor {
 
             if (launchNode.awaitRecordedWindow) RecorderWindow.awaitForeground(packageName)
             else delay(launchNode.launchDelayMs)
+            launchNode.returnSource?.let { source ->
+                val title = launchNode.returnValueKey?.let(context::getString)
+                if (source.packageName != packageName || title.isNullOrBlank() ||
+                    RecorderWindow.scan(packageName, readText = true).textAt(source)?.text != title)
+                    return NodeResult.Failure("Could not verify the original page title after returning.", allowRecovery = false)
+            }
             NodeResult.Success
         } catch (e: CancellationException) {
             throw e

@@ -24,6 +24,9 @@ import android.graphics.RectF
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationStep
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
+import com.autonion.automationcompanion.features.flow_automation.model.EdgeCondition
+import com.autonion.automationcompanion.features.flow_automation.model.FlowEdge
+import com.autonion.automationcompanion.features.flow_automation.model.InputNode
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
@@ -269,6 +272,92 @@ class BackupCompatibilityTest {
         val restoredRegion = Json.parseToJsonElement(restored.visionPresetJson).jsonObject
             .getValue("regions").jsonArray.single().jsonObject.getValue("templatePath").jsonPrimitive.content
         assertArrayEquals(byteArrayOf(2), File(restoredRegion).readBytes())
+    }
+
+    private fun assistedGraph(crop: File, frame: File? = null): FlowGraph {
+        val preset = VisionPreset(name = "Selection", captureImagePath = frame?.path, regions = listOf(
+            VisionRegion(1, 5, 5, 20, 20, templatePath = crop.path, sourceCapturePath = frame?.path, color = 0)))
+        return FlowGraph(name = "Result", nodes = listOf(
+            VisualTriggerNode(assistedPackage = "fixture", visionPresetJson = Json.encodeToString(preset))))
+    }
+
+    @Test fun recropCommitsNewRevisionAndKeepsUndoOnlyUntilEditorCloses() = Fixture().use { f ->
+        val repository = FlowRepository(f.source)
+        val assets = File(f.source.filesDir, "flow_assets").apply { mkdirs() }
+        val old = File(assets, "viz_flow_old.png").apply { writeText("old") }
+        val frame = File(assets, "viz_capture_flow_old.png").apply { writeText("frame") }
+        val crop = File(assets, "viz_flow_new.png").apply { writeText("new") }
+        val draft = assistedGraph(old, frame)
+        repository.beginEditing(draft)
+        repository.checkpoint(draft)
+        val draftFile = File(f.source.filesDir, "flow_drafts/${draft.id}.json")
+        val interrupted = draftFile.readBytes()
+        val saved = repository.save(draft.copy(nodes = assistedGraph(crop).nodes))
+        assertNull(repository.draft(draft.id))
+        assertTrue(old.isFile && frame.isFile)
+        // A process crash between publishing the saved graph and retiring its checkpoint.
+        draftFile.writeBytes(interrupted)
+        assertNull(FlowRepository(f.source).draft(draft.id))
+        assertEquals(saved, repository.load(draft.id))
+        repository.clearDraft(draft.id)
+        repository.pruneRecordedCrops(draft.id)
+        assertFalse(old.exists() || frame.exists())
+        assertTrue(crop.isFile)
+        assertTrue(repository.delete(draft.id))
+        assertFalse(crop.exists())
+    }
+
+    @Test fun backupExcludesAbandonedOrDraftOnlyFlowAssets() = Fixture().use { f ->
+        val repo = FlowRepository(f.source)
+        val assets = File(f.source.filesDir, "flow_assets").apply { mkdirs() }
+        val crop = File(assets, "viz_flow_test.png").apply { writeText("selected") }
+        val frame = File(assets, "viz_capture_flow_test.png").apply { writeText("frame") }
+        File(assets, "viz_flow_abandoned.png").writeText("private")
+        val saved = repo.save(assistedGraph(crop, frame))
+        val draft = assistedGraph(crop)
+        repo.checkpoint(draft)
+        assertTrue(repo.delete(saved.id))
+        assertTrue(crop.isFile)
+        assertFalse(frame.exists())
+        val output = File(f.root, "saved-only.atnbak")
+        val features = listOf(BackupManifest.FEATURE_FLOWS, BackupManifest.FEATURE_FLOW_ASSETS)
+        assertTrue(BackupManager(f.source).export(Uri.fromFile(output), features, null))
+        ZipFile(output).use { zip ->
+            assertFalse(zip.entries().asSequence().any { it.name.startsWith("flow_assets/") })
+        }
+        repo.clearDraft(draft.id)
+        assertFalse(crop.exists())
+    }
+
+    @Test fun importedInputBranchesTrackTheNewSourceId() = Fixture().use { f ->
+        val source = InputNode()
+        val target = InputNode()
+        val branch = FlowEdge(fromNodeId = source.id, toNodeId = target.id,
+            condition = EdgeCondition.IfNotImageFound(source.id), isFailurePath = true)
+        val graph = FlowGraph(name = "Field", nodes = listOf(source, target), edges = listOf(branch))
+        val repo = FlowRepository(f.source)
+        repo.save(graph)
+        val file = Uri.fromFile(File(f.root, "field.zip"))
+        assertTrue(repo.exportToUri(graph.id, file))
+        val imported = requireNotNull(FlowRepository(f.target).importFromUri(file))
+        val edge = imported.edges.single()
+        assertNotEquals(source.id, edge.fromNodeId)
+        assertEquals(EdgeCondition.IfNotImageFound(edge.fromNodeId), edge.condition)
+        assertTrue(edge.isFailurePath)
+    }
+
+    @Test fun missingPresetTemplatePreventsFlowExportAndImport() = Fixture().use { f ->
+        val node = assistedGraph(File("assets/missing.png"))
+        val repo = FlowRepository(f.source)
+        repo.save(node)
+        assertFalse(repo.exportToUri(node.id, Uri.fromFile(File(f.root, "out.zip"))))
+        val json = Json.encodeToString(node).toByteArray()
+        val input = File(f.root, "broken.zip")
+        input.writeBytes(archive(mapOf("flow.json" to json)))
+        assertNull(FlowRepository(f.target).importFromUri(Uri.fromFile(input)))
+        input.writeBytes(archive(mapOf("flows/${node.id}.json" to json)))
+        assertTrue(BackupManager(f.target).import(Uri.fromFile(input), null) is BackupManager.ImportResult.Error)
+        assertTrue(FlowRepository(f.target).listAll().isEmpty())
     }
 
     @Test fun globalBackupRebasesVisionPathsForDestinationStorage() = Fixture().use { f ->

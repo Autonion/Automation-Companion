@@ -11,7 +11,7 @@
   },
   {
     "question": "What is Semantic Automation?",
-    "answer": "Semantic Automation opens assisted recording in Flow Builder. Describe the app and visible control, review the suggestions, and approve each tap before saving the flow. Tap Run to replay it locally.",
+    "answer": "On Android 14 or later, open Record with assistance in Flow Builder. Use Assistant settings to choose a model or record manually. Confirm the launch and approve each step. Finish recording, review the graph and save it. Run replays the saved steps locally.",
     "tags": [
       "semantic",
       "automation",
@@ -474,7 +474,7 @@
   },
   {
     "question": "What triggers an auto-fallback in Omni-Chatbot?",
-    "answer": "If the NLU classifier determines a prompt isn't a valid command (e.g., confidence is too low) or if a semantic automation task fails multiple times to resolve elements, the system invokes a fallback telling you to clarify or that the task couldn't be completed.",
+    "answer": "If the requested app, control or action is unclear, the assistant can ask you to clarify, scan again or select a target manually. Review the action before saving it.",
     "tags": [
       "fallback",
       "omni-chatbot",
@@ -524,7 +524,7 @@
   },
   {
     "question": "Why did the agent tap the wrong button?",
-    "answer": "Review the approved target in Flow Builder. Choose Re-record tap to select a different control or a more distinctive image crop.",
+    "answer": "Open the affected step in Flow Builder and choose Select target again. Verify the control’s label and position or choose a more distinctive image crop.",
     "tags": [
       "tap",
       "wrong",
@@ -565,7 +565,7 @@
   },
   {
     "question": "What is the maximum number of steps an automation will take?",
-    "answer": "The recorder adds a step each time you choose Add step. Run follows the connections and any repeat counts you configure in Flow Builder.",
+    "answer": "The recorder adds the steps you approve. Replay follows their connections and configured repeat counts. A wait runs once unless you choose to retry. Choose a fixed limit or Retry until found or stopped for an unlimited loop.",
     "tags": [
       "limit",
       "steps",
@@ -1314,7 +1314,7 @@
   },
   {
     "question": "Why is the Agent typing so slowly on Android?",
-    "answer": "Autonion simulates human typing by injecting characters with a slight delay to bypass bot-detection algorithms on certain apps. If this is an issue, you can decrease the 'Typing Delay' in the semantic automation settings.",
+    "answer": "The recorder checks that it reached the intended editable field before entering your approved text. Use a Delay node when the app needs extra time to load.",
     "tags": [
       "typing",
       "delay",
@@ -1345,7 +1345,7 @@
   },
   {
     "question": "Why is the 'Find on Screen' action failing?",
-    "answer": "The 'Find on Screen' action requires exact text matching. If a button says 'Submit   ' (with trailing spaces) but your prompt asks to find 'Submit', the standard matcher might fail. The AI-driven Semantic Agent handles fuzzy matching better than standard rules.",
+    "answer": "Check the recorded control’s current label and position. If the app changed, choose Select target again. Image Match can identify a different visual cue when a text label is unreliable.",
     "tags": [
       "find on screen",
       "fuzzy matching",

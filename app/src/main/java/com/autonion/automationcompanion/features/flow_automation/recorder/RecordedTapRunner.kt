@@ -1,7 +1,5 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
-import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Path
@@ -12,7 +10,8 @@ import com.autonion.automationcompanion.features.flow_automation.engine.FlowCapt
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import kotlinx.coroutines.*
-import kotlin.coroutines.resume
+import com.autonion.automationcompanion.features.visual_trigger.service.AwaitGestureCompletion
+import com.autonion.automationcompanion.features.visual_trigger.service.VisionActionExecutor
 
 internal object RecordedTapRunner {
     internal class MissingTarget(val pkg: String, val stamp: WindowStamp, message: String) : IllegalStateException(message)
@@ -78,7 +77,16 @@ internal object RecordedTapRunner {
                                     afterMs: Long, chatAfterTap: RecordedMessage?, context: FlowContext?) {
         when (node) {
             is GestureNode -> {
+                node.recordedBackPackage?.let { pkg ->
+                    val stamp = RecorderWindow.scan(pkg, expected).stamp
+                    RecorderWindow.verify(pkg, stamp)
+                    currentCoroutineContext().ensureActive()
+                    check(AccessibilityRouter.getService()?.performGlobalAction(
+                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true) { "Android declined Back." }
+                    return
+                }
                 val swipe = requireNotNull(node.recordedSwipe)
+                if (swipe.untilEnd) return scrollToEnd(swipe.packageName, expected)
                 val stamp = RecorderWindow.scan(swipe.packageName, expected).stamp
                 swipe(swipe.packageName, stamp, swipe.direction)
             }
@@ -89,7 +97,7 @@ internal object RecordedTapRunner {
                 searchToOpen?.let { search ->
                     require(search.field.packageName == selector.packageName)
                     val fallback = context?.graph?.fallbackForReplay(node)
-                    val openedWindow = reopenSearch(selector, search, expected, fallback)
+                    val openedWindow = reopenSearch(selector, search, expected, fallback, node.recordedSearchOpener)
                     if (fallback != null && openedWindow != null) context.rememberOpenedFallback(fallback, openedWindow)
                     return
                 }
@@ -141,9 +149,13 @@ internal object RecordedTapRunner {
                         if (selector.chatRowName != null) "The recorded chat row is missing. Open the list where you selected the chat and run again."
                         else "The recorded control is missing.")
                     check(matches.size == 1) { "More than one control matches." }
+                    if (node.recordedSearchResult) check(!selector.isSearchChrome() && !matches.single().isTextField) {
+                        "This is a search control. Select a result from the results list."
+                    }
                     RecorderWindow.verify(selector.packageName, scan.stamp)
                     currentCoroutineContext().ensureActive()
                     check(matches.single().node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The control declined the tap." }
+                    if (node.recordedSearchResult) awaitOpenedResult(selector.packageName, selector)
                 }
             }
             is VisualTriggerNode -> imageTap(node, checkNotNull(frames) { "Screen sharing is required." }, expected, afterMs)
@@ -151,10 +163,37 @@ internal object RecordedTapRunner {
         }
     }
 
+    /** Observation only. Once a tap is accepted, uncertainty must never retry that tap
+     * or route to a fallback meant for a missing target. */
+    internal suspend fun awaitOpenedResult(pkg: String, selected: RecordedSelector?,
+                                           previous: Set<RecordedSelector> = emptySet()) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 6_000L
+        var stable = false
+        do {
+            delay(350)
+            val scan = try { RecorderWindow.scan(pkg, readText = true) }
+            catch (_: RecorderWindowChanged) { stable = false; continue }
+            val opened = scan.fields.none { it.node.isFocused } &&
+                if (selected != null) scan.matchingControls(selected).isEmpty() &&
+                    selected.resultTitleVisible(scan.texts.map { it.text })
+                else {
+                    val controls = scan.controls.map { it.selector }.toSet()
+                    // A manual crop may have no accessible title. Require a transition
+                    // away from the results screen before reporting a successful tap.
+                    scan.texts.isNotEmpty() && previous.isNotEmpty() &&
+                        controls.intersect(previous).size * 2 < previous.size &&
+                        controls.none { it.description.equals("Edit search", true) }
+                }
+            if (opened && stable) return
+            stable = opened
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
+        error("The tap was accepted, but I couldn’t verify the selected result opened. Check the result and record it again.")
+    }
+
     /** On a results page the search affordance may display the last submitted query.
      * Prefer the recorded opener. A matching query in a search control or toolbar can also reopen it. */
     private suspend fun reopenSearch(opener: RecordedSelector, search: RecordedSearchField, expected: WindowStamp?,
-                                     fallback: SearchFallback?): Int? {
+                                     fallback: SearchFallback?, approvedOpener: Boolean): Int? {
         val pkg = opener.packageName
         val previousResults = fallback?.let { search.copy(previousQuery = it.query) }
         val deadline = android.os.SystemClock.elapsedRealtime() + 4_000L
@@ -169,7 +208,7 @@ internal object RecordedTapRunner {
                 buttons.filter { search.matchesQueryBar(it.selector) || previousResults?.matchesQueryBar(it.selector) == true }
             }
             val matches = controls.ifEmpty {
-                if (opener != search.field) emptyList() else {
+                if (opener != search.field && !approvedOpener) emptyList() else {
                     val options = buttons.mapIndexed { i, button ->
                         val s = button.selector
                         ControlOption(i, s.title, s.role, "", s.parentId.orEmpty(), s.resourceId.orEmpty())
@@ -248,6 +287,7 @@ internal object RecordedTapRunner {
         check(typed.node.isFocused && typed.draft == query) { "The search field did not show the approved query." }
         RecorderWindow.verify(pkg, scan.stamp)
         val submit = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+        currentCoroutineContext().ensureActive()
         check(typed.node.actionList.any { it.id == submit } && typed.node.performAction(submit)) {
             "The query is entered. This field did not accept the keyboard Search action."
         }
@@ -313,12 +353,15 @@ internal object RecordedTapRunner {
     suspend fun appFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
                          area: Rect, afterMs: Long): Bitmap {
         check(RecorderWindow.imageBounds(pkg, stamp).contains(area)) { "The recorded search area is covered." }
-        frames.requestFreshFrame()
         val frame = withContext(Dispatchers.Default) {
             withTimeoutOrNull(3500L) {
                 var bitmap: Bitmap? = null
                 while (bitmap == null) {
-                    val valid = frames.withLatestFrame { frame ->
+                    // A stationary display can stop producing frames after the first buffer.
+                    // Re-arm the capture within the original deadline if that buffer is stale
+                    // or never arrives. A missing frame cannot establish a missing target.
+                    frames.requestFreshFrame()
+                    frames.withLatestFrame<Unit>(timeoutMs = 500L) { frame ->
                         if (frame.width == stamp.width && frame.height == stamp.height && frame.observedAtMs >= afterMs) {
                             val full = frame.toBitmap()
                             try {
@@ -327,9 +370,8 @@ internal object RecordedTapRunner {
                                 if (bitmap !== full) full.recycle()
                             }
                         }
-                        true
                     }
-                    if (valid != true) break
+                    if (bitmap == null) delay(50)
                 }
                 bitmap
             }
@@ -386,6 +428,27 @@ internal object RecordedTapRunner {
         dispatch(path, 50L, "The tap was interrupted.")
     }
 
+    private suspend fun scrollToEnd(pkg: String, expected: WindowStamp?) {
+        var scan = RecorderWindow.scan(pkg, expected)
+        val window = scan.stamp.id
+        val deadline = android.os.SystemClock.elapsedRealtime() + 115_000L
+        while (true) {
+            check(android.os.SystemClock.elapsedRealtime() < deadline) { "The app did not report the end of the page." }
+            val area = checkNotNull(scan.scrollAreas.singleOrNull()) { "Choose a screen with one scrollable area." }
+            val actions = area.actionList.map { it.id }
+            if (AccessibilityNodeInfo.ACTION_SCROLL_FORWARD !in actions) {
+                check(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions) { "The app did not expose a scroll position." }
+                return
+            }
+            RecorderWindow.verify(pkg, scan.stamp)
+            currentCoroutineContext().ensureActive()
+            check(area.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { "The app declined the scroll." }
+            delay(900)
+            scan = RecorderWindow.scan(pkg)
+            check(scan.stamp.id == window) { "The page changed while scrolling." }
+        }
+    }
+
     private suspend fun swipeUp(pkg: String, stamp: WindowStamp) {
         swipe(pkg, stamp, "up")
     }
@@ -404,15 +467,7 @@ internal object RecordedTapRunner {
 
     private suspend fun dispatch(path: Path, duration: Long, failure: String) {
         currentCoroutineContext().ensureActive()
-        val service = checkNotNull(AccessibilityRouter.getService()) { "Accessibility disconnected." }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0L, duration)).build()
-        val completed = suspendCancellableCoroutine { continuation ->
-            val callback = object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription) { continuation.resume(true) }
-                override fun onCancelled(gestureDescription: GestureDescription) { continuation.resume(false) }
-            }
-            if (!service.dispatchGesture(gesture, callback, null)) continuation.resume(false)
-        }
+        val completed = withContext(AwaitGestureCompletion) { VisionActionExecutor.dispatchPath(path, duration) }
         check(completed) { failure }
     }
 }

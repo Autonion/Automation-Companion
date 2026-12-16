@@ -67,19 +67,48 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
 @Serializable
 internal data class RecorderRequest(val app: String, val targets: List<String>, val supported: Boolean,
                                    val intent: String = "navigation", val messageText: String? = null,
-                                   val query: String? = null, val steps: List<GuideStep> = emptyList())
+                                   val query: String? = null, val steps: List<GuideStep> = emptyList(),
+                                   val resultRule: ResultRule = ResultRule.ANY)
+
+@Serializable
+internal enum class ResultRule(val instruction: String) {
+    ANY(""),
+    TRAILER("Choose the official trailer. Skip reaction videos."),
+    ORGANIC("Choose the first result that isn’t an ad. Check the page for sponsored links."),
+    DETAILS("Choose the place details. Leave navigation stopped."),
+    LISTING("Choose the app page. Leave installation to the user."),
+    IMAGE("Choose a thumbnail with Image · Visual Trigger.")
+}
 
 /** The reviewed query is literal data. The result is selected from the live results screen. */
-internal data class SearchRecording(val query: String, val play: Boolean, val selectResult: Boolean = play) {
+internal data class SearchRecording(val query: String, val play: Boolean, val selectResult: Boolean = play,
+                                    val rule: ResultRule = ResultRule.ANY) {
     val targets get() = if (selectResult) listOf("Search", "Search field", "Result for “$query”") else listOf("Search", "Search field")
-    fun matchesResult(selector: RecordedSelector): Boolean {
+    // An unlabelled header can expose only the query and no resource ID. Do not
+    // turn it into a result just because it is the first accessible match.
+    fun eligibleResult(selector: RecordedSelector): Boolean {
         val structure = controlWords(listOfNotNull(selector.resourceId?.substringAfterLast('/'),
             selector.parentId?.substringAfterLast('/')).joinToString(" "))
-        if (structure.any { it in setOf("toolbar", "suggest", "suggestion", "navigation", "edit") }) return false
-        val words = controlWords(query)
-        val identifying = words.filterNot { it in setOf("a", "the", "song", "video", "music", "please") }.ifEmpty { words }
+        if (selector.isSearchChrome() || structure.any { it in setOf("navigation", "edit") }) return false
         val label = controlWords(selector.title)
-        return identifying.isNotEmpty() && identifying.all { it in label }
+        if (label == controlWords(query) && structure.none { it in setOf("result", "results", "thumbnail", "video", "card") }) return false
+        return when (rule) {
+            ResultRule.TRAILER -> label.none { it in setOf("reaction", "reactions", "reacts") }
+            ResultRule.ORGANIC -> (label + structure).none { it in setOf("ad", "ads", "sponsored", "advertisement") }
+            ResultRule.DETAILS -> label.none { it in setOf("navigate", "directions", "start") }
+            ResultRule.LISTING -> label.none { it in setOf("install", "update", "uninstall") }
+            else -> true
+        }
+    }
+    fun matchesResult(selector: RecordedSelector): Boolean {
+        if (!eligibleResult(selector)) return false
+        // The order of accessibility nodes does not establish sponsored status or visual rank.
+        if (rule == ResultRule.ORGANIC) return false
+        val words = controlWords(query)
+        val identifying = words.filterNot { it in setOf("a", "the", "for", "song", "video", "music", "please") }.ifEmpty { words }
+        val label = controlWords(selector.title)
+        return identifying.isNotEmpty() && identifying.all { it in label } &&
+            (rule != ResultRule.TRAILER || "official" in label && "trailer" in label)
     }
 }
 
@@ -161,8 +190,11 @@ private data class ControlAnswer(val id: Int?)
 
 internal class RecorderAssistant(private val reply: suspend (String, String) -> String) {
     private val json = Json
+    private fun responseBody(raw: String) =
+        raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+
     private inline fun <reified T> decode(raw: String): T {
-        val body = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val body = responseBody(raw)
         return try {
             val response = json.parseToJsonElement(body).jsonObject
             val normalized = when (T::class) {
@@ -183,6 +215,11 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         val steps = response["steps"] as? JsonArray ?: return response
         return JsonObject(response + ("steps" to JsonArray(steps.map { item ->
             val step = item.jsonObject
+            if (step["action"] == JsonPrimitive("SWIPE")) {
+                val direction = (step["value"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+                if (direction in setOf("up", "down", "left", "right"))
+                    return@map JsonObject(step + ("value" to JsonPrimitive(direction)))
+            }
             val amount = (step["value"] as? JsonPrimitive)?.intOrNull
             if (amount != null && step["amount"] == null &&
                 step["action"]?.jsonPrimitive?.content in setOf("WAIT", "REPEAT"))
@@ -199,7 +236,7 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             "A branch runs after this action. Add a Delay before the tap in Flow Builder."
         }
         require(!forbidsSwipe || !Regex("""(?i)\b(?:stop|otherwise)\b""").containsMatchIn(actions)) {
-            "For a tap that stops if the target is missing, keep the tap and leave the failure port unconnected."
+            "Without a Missing connection, replay stops with a missing-target error. No scroll is needed."
         }
         BranchDescription.common(description)?.let { return it }
         val answer = decode<BranchDescription>(reply(
@@ -226,7 +263,8 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             require(!Regex("""\b(?:not found|missing)\b""", RegexOption.IGNORE_CASE).containsMatchIn(description) ||
                 answer.whenResult == BranchWhen.MISSING) { "Describe when to run the fallback search." }
         }
-        return answer.validated()
+        require(!answer.backAfterLimit) { "Specify how many swipes to try before going back." }
+        return answer.validatedFor(description)
     }
 
     suspend fun interpret(description: String, namedApp: String? = null): RecorderRequest {
@@ -259,28 +297,44 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                For multiple apps, gestures, waits, copying text or general loops, propose an ordered plan for user review:
                {"app":"starting app","targets":[],"supported":true,"intent":"plan","steps":[{"action":"TAP","value":"Search"}]}.
                Actions: TAP (label), IMAGE (control to crop), QUERY (literal query; includes opening search), READ_TEXT (what text to capture),
-               OPEN_APP (destination display name), INPUT_TEXT (literal), INPUT_VALUE (latest read text), INPUT_CLIPBOARD, SWIPE (up/down/left/right),
+               OPEN_APP (destination display name), INPUT_TEXT (literal, use newlines for lists), INPUT_VALUE (latest read text), INPUT_CLIPBOARD,
+               READ_FIRST_LINE (first line of a selected source), QUERY_VALUE (search and submit previously read text), PICK_RESULT (let the user choose),
+               APPEND_VALUE (append the read text below an existing draft), SWIPE (finger direction), SCROLL_TO_END (only if requested),
                WAIT (amount in whole seconds), REPEAT (amount, owns all following steps; 0 only if user wants until stopped),
                READ_CLIPBOARD, WRITE_CLIPBOARD (literal value, or omit value to use latest read text).
-               For transferring a result use QUERY, READ_TEXT, OPEN_APP, INPUT_VALUE. Omit inferred taps when the screen must be inspected.
+               For transferring a result use QUERY, READ_TEXT, OPEN_APP, INPUT_VALUE. Use QUERY_VALUE instead of INPUT_VALUE when searching.
+               Keep all requested controls, including Home, Start, and Pause. A tab alone does not start a timer.
+               Never use swipes for line breaks. Do not invent a delay if the user did not request one.
                Never invent text or substitute an example for a live value. If this cannot express the request, set supported false.""".trimIndent(),
             description)
+        explicitInstructions(description, namedApp)?.let { return it }
         // Smaller models sometimes reduce a quoted send request to just the app launch.
         val message = messageInstructions(description, namedApp)
         val explicitSend = message.explicitMessage
         if (namedApp != null && description.opensChatOnly(namedApp, message.recipient)) {
             return RecorderRequest(namedApp, listOf(message.recipient), true, "chat")
         }
-        if (explicitSend && namedApp != null && !needsPlan && !wantsGesture) {
-            return RecorderRequest(namedApp, emptyList(), true, "message", message.literal)
+        if (explicitSend && !needsPlan && !wantsGesture) {
+            // A model plan can contain unknown verbs such as SEND_MESSAGE.
+            // Only use an explicitly named app, then let the chat review bind the
+            // recipient, draft, Send control and repetition settings.
+            val app = namedApp ?: runCatching {
+                json.parseToJsonElement(responseBody(raw)).jsonObject["app"]?.jsonPrimitive?.contentOrNull?.trim()
+            }.getOrNull()?.takeIf { it.length in 1..120 && actions.contains(it, ignoreCase = true) }
+            require(!app.isNullOrBlank()) { "Please name the messaging app before choosing a conversation." }
+            return RecorderRequest(app, emptyList(), true, "message", message.literal)
         }
         val literalSearch = namedApp?.takeUnless { needsPlan || wantsGesture }?.let { explicitSearch(description, it) }
+        if (Regex("""(?i)(?:^|[.!?]\s+)(?:if|unless)\b""").containsMatchIn(actions)) {
+            val first = Regex("""(?i)[.!?]\s+(?:if|unless)\b""").find(actions)
+            if (first != null) {
+                val goal = description.substringBefore(". ").take(160)
+                error("Start by recording “$goal”. Select the target, then use Add condition to review each outcome separately.")
+            }
+        }
         explicitTransfer(description)?.let { return it }
         if (namedApp != null && !needsPlan && !wantsGesture) {
             val name = Regex.escape(namedApp)
-            val route = Regex("""(?i)^open\s+$name\s+and\s+go to\s+([^,.;]+)[, ]+then\s+(?:go|come|return)(?: back)? to\s+([^,.;]+)[.!]?$""")
-                .matchEntire(description.trim())
-            if (route != null) return RecorderRequest(namedApp, route.groupValues.drop(1).map { it.trim() }, true)
             val pick = Regex("""(?i)^open (?:the )?$name[.!;,]\s+(?:i want to |let me )?(?:pick|choose|select) (?:the )?([^.;,]+?) (?:icon|button|tab)(?: myself)?(?: using (?:screen understanding|visual trigger))?[.!]?$""")
                 .matchEntire(description.trim())
             if (pick != null) return RecorderRequest(namedApp, listOf(pick.groupValues[1]), true)
@@ -293,14 +347,14 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             if (!explicitSend || namedApp == null) throw e
             RecorderRequest(namedApp, emptyList(), true)
         }
+        if (literalSearch != null) return literalSearch
         if (answer.steps.isNotEmpty() || answer.intent == "plan") {
-            require(!wantsGesture || answer.steps.any { it.action == GuideAction.SWIPE }) { "The Gesture step is missing. Try specifying a direction." }
+            require(!wantsGesture || answer.steps.any { it.action == GuideAction.SWIPE || it.action == GuideAction.SCROLL_TO_END }) { "The Gesture step is missing. Try specifying a direction." }
             val steps = answer.steps.dropWhile { it.action == GuideAction.OPEN_APP && it.value.equals(answer.app, true) }
             return answer.copy(steps = steps, targets = emptyList()).checkedPlan()
         }
         require(!wantsGesture) { "The model omitted the Gesture step. Ask for a swipe direction and review the plan." }
         require(!needsPlan || explicitSend) { "The model returned only part of the flow. Describe the apps and actions in order." }
-        if (literalSearch != null) return literalSearch
         if (answer.intent in setOf("search", "play") && !explicitSend) {
             val query = answer.query?.trim().orEmpty()
             require(answer.supported && answer.app.isNotBlank() && answer.app.length <= 120 &&
@@ -338,7 +392,11 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             """$prefix(?:open\s+|in\s+|on\s+)$name(?:\s+app)?(?:\s*[,;]\s*|\s+(?:and\s+)?(?:then\s+)?)$action"""
         ).firstNotNullOfOrNull { Regex(it, RegexOption.IGNORE_CASE).matchEntire(command) } ?: return null
         val words = match.groupValues[2].trim().replace(Regex("""(?i)\s+again$"""), "")
-        val query = quotedText.matchEntire(words)?.literalText() ?: words
+        // A trailing media type in an unquoted play request describes the action.
+        // Preserve literal titles and generic searches ("search for video").
+        val title = if (match.groupValues[1].equals("play", true))
+            words.replace(Regex("""(?i)\s+video$"""), "") else words
+        val query = quotedText.matchEntire(title)?.literalText() ?: title
         require(!query.equals("something", true) && !query.equals("anything", true)) { "What would you like to play or search for?" }
         if (query.length !in 1..200 || Regex("""\b(?:and\s+(?:then|open|select|choose|put|copy|paste)|then|every\s+\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(query)) return null
         val intent = if (match.groupValues[1].equals("play", true)) "play" else "search"

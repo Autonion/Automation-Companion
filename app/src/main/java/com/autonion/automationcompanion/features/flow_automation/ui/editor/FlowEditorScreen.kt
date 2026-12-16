@@ -76,7 +76,7 @@ fun FlowEditorScreen(
     DisposableEffect(owner, viewModel) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.checkpointRecorder()
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && !viewModel.state.value.selectingRecordedNode) viewModel.closeRecorder()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.editorResumed(activity)
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
@@ -89,7 +89,8 @@ fun FlowEditorScreen(
             viewModel, initialRecorderPrompt.orEmpty(), replaceId) { showRecorder = false }
     }
     val execState by viewModel.executionState.collectAsState()
-    val isExecuting = execState is FlowExecutionState.Running
+    val activeRun by com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.collectAsState()
+    val isExecuting = activeRun?.flowId == state.graph.id
     val validationErrors by viewModel.validationErrors.collectAsState()
 
     val editorColors = flowEditorColors()
@@ -155,10 +156,29 @@ fun FlowEditorScreen(
         }
     }
 
-    BackHandler(enabled = viewModel.recordingDraft && !showRecorder && !state.showEdgeConfig && !state.showNodeConfig && !state.showNodePalette) {
-        if (state.isDirty) viewModel.saveFlow()
-        onBack()
+    var showExitChoices by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    fun exitEditor() {
+        if (viewModel.recordingDraft && state.isDirty) showExitChoices = true
+        else {
+            if (state.isDirty) viewModel.saveFlow()
+            onBack()
+        }
     }
+    BackHandler(enabled = viewModel.recordingDraft && !showRecorder && !state.showEdgeConfig && !state.showNodeConfig && !state.showNodePalette) {
+        exitEditor()
+    }
+    if (showExitChoices) AlertDialog(
+        onDismissRequest = { showExitChoices = false },
+        title = { Text("Leave this recording?") },
+        text = { Text("Keep a draft to finish later. Discard removes changes since the last save.") },
+        confirmButton = { TextButton(onClick = { viewModel.saveFlow(); onBack() }) { Text("Save flow") } },
+        dismissButton = {
+            Column {
+                TextButton(onClick = { viewModel.checkpointRecorder(); onBack() }) { Text("Keep draft") }
+                TextButton(onClick = { viewModel.discardRecording(); onBack() }) { Text("Discard changes") }
+            }
+        }
+    )
 
     // ── BackHandler: dismiss panels before exiting ──
     val hasPanelOpen = state.showEdgeConfig || state.showNodeConfig || state.showNodePalette
@@ -220,10 +240,7 @@ fun FlowEditorScreen(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                if (state.isDirty) viewModel.saveFlow()
-                onBack()
-            }) {
+            IconButton(onClick = { exitEditor() }) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
@@ -422,7 +439,7 @@ fun FlowEditorScreen(
         }
 
         // Execution status bar
-        if (isExecuting) {
+        if (isExecuting && execState is FlowExecutionState.Running) {
             val runState = execState as FlowExecutionState.Running
             Surface(
                 modifier = Modifier
@@ -477,7 +494,7 @@ fun FlowEditorScreen(
                                 viewModel.launchOverlayForNode(node)
                             }
                         },
-                        onAddRecovery = if (state.graph.missKey(selectedNode) == null) { action -> viewModel.addRecovery(selectedNode, action) } else null,
+                        onAddRecovery = if (state.graph.missKey(selectedNode) == null) { action, attempts -> viewModel.addRecovery(selectedNode, action, attempts) } else null,
                         onRecordAgain = { replaceId = selectedNode.id; showRecorder = true },
                         onDone = { viewModel.finishNodeConfig(selectedNode.id) }
                     )
@@ -493,6 +510,7 @@ fun FlowEditorScreen(
                 val selectedEdge = state.selectedEdgeId?.let { state.graph.edgeById(it) }
                 if (selectedEdge != null) {
                     EdgeConditionOverlay(
+                        graph = state.graph,
                         edge = selectedEdge,
                         onUpdateEdge = { viewModel.updateEdge(it) },
                         onDeleteEdge = {
@@ -518,11 +536,16 @@ fun FlowEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.End
             ) {
-                if (!isExecuting) {
-                    FilledTonalButton(onClick = { replaceId = null; showRecorder = true }) { Text("Record with assistance") }
+                if (activeRun == null) {
+                    if (android.os.Build.VERSION.SDK_INT < 34) {
+                        Text("Assisted recording requires Android 14", style = MaterialTheme.typography.labelMedium)
+                    } else FilledTonalButton(onClick = { replaceId = null; showRecorder = true }) { Text("Record with assistance") }
                 }
-                // Execute / Stop
-                FloatingActionButton(
+                if (activeRun != null && !isExecuting) {
+                    FilledTonalButton(onClick = {
+                        activeRun?.let { com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, it.flowId) }
+                    }) { Text("Stop other flow") }
+                } else FloatingActionButton(
                     onClick = {
                         if (isExecuting) {
                             viewModel.stopExecution()
@@ -625,7 +648,18 @@ fun FlowEditorScreen(
     (execState as? FlowExecutionState.Error)?.let { error ->
         AlertDialog(onDismissRequest = viewModel::dismissExecutionError, title = { Text("Flow stopped") },
             text = { Text(error.message) }, confirmButton = {
-                TextButton(onClick = viewModel::dismissExecutionError) { Text("Review graph") }
+                val failed = error.nodeId?.let(state.graph::nodeById)
+                TextButton(onClick = {
+                    viewModel.dismissExecutionError()
+                    if (failed != null) {
+                        val zoom = state.canvasZoom
+                        viewModel.updateCanvasTransform(Offset(
+                            (canvasSize.width - NodeDimensions.WIDTH * zoom) / 2 - failed.position.x * zoom,
+                            toolbarBottom - failed.position.y * zoom
+                        ), zoom)
+                        viewModel.selectNode(failed.id)
+                    }
+                }) { Text(if (failed != null) "Review failed step" else "Review graph") }
             })
     }
     if (validationErrors.isNotEmpty()) {

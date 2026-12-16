@@ -54,6 +54,9 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.features.omni_chatbot.data.db.OmniChatSessionEntity
 import com.autonion.automationcompanion.features.omni_chatbot.data.db.OmniChatMessageEntity
 import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
+import com.autonion.automationcompanion.features.semantic_automation.ml.InferencePreferences
+import com.autonion.automationcompanion.features.semantic_automation.consent.CloudApiConsentManager
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 
 /**
  * ViewModel for the Omni-Chatbot.
@@ -78,8 +81,7 @@ class OmniChatbotViewModel(
     private val llmEngine = LocalServerLLMEngine.getInstance(context)
     private val cloudApiEngine = CloudApiLLMEngine.getInstance(context)
     private val modelStorageManager = ModelStorageManager(context)
-    // For reading/writing inference mode prefs (uses SharedPreferences — instance doesn't matter)
-    private val inferencePrefsEngine = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine(context)
+    private val inferencePreferences = InferencePreferences(context)
 
     val llmConnectionStatus = llmEngine.connectionStatus
     val llmServerUrl = llmEngine.serverUrl
@@ -87,11 +89,13 @@ class OmniChatbotViewModel(
     val llmAvailableModels = llmEngine.availableModels
 
     // Inference mode: LOCAL_SLM vs SERVER_LLM
-    private val _inferenceMode = MutableStateFlow(inferencePrefsEngine.inferenceMode)
+    private val _inferenceMode = MutableStateFlow(inferencePreferences.mode)
     val inferenceMode: StateFlow<com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode> = _inferenceMode.asStateFlow()
 
     private val _showSettings = MutableStateFlow(false)
     val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
+    private val _requestCloudConsent = MutableStateFlow(false)
+    val requestCloudConsent = _requestCloudConsent.asStateFlow()
 
     private val _showHistory = MutableStateFlow(false)
     val showHistory: StateFlow<Boolean> = _showHistory.asStateFlow()
@@ -103,7 +107,7 @@ class OmniChatbotViewModel(
     val cloudModelName: String get() = cloudApiEngine.modelName
 
     val slmLoadState = PredictorCache.slmState
-    private val selectedSlmPath = modelStorageManager.activeModelPathFlow
+    val selectedSlmPath = modelStorageManager.activeModelPathFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, modelStorageManager.getActiveModelPath())
 
     val isAIReady: StateFlow<Boolean> = combine(
@@ -391,9 +395,23 @@ class OmniChatbotViewModel(
     /**
      * Switch inference mode between on-device SLM and server LLM.
      */
-    fun setInferenceMode(mode: com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode) {
-        inferencePrefsEngine.inferenceMode = mode
+    fun setInferenceMode(mode: InferenceMode) {
+        // Includes the welcome and Home shortcuts as well as the settings chips.
+        _requestCloudConsent.value = mode == InferenceMode.CLOUD_API && !CloudApiConsentManager.hasConsent(context)
+        if (_requestCloudConsent.value) return
+        inferencePreferences.mode = mode
         _inferenceMode.value = mode
+    }
+
+    fun finishCloudConsent(accepted: Boolean) {
+        _requestCloudConsent.value = false
+        if (!accepted) return
+        CloudApiConsentManager.setConsent(context, true)
+        setInferenceMode(InferenceMode.CLOUD_API)
+    }
+
+    fun refreshInferenceMode() {
+        _inferenceMode.value = inferencePreferences.mode
     }
 
     // ─── Cloud API Configuration (from Omni-Chat) ───────────
@@ -436,19 +454,13 @@ class OmniChatbotViewModel(
                 var resolvedPrompt = prompt
                 var forcedIntent: IntentType? = null
                 
-                if (prompt.startsWith("/android ", ignoreCase = true)) {
-                    resolvedPrompt = prompt.substring(9).trim()
-                    forcedIntent = IntentType.DEVICE_AUTOMATION
-                } else if (prompt.startsWith("/desktop ", ignoreCase = true)) {
+                recorderCommand(prompt)?.let { command ->
+                    openRecorder(command)
+                    return@launch
+                }
+                if (prompt.startsWith("/desktop ", ignoreCase = true)) {
                     resolvedPrompt = prompt.substring(9).trim()
                     forcedIntent = IntentType.CROSS_DEVICE
-                }
-
-                if (forcedIntent == IntentType.DEVICE_AUTOMATION || (forcedIntent == null &&
-                    Regex("""^(?:please\s+)?(?:create|record|build|make)\s+(?:a\s+|an\s+)?(?:automation\s+)?flow\b""",
-                        RegexOption.IGNORE_CASE).containsMatchIn(resolvedPrompt))) {
-                    openRecorder(resolvedPrompt)
-                    return@launch
                 }
                 val result = intentClassifier.classify(resolvedPrompt)
                 val finalIntent = forcedIntent ?: result.intent
@@ -724,8 +736,7 @@ class OmniChatbotViewModel(
                     }
                     com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM -> buildString {
                         append(cleanText)
-                        append("\n\n💡 For smarter answers, import an on-device SLM model:\n")
-                        append("• Tap ⚙️ above → Settings → AI Model Manager\n")
+                        append("\n\nTo use an on-device model, open ⚙️ above and choose Assistant settings.\n")
                         append("• Import a .gguf or .bin model")
                     }
                     else -> buildString {

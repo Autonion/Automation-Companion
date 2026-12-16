@@ -169,7 +169,8 @@ data class GestureNode(
     val swipeEndX: Float? = null,
     /** Serialized List<Action> JSON from gesture recording overlay. */
     val recordedActionsJson: String = "",
-    val recordedSwipe: RecordedSwipe? = null
+    val recordedSwipe: RecordedSwipe? = null,
+    val recordedBackPackage: String? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.GESTURE
 }
@@ -204,7 +205,9 @@ data class VisualTriggerNode(
     val visionPresetJson: String = "",
     val assistedPackage: String? = null,
     val recordedImage: RecordedImage? = null,
-    val ifMissing: MissingTargetCondition? = null
+    val ifMissing: MissingTargetCondition? = null,
+    val imageWaitMs: Long = 6_000L,
+    val recordedSearchResult: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }
@@ -244,14 +247,16 @@ data class ScreenMLNode(
     val recordedSearchResult: Boolean = false,
     val ifMissing: MissingTargetCondition? = null,
     val recordedTextSource: RecordedTextSource? = null,
-    val reopenSearch: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField? = null
+    val reopenSearch: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField? = null,
+    val firstLineOnly: Boolean = false,
+    val recordedSearchOpener: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
 
 /** Returns true if this node's mode requires MediaProjection screen capture. */
 fun ScreenMLNode.needsMediaProjection(): Boolean =
-    mode != ScreenMLMode.UI_ATTRIBUTE
+    recordedSelector == null && recordedTextSource == null && mode != ScreenMLMode.UI_ATTRIBUTE
 
 /**
  * Simple delay node that pauses execution for a fixed duration.
@@ -288,7 +293,9 @@ data class LaunchAppNode(
     override val timeoutMs: Long = 10_000L,
     val appPackageName: String = "",
     val launchDelayMs: Long = 1500L,
-    val awaitRecordedWindow: Boolean = false
+    val awaitRecordedWindow: Boolean = false,
+    val returnSource: RecordedTextSource? = null,
+    val returnValueKey: String? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.LAUNCH_APP
 }
@@ -311,9 +318,14 @@ data class RepeatNode(
     override val onFailureEdgeId: String? = null,
     override val timeoutMs: Long = 600_000L,  // 10 min default for loops
     val repeatCount: Int = 1,
-    val delayBetweenMs: Long = 0L
+    val delayBetweenMs: Long = 0L,
+    /** When enabled, include the time spent running the chain in the interval. */
+    val fixedInterval: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.REPEAT
+    internal fun pauseAfter(elapsedMs: Long): Long =
+        if (fixedInterval) (delayBetweenMs.coerceAtLeast(0) - elapsedMs.coerceAtLeast(0)).coerceAtLeast(0)
+        else delayBetweenMs
 }
 
 /**
@@ -356,7 +368,8 @@ data class InputNode(
     val targetElementId: String? = null,
     val recordedField: RecordedSelector? = null,
     val ifMissing: MissingTargetCondition? = null,
-    val replaceSearchQuery: String? = null
+    val replaceSearchQuery: String? = null,
+    val appendOnNewLine: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.INPUT
 }
@@ -369,7 +382,7 @@ fun FlowNode.configurationWarning(): String? {
         is LaunchAppNode -> if (appPackageName.isBlank()) "No app selected" else null
         is ScreenMLNode -> if (recordedTextSource == null && recordedSelector == null && automationStepsJson.isBlank()) "No screen elements captured" else null
         is VisualTriggerNode -> if (visionPresetJson.isBlank() && templateImagePath.isBlank()) "No image template captured" else null
-        is GestureNode -> if (recordedSwipe == null && recordedActionsJson.isBlank()) "No gesture recorded" else null
+        is GestureNode -> if (recordedBackPackage == null && recordedSwipe == null && recordedActionsJson.isBlank()) "No gesture recorded" else null
         is InputNode -> {
             val source = inputSource
             if (source is InputSource.Static && source.text.isBlank()) "No input text provided" else null
@@ -382,7 +395,7 @@ fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null
     (this is VisualTriggerNode && (recordedImage != null || assistedPackage != null))
 
 internal fun FlowNode.isRecordedInteraction() = isRecordedTap() || (this is InputNode && recordedField != null) ||
-    (this is ScreenMLNode && recordedTextSource != null) || (this is GestureNode && recordedSwipe != null) ||
+    (this is ScreenMLNode && recordedTextSource != null) || (this is GestureNode && (recordedSwipe != null || recordedBackPackage != null)) ||
     (this is LaunchAppNode && awaitRecordedWindow) || (this is ClipboardNode && requireCurrentText)
 
 internal val FlowNode.conditionTarget: String?
@@ -413,4 +426,30 @@ internal val FlowNode.missingTargetCondition: MissingTargetCondition?
     }
 
 fun FlowNode.isConfigured(): Boolean = configurationWarning() == null
+
+/** List and editor must reject the same incomplete graphs before requesting capture. */
+internal fun FlowGraph.validationErrors(): List<String> {
+    if (findStartNode() == null) return listOf("Flow is missing a Start node.")
+    val reachable = reachableNodes()
+    if (reachable.size <= 1) return listOf("Add and connect at least one step after Start.")
+    return reachable.mapNotNull { node ->
+        node.configurationWarning()?.let { "${node.label} — $it." }
+    } + branchWarnings()
+}
+
+/** Stop walking each incoming path at its nearest launch. A merge can have multiple apps. */
+internal fun FlowGraph.appAt(endpoint: String): String? {
+    val seen = mutableSetOf<String>()
+    val apps = mutableSetOf<String?>()
+    fun visit(id: String) {
+        if (!seen.add(id)) return
+        when (val node = nodeById(id)) {
+            is StartNode -> apps.add(node.appPackageName)
+            is LaunchAppNode -> apps.add(node.appPackageName)
+            else -> incomingSteps(id).forEach { visit(it.fromNodeId) }
+        }
+    }
+    visit(endpoint)
+    return apps.singleOrNull()
+}
 
