@@ -98,6 +98,48 @@ public class RecorderFixtureActivity extends Activity {
             return;
         }
         counter.setText("Taps 0");
+        if (config.getInt("count", 1) == -7) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            for (String label : new String[]{"Home", "Search", "Voice search", "Opening", "Instrumental",
+                    "Track 3", "Bookmarks", "Alex Work", "Alex Gym", "Send"}) {
+                addControl(layout, label, () -> counter.setText("Taps " + ++taps));
+            }
+            if (getIntent().getBooleanExtra("sameTitle", false)) {
+                ((Button) layout.getChildAt(3)).setBackgroundColor(Color.RED);
+                ((Button) layout.getChildAt(4)).setText("Opening");
+            }
+            addControl(layout, "Reorder", () -> {
+                Button a = (Button) layout.getChildAt(3);
+                Button b = (Button) layout.getChildAt(4);
+                CharSequence previous = a.getText();
+                a.setText(b.getText());
+                b.setText(previous);
+            });
+            EditText input = new EditText(this);
+            input.setHint("Search");
+            input.setSingleLine();
+            if (getIntent().getBooleanExtra("filled", false)) input.setText("Synthetic existing draft");
+            layout.addView(input);
+            layout.addView(counter);
+            setContentView(layout);
+            return;
+        }
+        if (config.getInt("count", 1) == -6) {
+            android.widget.ScrollView list = new android.widget.ScrollView(this);
+            LinearLayout rows = new LinearLayout(this);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            int screen = getResources().getDisplayMetrics().heightPixels;
+            rows.addView(new android.view.View(this), -1, screen / 3);
+            addBookmark(rows, counter);
+            rows.addView(new android.view.View(this), -1, screen * 2);
+            list.addView(rows);
+            addControl(layout, "Move list", () -> list.scrollBy(0, screen / 8));
+            addControl(layout, "Hide bookmark", () -> list.scrollTo(0, screen));
+            layout.addView(counter);
+            layout.addView(list);
+            setContentView(layout);
+            return;
+        }
         if (config.getInt("count", 1) == -5) {
             showSwipeFixture(layout, counter, 2, true);
             return;

@@ -68,7 +68,8 @@ internal fun RecorderRequest.checkedPlan(): RecorderRequest {
 internal fun RecorderRequest.checkInstructions(prompt: String): RecorderRequest {
     val actions = prompt.replace(quotedText, " literal ")
     fun mentions(verbs: String) = Regex("""(?i)\b(?:$verbs)\b""").containsMatchIn(actions)
-    val taps = targets + steps.filter { it.action == GuideAction.TAP }.map { it.value }
+    val taps = RecorderScope.controls(targets, steps)
+    RecorderScope.check(prompt, taps)
     for (verb in listOf("send", "install", "start", "play", "submit", "delete", "scroll", "swipe")) {
         if (actions.hasProhibition(verb)) {
             require(taps.none { Regex("""(?i)\b$verb\b""").containsMatchIn(it) }) {

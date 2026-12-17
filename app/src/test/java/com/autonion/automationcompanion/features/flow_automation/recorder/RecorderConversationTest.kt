@@ -65,10 +65,12 @@ class RecorderConversationTest {
     }
 
     @Test fun pickersAndConditionsAreExplicit() {
-        for (answer in listOf("Use an image instead", "Let me select it as an image.", "I want to pick that image again.", "Visual Trigger"))
+        for (answer in listOf("Use an image instead", "Let me select it as an image.", "I want to pick that image again.", "Visual Trigger", "Image Match"))
             assertEquals(answer, ReplyKind.IMAGE, ConversationReplies.local(answer, finding).kind)
-        for (answer in listOf("Show me", "Let me show you.", "Let me pick the chat myself.", "Screen Understanding"))
-            assertEquals(answer, ReplyKind.PICK, ConversationReplies.local(answer, finding).kind)
+        for (answer in listOf("Show me", "Let me show you.", "Let me pick the chat myself.", "Let me select"))
+            assertEquals(answer, RecorderReply(ReplyKind.PICK), ConversationReplies.local(answer, finding))
+        for (answer in listOf("Screen Understanding", "Use a UI element instead"))
+            assertEquals(answer, RecorderReply(ReplyKind.PICK, "element"), ConversationReplies.local(answer, finding))
         val rule = "If image is missing, swipe down for every 3 seconds"
         assertEquals(RecorderReply(ReplyKind.CONDITION, rule), ConversationReplies.local(rule, finding))
         assertEquals(ReplyKind.CONDITION, ConversationReplies.local("On image not found, open Notes.", finding).kind)

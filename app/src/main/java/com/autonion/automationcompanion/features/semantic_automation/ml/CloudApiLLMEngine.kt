@@ -116,6 +116,22 @@ enum class CloudApiConnectionStatus {
     ERROR
 }
 
+/** Per-request metadata only. A failed call never exposes the provider's response body. */
+enum class CloudChatIssue {
+    CREDIT, RATE_LIMIT, AUTH, TIMEOUT, EMPTY, MALFORMED, BUSY, UNAVAILABLE;
+
+    companion object {
+        fun fromStatus(code: Int) = when (code) {
+            402 -> CREDIT
+            429 -> RATE_LIMIT
+            401, 403 -> AUTH
+            408, 504 -> TIMEOUT
+            503 -> BUSY
+            else -> UNAVAILABLE
+        }
+    }
+}
+
 // ─── Engine ──────────────────────────────────────────────────
 
 /**
@@ -351,9 +367,11 @@ class CloudApiLLMEngine private constructor(
         userPrompt: String,
         destination: String = baseUrl,
         selectedModel: String = modelName,
-        maxTokens: Int = 512
+        maxTokens: Int = 512,
+        onIssue: ((CloudChatIssue, String?) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         sendChatRequest(
+            onIssue = onIssue,
             systemPrompt = "$systemPrompt\n\nReturn only valid JSON. Do not return markdown or comments outside the JSON object.",
             userPrompt = userPrompt,
             jsonMode = true,
@@ -468,6 +486,7 @@ class CloudApiLLMEngine private constructor(
         jsonMode: Boolean,
         maxTokens: Int,
         temperature: Double,
+        onIssue: ((CloudChatIssue, String?) -> Unit)? = null,
         destination: String = baseUrl,
         selectedModel: String = modelName
     ): String? = withContext(Dispatchers.IO) {
@@ -519,7 +538,7 @@ class CloudApiLLMEngine private constructor(
             if (!response.isSuccessful) {
                 Log.e(TAG, "API error in ${elapsed}ms: HTTP ${response.code}")
 
-                // Auto-disconnect on auth errors
+                onIssue?.invoke(CloudChatIssue.fromStatus(response.code), response.header("Retry-After"))
                 if (response.code == 401 || response.code == 403) {
                     _connectionStatus.value = CloudApiConnectionStatus.ERROR
                     _errorMessage.value = "Authentication failed — check your API key"
@@ -541,18 +560,23 @@ class CloudApiLLMEngine private constructor(
 
             Log.d(TAG, "Cloud API response in ${elapsed}ms (prompt=$promptTokens, completion=$completionTokens)")
 
-            if (content.isBlank()) null else content
+            if (content.isBlank() || content == "null") {
+                onIssue?.invoke(CloudChatIssue.EMPTY, null)
+                null
+            } else content
         } catch (e: java.net.ConnectException) {
             Log.e(TAG, "Cloud API unreachable", e)
             _connectionStatus.value = CloudApiConnectionStatus.ERROR
             _errorMessage.value = "Cannot reach API server"
             null
         } catch (e: java.net.SocketTimeoutException) {
+            onIssue?.invoke(CloudChatIssue.TIMEOUT, null)
             Log.e(TAG, "Cloud API timeout", e)
             _errorMessage.value = "Request timed out"
             null
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is org.json.JSONException) onIssue?.invoke(CloudChatIssue.MALFORMED, null)
             Log.e(TAG, "Cloud API request failed: ${e.javaClass.simpleName}")
             null
         }

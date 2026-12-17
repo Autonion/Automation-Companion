@@ -24,6 +24,11 @@ internal class ConversationPanel(
     private val session = RecorderSession(initial) { selected, explicit, system, input ->
         selected.reply(context, system, input, sessionChoice = explicit)
     }
+    init {
+        if (initial != RecorderModel.selected(context)) {
+            session.confirmSwitch(initial, RecorderModel.configured(context, initial.mode))
+        }
+    }
     val model get() = session.model
     val assistant get() = session.assistant
     var editing = false
@@ -33,6 +38,11 @@ internal class ConversationPanel(
     private var proposed: RecorderModel? = null
     private var changeFailed = false
     private var draft = ""
+    private var retry = false
+    fun restoreReply(value: String) {
+        draft = value
+        retry = true
+    }
     private var input: EditText? = null
     private var secondary = emptyList<View>()
     private var open = false
@@ -169,6 +179,7 @@ internal class ConversationPanel(
             if (value.isEmpty()) { edit(); return }
             if (value.length > 2000) { field.error = "Use up to 2,000 characters."; return }
             closeKeyboard()
+            retry = false
             field.setText("")
             resize()
             submit(value)
@@ -177,8 +188,9 @@ internal class ConversationPanel(
             if (id != EditorInfo.IME_ACTION_SEND) false else { send(); true }
         }
         row.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(textButton("Reply", ::send))
+        row.addView(textButton(if (retry) "Retry" else "Reply", ::send))
         panel.addView(row)
+        if (retry) panel.addView(textButton("Switch assistant", ::startSwitch))
         val start = panel.childCount
         showTools()
         extras.forEach { panel.addView(it) }

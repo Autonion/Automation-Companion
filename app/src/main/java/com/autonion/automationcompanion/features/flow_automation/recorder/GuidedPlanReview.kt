@@ -7,6 +7,7 @@ import android.graphics.Rect
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.InputExecutor
 import com.autonion.automationcompanion.features.flow_automation.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -96,13 +97,13 @@ internal class GuidedPlanReview(
             val hit = if (exact.isNotEmpty()) exact.singleOrNull()?.id else assistant.locate(step.value, options)
                 ?.takeIf { options[it].supportsName(step.value) }
             RecorderWindow.verify(pkg(), snapshot.stamp)
-            chosen = hit?.let(ranked::get)
+            chosen = hit?.let(ranked::get)?.takeIf { RecorderScope.maySuggest(step.value, it.selector.title) }
         }
     }
 
     val proposedControl get() = chosen
     val canUseImage get() = !complete && !pending && (prerequisite || tapping || selectingField || step.action == GuideAction.IMAGE)
-    val prefersImage get() = canUseImage && (step.action == GuideAction.IMAGE || controls.isEmpty())
+    val prefersImage get() = canUseImage && !prerequisite && step.action == GuideAction.IMAGE
     val canEditQuery get() = !complete && !pending && step.action == GuideAction.QUERY
     val canEditText get() = !complete && !pending && !prerequisite && step.action == GuideAction.INPUT_TEXT
     val replyStep get() = if (complete) "finished" else step.action.name.lowercase()
@@ -127,6 +128,31 @@ internal class GuidedPlanReview(
     }
 
     val proposedBounds get() = chosen?.bounds ?: text?.bounds
+    val proposalWindowId get() = scan?.stamp?.id?.takeIf { hasProposal }
+
+    /** Rebind only the user's selection. Never run ranking or choose a nearby result on scroll. */
+    suspend fun followSelection(): Boolean {
+        val previous = scan ?: return false
+        val control = chosen
+        val readingText = text
+        val source = readingText?.let(previous::sourceFor)
+        // A later scroll can supersede this scan. Keep the original selection until it settles.
+        val fresh = try {
+            RecorderWindow.reviewedScan(pkg(), previous.stamp, readText = readingText != null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            clearChoices()
+            throw e
+        }
+        updatePicker(fresh)
+        if (control != null) {
+            chosen = if (selectingField) fresh.field(control.selector)
+                else fresh.matchingControls(control.selector).singleOrNull()
+        }
+        if (source != null) text = fresh.textAt(source)?.takeIf { it.text == readingText.text }
+        return hasProposal
+    }
 
     suspend fun restoreSelection() {
         if (complete || savedTap != null) return
@@ -193,7 +219,7 @@ internal class GuidedPlanReview(
 
     fun draw(label: (String) -> Unit, button: (String, suspend () -> Unit) -> Unit,
              primary: (String, suspend () -> Unit) -> Unit, image: (RecorderControl?, WindowStamp?) -> Unit,
-             condition: (String, suspend (AssistedBranch) -> Unit) -> Unit) {
+             chooseTarget: () -> Unit, condition: (String, suspend (AssistedBranch) -> Unit) -> Unit) {
         savedTap?.let { (node, _) ->
             label(if (attempted) service.getString(R.string.flow_recorder_this_step_is_saved_check_the) else service.getString(R.string.flow_recorder_step_saved))
             val action = when (node) {
@@ -242,10 +268,14 @@ internal class GuidedPlanReview(
                 if (!prerequisite && input && (step.action !in setOf(GuideAction.INPUT_VALUE, GuideAction.APPEND_VALUE) || preview.contains(key)))
                     button(service.getString(R.string.flow_recorder_save_and_enter_text_now)) { confirmControl(selected, testInput = true) }
             } else {
-                label(if (rejected.isEmpty() && rejectedSources.isEmpty()) service.getString(R.string.flow_recorder_select_the_target_in_screen_understanding)
-                    else service.getString(R.string.flow_recorder_i_couldnt_verify_another_match_show))
+                label(when {
+                    rejected.isNotEmpty() || rejectedSources.isNotEmpty() ->
+                        service.getString(R.string.flow_recorder_i_couldnt_verify_another_match_show)
+                    canUseImage -> "Show me the target to use for this step."
+                    else -> service.getString(R.string.flow_recorder_select_the_target_in_screen_understanding)
+                })
             }
-            if (!hasProposal && !prefersImage) primary("Show me") { selectOnScreen() }
+            if (!hasProposal) chooseTarget()
             else button(service.getString(R.string.flow_recorder_select_in_screen_understanding)) { selectOnScreen() }
             if (prerequisite || tapping || selectingField) image(chosen, scan?.stamp)
             button(service.getString(R.string.flow_recorder_check_this_screen)) { inspect() }
@@ -264,25 +294,30 @@ internal class GuidedPlanReview(
     val canPickElement get() = !complete && (prerequisite || selectingField || tapping || reading)
 
     suspend fun selectOnScreen() {
-        val old = requireNotNull(scan) { "Check this screen first." }
         val read = !prerequisite && reading
+        val old = RecorderWindow.scan(pkg(), readText = read)
+        updatePicker(old)
         val candidates = if (read) texts.map { it.text to it.bounds } else controls.map { it.selector.title to it.bounds }
         val choice = pick(old.stamp, candidates)
         val source = if (read) (choice?.let(texts::get) ?: text)?.let(old::sourceFor) else null
         val selector = if (!read) (choice?.let(controls::get) ?: chosen)?.selector else null
         val fresh = RecorderWindow.scan(pkg(), readText = read)
+        updatePicker(fresh)
+        text = source?.let { requireNotNull(fresh.textAt(it)) { "Selected text changed. Check again." } }
+        chosen = selector?.let {
+            val hit = if (!prerequisite && (input || querying)) fresh.field(it)
+                else fresh.matchingControls(it).singleOrNull()
+            requireNotNull(hit) { "Selected control changed. Check again." }
+        }
+    }
+
+    private fun updatePicker(fresh: RecorderSnapshot) {
         scan = fresh
         texts = fresh.texts
         controls = when {
             selectingField -> fresh.fields
             pickingResult -> fresh.controls.filterNot { it.isTextField || it.selector.isSearchChrome() }
             else -> fresh.controls
-        }
-        text = source?.let { requireNotNull(fresh.textAt(it)) { "Selected text changed. Check again." } }
-        chosen = selector?.let {
-            val hit = if (!prerequisite && (input || querying)) fresh.field(it)
-                else fresh.matchingControls(it).singleOrNull()
-            requireNotNull(hit) { "Selected control changed. Check again." }
         }
     }
 

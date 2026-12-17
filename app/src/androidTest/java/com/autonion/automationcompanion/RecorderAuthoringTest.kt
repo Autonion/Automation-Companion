@@ -160,8 +160,19 @@ class RecorderAuthoringTest {
         press("Reply")
     }
 
+    private fun assertTargetFormats() {
+        await("Expected both recording formats before opening an editor") {
+            val options = nodes().map { it.text?.toString() }
+            "Screen Understanding" in options && "Image Match" in options
+        }
+    }
+
     private fun pickElement(title: String, button: String) {
         press(button)
+        if (button == "Show me" || button == "Show me where it is") {
+            assertTargetFormats()
+            press("Screen Understanding")
+        }
         await("Screen Understanding did not open") { nodes().any { it.contentDescription == "Captured screen" } }
         ui.waitForIdle(600, 4000)
         val target = android.graphics.Rect()
@@ -820,6 +831,35 @@ class RecorderAuthoringTest {
         } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
     }
 
+    @Test fun clarificationKeepsPromptAndReviewsOnlyTheRequestedScope() {
+        assumeTrue(Build.MODEL.contains("sdk", true))
+        val original = RecorderModel.selected(context)
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        val prompt = "clean up those old downloads"
+        androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", prompt)).use {
+            press("Ask assistant")
+            await("Missing scoped file question") {
+                nodes().any { it.text?.startsWith("Which files should count") == true }
+            }
+            val selection = "PDF files older than 30 days"
+            await("Could not answer the clarification") {
+                val fields = nodes().filter { it.packageName == context.packageName && it.isEditable }
+                fields.size == 2 && fields.first().text?.toString() == prompt &&
+                    fields.last().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, selection)
+                    })
+            }
+            press("Review answer")
+            await("The location review did not preserve the scope") {
+                nodes().any { it.text?.contains(selection) == true && it.text?.contains("No files") == true }
+            }
+            assertFalse(nodes().any { it.text?.contains("Select all") == true })
+            assertEquals(original, RecorderModel.selected(context))
+        }
+    }
+
     @Test fun switchingAssistantPreservesRetryQuestionAndAppDefault() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("guidedBackend") == "ollama")
@@ -900,8 +940,9 @@ class RecorderAuthoringTest {
             press("Show assistant controls")
             await("Missing compact reply field") { nodes().any { it.text?.toString() == "Reply" } }
             assertFalse(nodes().any { it.text?.toString() == "Choose a Flow Builder node" })
-            enterReply("Use an image instead")
-            press("Reply")
+            replyToRecorder("Let me select")
+            assertTargetFormats()
+            press("Image Match")
             consent()
             press("Save")
             val prompt = "If image is missing, swipe down for every 3 seconds"
@@ -945,20 +986,152 @@ class RecorderAuthoringTest {
             assertEquals(3000L, repeat.delayBetweenMs)
             assertTrue(repeat.fixedInterval)
             assertEquals("down", graph.nodes.filterIsInstance<GestureNode>().single().recordedSwipe?.direction)
-            var task = -1
-            scenario.onActivity { task = it.taskId }
-            context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -5))
-            await("Expected a blank scroll fixture") { nodes().any { it.text?.toString() == "Swipes 0" } }
-            context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
-            press("Run")
-            consent()
-            await("The image was not tapped after two swipes", 30000) {
-                nodes().any { it.text?.toString() == "Taps 1" }
-            }
-            val timing = nodes().mapNotNull { it.text?.toString() }.single { it.startsWith("Swipes 2 interval ") }
+            val timing = replayWithMovingImage(scenario)
             android.util.Log.i("RecorderAuthoringTest", "$timing ms")
             assertTrue(timing, timing.substringAfterLast(' ').toLong() in 2900L..5000L)
+        } finally {
+            scenario.close()
+            id?.let { repo.clearDraft(it); if (repo.load(it) != null) repo.delete(it) }
+            openFixture()
+        }
+    }
+
+    private fun replayWithMovingImage(scenario: androidx.test.core.app.ActivityScenario<SemanticAutomationActivity>): String {
+        var task = -1
+        scenario.onActivity { task = it.taskId }
+        context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -5))
+        await("Expected a blank scroll fixture") { nodes().any { it.text?.toString() == "Swipes 0" } }
+        context.getSystemService(android.app.ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == task }.moveToFront()
+        press("Run")
+        consent()
+        await("The image was not tapped after two swipes", 30000) {
+            nodes().any { it.text?.toString() == "Taps 1" }
+        }
+        return nodes().mapNotNull { it.text?.toString() }.single { it.startsWith("Swipes 2 interval ") }
+    }
+
+    @Test fun highlightedTargetFollowsScrollAndClearsOffscreen() {
+        assumeTrue(Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guided") == "true")
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        val pkg = inst.context.packageName
+        context.startActivity(Intent().setClassName(pkg, RecorderFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -6))
+        fun bookmark() = nodes().firstOrNull {
+            it.packageName == pkg && it.text?.toString().equals("Bookmarks", true) && it.isVisibleToUser
+        }?.let { android.graphics.Rect().also(it::getBoundsInScreen) }
+        fun outlined(rect: android.graphics.Rect): Boolean {
+            val shot = ui.takeScreenshot() ?: return false
+            try {
+                return (rect.top..rect.top + 12).any { y ->
+                    val pixel = shot.getPixel(rect.centerX(), y)
+                    android.graphics.Color.red(pixel) < 50 && android.graphics.Color.green(pixel) > 210 &&
+                        android.graphics.Color.blue(pixel) > 210
+                }
+            } finally { shot.recycle() }
+        }
+        await("Scroll fixture missing") { bookmark() != null }
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Recorder fixture and tap Bookmarks."))
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
+            awaitModel("No bookmark proposal") { nodes().any { it.text?.startsWith("I found") == true } }
+            id = requireNotNull(repo.latestDraft()).id
+            press("Show assistant controls")
+            replyToRecorder("Let me show you")
+            assertTargetFormats()
+            press("Cancel")
+            pickElement("Bookmarks", "Show me where it is")
+            await("Picker did not return to the fixture") {
+                nodes().any { it.text?.toString() == "Save and tap" } && bookmark()?.left?.let { it >= 0 } == true
+            }
+            ui.waitForIdle(400, 3000)
+            val before = requireNotNull(bookmark())
+            await("No border on initial target") { outlined(before) }
+            press("Move list", targetPackage = pkg)
+            await("Target did not move") { bookmark()?.let { it.top < before.top } == true }
+            val after = requireNotNull(bookmark())
+            await("Border did not follow the same control") { outlined(after) && !outlined(before) }
+            replyToRecorder("Let me select")
+            assertTargetFormats()
+            press("Move list", targetPackage = pkg)
+            await("Second scroll did not move the target") { bookmark()?.let { it.top < after.top } == true }
+            val movedAgain = requireNotNull(bookmark())
+            press("Cancel")
+            await("Cancel restored a stale border") { outlined(movedAgain) && !outlined(after) }
+            press("Hide bookmark", targetPackage = pkg)
+            await("Offscreen control still offered") {
+                nodes().any { it.text?.startsWith("That target is no longer") == true }
+            }
+            assertFalse(outlined(movedAgain))
+            assertFalse(nodes().any { it.text?.toString() == "Save and tap" })
+            assertEquals(1, repo.draft(id)!!.nodes.size)
+            press("Stop and review recording")
+        } finally {
+            scenario.close()
+            id?.let(repo::clearDraft)
+            openFixture()
+        }
+    }
+
+    @Test fun reviewScrollUntilFoundThenTapOnce() = reviewScrollCondition(savedImage = false)
+
+    @Test fun replayScrollUntilFoundOnSavedImage() = reviewScrollCondition(savedImage = true)
+
+    private fun reviewScrollCondition(savedImage: Boolean) {
+        assumeTrue(Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guided") == "true")
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        openFixture()
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Recorder fixture and tap Bookmarks."))
+        var id: String? = null
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
+            awaitModel("No proposal") { nodes().any { it.text?.startsWith("I found") == true } }
+            id = requireNotNull(repo.latestDraft()).id
+            if (savedImage) {
+                press("Image · Visual Trigger")
+                consent()
+                press("Save")
+                await("Expected a saved image") { repo.draft(id)?.nodes?.any { it is VisualTriggerNode } == true }
+            }
+            press("Add condition")
+            val ambiguous = "If missing, swipe up. Otherwise tap Continue."
+            enterReply(ambiguous)
+            press("Review condition")
+            await("Expected an inline error and editable condition") {
+                val tree = nodes()
+                tree.any { it.text?.startsWith("This has more than one outcome") == true } &&
+                    tree.any { it.isEditable && it.isEnabled && it.text?.toString() == ambiguous }
+            }
+            enterReply("if it's missing, scroll down until found and then tap if found")
+            press("Review condition")
+            await("Review did not explain the tap") {
+                nodes().any { it.text?.contains("until found or stopped. Tap the target once when found") == true }
+            }
+            assertEquals(if (savedImage) 2 else 1, repo.draft(id)!!.nodes.size)
+            press("Yes, save condition")
+            await("Missing retry graph") { repo.draft(id)?.nodes?.size == 3 }
+            val draft = requireNotNull(repo.draft(id))
+            val target = if (savedImage) draft.nodes.filterIsInstance<VisualTriggerNode>().single()
+                else draft.nodes.filterIsInstance<ScreenMLNode>().single()
+            val swipe = draft.nodes.filterIsInstance<GestureNode>().single()
+            assertEquals(swipe.id, draft.failureEdge(target.id)?.toNodeId)
+            assertEquals(target.id, draft.outgoingEdges(swipe.id).single().toNodeId)
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            press("Finish · review graph")
+            if (savedImage) {
+                press("Save", prefix = true)
+                await("Flow was not saved") { repo.load(id) != null }
+                replayWithMovingImage(scenario)
+            }
         } finally {
             scenario.close()
             id?.let { repo.clearDraft(it); if (repo.load(it) != null) repo.delete(it) }
@@ -1035,6 +1208,8 @@ class RecorderAuthoringTest {
                 "No public video with a title and view count was visible."
             }
             press(video)
+            assertTargetFormats()
+            press("Screen Understanding")
             press("UI element · preview")
             press("Save only")
             press("Finish · review graph")
@@ -1139,6 +1314,13 @@ class RecorderAuthoringTest {
             }
             if (imageResult) press("Preview text entry")
             press("Save, search and find results")
+            if (!imageResult) {
+                replyToRecorder("One Piece - Instrumental")
+                assertTargetFormats()
+                press("Screen Understanding")
+                await("Selected result not proposed") { nodes().any { it.text?.toString() == "Save and tap" } }
+                press("Cancel selection")
+            }
             pickElement("One Piece - Instrumental", if (imageResult) "Select in Screen Understanding" else "Show me")
             press("More")
             await("Expected the save and correction choices for the selected result") {

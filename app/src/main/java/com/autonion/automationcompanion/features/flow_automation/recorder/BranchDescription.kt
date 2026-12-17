@@ -1,8 +1,17 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import com.autonion.automationcompanion.features.flow_automation.model.*
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionAction
+import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.Json
+
+internal class MissingSwipeDirection(val count: Int, val interval: Int?) :
+    IllegalArgumentException("Which way should I swipe? I’ll retry at most $count times and stop when found.") {
+    fun choose(direction: String) = BranchDescription(BranchWhen.MISSING, "SWIPE", direction,
+        recheck = true, attempts = count, intervalSeconds = interval).validated()
+}
 
 @Serializable
 internal data class BranchDescription(
@@ -10,24 +19,31 @@ internal data class BranchDescription(
     val recheck: Boolean = false, val attempts: Int? = null, val backAfterLimit: Boolean = false,
     // Derived from the user's words, never supplied by the model.
     @Transient val intervalSeconds: Int? = null,
-    @Transient val needsRetryCount: Boolean = false
+    @Transient val needsRetryCount: Boolean = false,
+    @Transient val tapWhenFound: Boolean = false
 ) {
     companion object {
         private val missingApp = Regex("""(?:on|if|when) (?:the )?(?:it|image|element|target|control)(?: is|[’']s)? (?:not found|missing)[, ]+(?:then )?(?:open|launch) (.+)""", RegexOption.IGNORE_CASE)
         private val missingPrefix = Regex(
-            """^(?:on|if|when) (?:(?:the )?(?:it|image|element|target|control|button|result)(?: is)? )?(?:not found|missing|isn't there)[, ]+(?:then )?""")
+            """^(?:on|if|when) (?:(?:the )?(?:it|image|element|target|control|button|result)(?: is)? )?(?:not found|missing|gone|isn't there)[, ]+(?:then )?""")
         private val recovery = Regex(
-            """(?:(?:swipe|scroll) (up|down|left|right)(?: (?:for )?every \d+ seconds?)?|wait (\d+) seconds?|(?:keep checking|check|recheck|retry) every (\d+) seconds?|retry|recheck)(?:[, ]+(?:and |then )?(?:check again|look again|retry|recheck))?(?:[., ]+(?:(?:retry|for) )?(?:(?:at most|up to) )?\d+ times?)?""")
+            """(?:(?:swipe|scroll) (up|down|left|right)(?: (?:for )?every \d+ seconds?)?|(?:just )?(?:wait|pause)(?: for)? (\d+) seconds?|(?:keep checking|check|recheck|retry) every (\d+) seconds?|retry|recheck)(?:[, ]+(?:and |then )?(?:check again|look again|retry|recheck))?(?:[., ]+(?:(?:retry|for) )?(?:(?:at most|up to) )?\d+ times?)?""")
         private val interval = Regex("""\bevery (\d+) seconds?\b""")
-        private val unbounded = Regex("""\b(?:until (?:you find it|found|(?:it|the (?:image|target|element)) (?:is found|appears)|(?:manually )?stopped|i stop(?: it)?)|forever|indefinitely|without (?:a )?limit)$""")
+        private val unbounded = Regex("""\b(?:(?:until|till) (?:you (?:find|see) it|found(?: or stopped)?|(?:it|the (?:image|target|element)) (?:is found|appears|shows up)|(?:manually )?stopped|i stop(?: it)?)|forever|indefinitely|without (?:a )?limit)$""")
         private val recheckWords = Regex("""\b(?:retry|recheck|check again|look again|try again|keep checking|check every)\b""")
         private val countWords = Regex("""\b(\d+) times?\b""")
+        // A closing reference to the same target describes the tap already on the graph.
+        // Only remove it after recognizing a complete missing-target retry instruction.
+        private const val target = "(?:it|the (?:image|target|element|button))"
+        private const val found = "(?:$target (?:is )?)?found"
+        private val sameTargetTap = Regex(
+            """(?: ?[,.;] ?| )(?:and )?(?:then )?(?:tap|click)(?: (?:on )?$target)?(?: (?:if|when|once) $found)?$""")
         private val multipleConditions = Regex("""(?i)\b(?:if|when|unless)\b""")
         private fun normalize(description: String) = description.lowercase().trim().trimEnd('.')
             .replace('’', '\'').replace(Regex("""\bit's\b"""), "it is")
-            .replace(Regex("""\bonce\b"""), "1 time").replace(Regex("""\btwice\b"""), "2 times")
-            .replace(Regex("""(?<=\d)\s*(?:s|secs?)\b"""), " seconds")
             .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""\b(?:just )?once\b(?! $found)"""), "1 time").replace(Regex("""\btwice\b"""), "2 times")
+            .replace(Regex("""(?<=\d)\s*(?:s|secs?)\b"""), " seconds")
             .replace(Regex("""\b[a-z]+(?= (?:seconds?|times?)\b)""")) { numberText(it.value) }
 
         private val missingSearch = Regex(
@@ -40,12 +56,18 @@ internal data class BranchDescription(
 
         fun common(description: String): BranchDescription? {
             val phrase = description.trim().trimEnd('.')
+            val normalized = normalize(phrase)
             Regex("""try (\d+) swipes?(?: (up|down|left|right))?[.,] if it still isn't there,? go back and stop""")
-                .matchEntire(normalize(phrase).replace(Regex("""\b[a-z]+(?= swipes?\b)""")) { numberText(it.value) })?.let {
+                .matchEntire(normalized.replace(Regex("""\b[a-z]+(?= swipes?\b)""")) { numberText(it.value) })?.let {
                     val count = requireNotNull(it.groupValues[1].toIntOrNull()) { "Enter a positive swipe count." }
                     return BranchDescription(BranchWhen.MISSING, "SWIPE", it.groupValues[2].ifEmpty { "up" },
                         recheck = true, attempts = count, backAfterLimit = true).validated()
                 }
+            val beforeTap = normalized.replaceFirst(sameTargetTap, "")
+            if (beforeTap != normalized && missingPrefix.containsMatchIn(beforeTap)) {
+                val rule = recoveryRule(beforeTap)
+                if (rule?.action == "SWIPE" && rule.recheck) return rule.copy(tapWhenFound = true)
+            }
             val instructions = phrase.replace(quotedText, " literal ")
             require(multipleConditions.findAll(instructions).count() <= 1 &&
                 !Regex("""(?i)\b(?:otherwise|else|unless)\b""").containsMatchIn(instructions)) {
@@ -65,15 +87,30 @@ internal data class BranchDescription(
             missingApp.matchEntire(phrase)?.let {
                 return BranchDescription(BranchWhen.MISSING, "OPEN_APP", it.groupValues[1].trim()).validated()
             }
-            val normalized = normalize(phrase)
+            return recoveryRule(normalized)
+        }
+
+        private fun recoveryRule(normalized: String): BranchDescription? {
             val body = normalized.replaceFirst(missingPrefix, "")
             if (body == normalized && !body.startsWith("keep checking") && !body.startsWith("retry") &&
                 !interval.containsMatchIn(body)) return null
+            // A cap takes precedence over the early-exit condition. Never infer a swipe direction.
+            val bounded = Regex("""(?:keep )?(?:swiping|scrolling|scroll|swipe)(?: (up|down|left|right))?(?: every (\d+) seconds?)? (?:until|till) (?:found|you (?:find|see) it|it (?:appears|shows up)),? (?:but )?(?:only|at most|up to) (\d+) times?""").matchEntire(body)
+            if (bounded != null) {
+                val (direction, seconds, limit) = bounded.destructured
+                val count = requireNotNull(limit.toIntOrNull()?.takeIf { it > 0 }) { "Enter a positive retry count." }
+                val intervalSec = seconds.takeIf { it.isNotBlank() }?.let {
+                    requireNotNull(it.toIntOrNull()?.takeIf { n -> n in 1..86400 }) { "Enter an interval of 1–86400 seconds." }
+                }
+                if (direction.isEmpty()) throw MissingSwipeDirection(count, intervalSec)
+                return BranchDescription(BranchWhen.MISSING, "SWIPE", direction, recheck = true,
+                    attempts = count, intervalSeconds = intervalSec).validated()
+            }
             val match = recovery.matchEntire(body.replace(unbounded, "").trimEnd(' ', ',')) ?: return null
             val direction = match.groupValues[1]
             val seconds = match.groups[2]?.value ?: match.groups[3]?.value ?: "1"
             return BranchDescription(BranchWhen.MISSING, if (direction.isEmpty()) "WAIT" else "SWIPE",
-                direction.ifEmpty { seconds }).validatedFor(phrase)
+                direction.ifEmpty { seconds }).validatedFor(normalized)
         }
     }
 
@@ -116,7 +153,27 @@ internal data class BranchDescription(
     fun withRetries(count: Int?): BranchDescription {
         require(count == null || count >= 0)
         return copy(recheck = count != 0, attempts = count?.takeIf { it > 0 },
-            intervalSeconds = intervalSeconds.takeUnless { count == 0 }, needsRetryCount = false).validated()
+            intervalSeconds = intervalSeconds.takeUnless { count == 0 }, needsRetryCount = false,
+            tapWhenFound = tapWhenFound && count != 0).validated()
+    }
+
+    fun withInterval(seconds: Int): BranchDescription {
+        require(recheck && action in setOf("SWIPE", "WAIT") && !backAfterLimit)
+        return copy(argument = if (action == "WAIT") seconds.toString() else argument,
+            intervalSeconds = seconds, attempts = null, needsRetryCount = true).validated()
+    }
+
+    fun checkSource(node: FlowNode) {
+        if (!tapWhenFound) return
+        val singleTap = when (node) {
+            is ScreenMLNode -> node.recordedSelector != null
+            is VisualTriggerNode -> if (node.visionPresetJson.isBlank()) node.recordedImage != null else {
+                val preset = Json.decodeFromString<VisionPreset>(node.visionPresetJson)
+                preset.regions.singleOrNull()?.action == VisionAction.Click
+            }
+            else -> false
+        }
+        require(singleTap) { "Choose a step that taps a single element or image when found." }
     }
 
     fun toBranch(node: FlowNode, nextStep: FlowNode? = null): AssistedBranch {
@@ -145,6 +202,15 @@ internal data class BranchDescription(
     }
 
     fun describe(node: FlowNode): String {
+        if (tapWhenFound && !needsRetryCount) {
+            val delay = intervalSeconds?.let { if (it == 1) " every second" else " every $it seconds" }.orEmpty()
+            val limit = when (attempts) {
+                null -> "until found or stopped"
+                1 -> "once"
+                else -> "up to $attempts times"
+            }
+            return "If the target is missing, swipe $argument$delay and check again $limit. Tap the target once when found."
+        }
         if (intervalSeconds != null && attempts != 1) {
             val actionText = if (action == "SWIPE") "swipe $argument" else "check again"
             val intervalText = if (intervalSeconds == 1) "every second" else "every $intervalSeconds seconds"

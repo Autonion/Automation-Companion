@@ -228,8 +228,8 @@ internal object RecorderWindow {
     /** Typing into our overlay can change the keyboard generation. Only rebind
      * on the same app window, then require the caller to match the chosen control again. */
     suspend fun reviewedScan(pkg: String, previous: WindowStamp, chatTitle: String? = null,
-                             discoverChat: Boolean = false): RecorderSnapshot {
-        val current = scan(pkg, chatTitle = chatTitle, discoverChat = discoverChat)
+                             discoverChat: Boolean = false, readText: Boolean = false): RecorderSnapshot {
+        val current = scan(pkg, chatTitle = chatTitle, discoverChat = discoverChat, readText = readText)
         if (current.stamp.copy(generation = previous.generation) != previous) throw RecorderWindowChanged()
         return current
     }

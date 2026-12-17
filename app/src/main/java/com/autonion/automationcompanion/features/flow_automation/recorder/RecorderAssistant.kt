@@ -6,12 +6,44 @@ import android.content.Context
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 import com.autonion.automationcompanion.features.semantic_automation.ml.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.File
+
+internal class RecorderReplyFailure(issue: CloudChatIssue) : IllegalStateException(when (issue) {
+    CloudChatIssue.CREDIT -> "The cloud provider needs more credits (402). Check billing or switch assistants."
+    CloudChatIssue.RATE_LIMIT -> "The provider is limiting requests (429). Retry later or switch assistants."
+    CloudChatIssue.AUTH -> "The provider rejected access. Check the API key or switch assistants."
+    CloudChatIssue.TIMEOUT -> "The assistant timed out. Retry or switch assistants."
+    CloudChatIssue.EMPTY -> "The assistant returned an empty answer. Retry or switch assistants."
+    CloudChatIssue.MALFORMED -> "I couldn’t read the assistant’s answer. Retry, switch assistants or choose manually."
+    CloudChatIssue.BUSY -> "The cloud provider is temporarily unavailable (503). Retry later or switch assistants."
+    CloudChatIssue.UNAVAILABLE -> "I couldn’t reach the assistant. Check the connection, retry or switch assistants."
+})
+
+/** Retry only a refused inference request. No phone action or graph change runs in this block. */
+internal suspend fun recorderCloudReply(
+    request: suspend (onIssue: (CloudChatIssue, String?) -> Unit) -> String?
+): String {
+    var issue = CloudChatIssue.UNAVAILABLE
+    var retryAfter: String? = null
+    val report: (CloudChatIssue, String?) -> Unit = { reason, header ->
+        issue = reason
+        retryAfter = header
+    }
+    request(report)?.let { return it }
+    if (issue != CloudChatIssue.BUSY) throw RecorderReplyFailure(issue)
+    // Don't retry early if the provider asks for a longer wait or gives a date.
+    val seconds = retryAfter?.let { it.trim().toLongOrNull()?.takeIf { n -> n in 0..10 }
+        ?: throw RecorderReplyFailure(issue) } ?: 2L
+    delay(seconds.coerceAtLeast(1L) * 1000L)
+    issue = CloudChatIssue.UNAVAILABLE
+    return request(report) ?: throw RecorderReplyFailure(issue)
+}
 
 /** Identifies the destination shown at consent time. Credentials never enter the draft. */
 internal data class RecorderModel(val mode: InferenceMode, val model: String, val endpoint: String) {
@@ -52,7 +84,7 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
         }
         checkSelection()
         val result = withTimeoutOrNull(120_000L) {
-            when (mode) {
+            val answer = when (mode) {
                 InferenceMode.LOCAL_SLM -> PredictorCache.getSLMEngine(context, ModelStorageManager(context))
                     ?.generateChatResponse("$system\n\n$input")
                 InferenceMode.SERVER_LLM -> LocalServerLLMEngine.getInstance(context).let { engine ->
@@ -61,12 +93,18 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
                     engine.chatSimpleJson(system, input, endpoint, model)
                 }
                 // Some providers count reasoning tokens against the completion limit, even for a short JSON answer.
-                InferenceMode.CLOUD_API -> CloudApiLLMEngine.getInstance(context)
-                    .chatSimpleJson(system, input, endpoint, model, maxTokens = 2048)
+                InferenceMode.CLOUD_API -> recorderCloudReply { report ->
+                    checkSelection()
+                    CloudApiLLMEngine.getInstance(context)
+                        .chatSimpleJson(system, input, endpoint, model, maxTokens = 2048, onIssue = report)
+                }
             }
+            checkSelection()
+            if (answer == null) throw RecorderReplyFailure(CloudChatIssue.UNAVAILABLE)
+            if (answer.isBlank()) throw RecorderReplyFailure(CloudChatIssue.EMPTY)
+            answer
         }
-        checkSelection()
-        requireNotNull(result?.takeIf { it.isNotBlank() }) { "I couldn’t reach $name or get an answer. Try again or choose manually." }
+        result ?: throw RecorderReplyFailure(CloudChatIssue.TIMEOUT)
     }
 }
 
@@ -74,7 +112,9 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
 internal data class RecorderRequest(val app: String, val targets: List<String>, val supported: Boolean,
                                    val intent: String = "navigation", val messageText: String? = null,
                                    val query: String? = null, val steps: List<GuideStep> = emptyList(),
-                                   val resultRule: ResultRule = ResultRule.ANY)
+                                   val resultRule: ResultRule = ResultRule.ANY,
+                                   @kotlinx.serialization.Transient val reviewNote: String = "",
+                                   @kotlinx.serialization.Transient val draftRecipient: String = "")
 
 @Serializable
 internal enum class ResultRule(val instruction: String) {
@@ -217,7 +257,7 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             }
             json.decodeFromJsonElement<T>(normalized)
         }
-        catch (_: IllegalArgumentException) { error("I couldn’t read the model’s answer. Try again or choose manually.") }
+        catch (_: IllegalArgumentException) { throw RecorderReplyFailure(CloudChatIssue.MALFORMED) }
     }
 
     private fun normalizeDurations(response: JsonObject): JsonObject {
@@ -253,6 +293,7 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             RESCAN reads this screen again. CONDITION opens the condition editor. If uncertain use UNKNOWN.""".trimIndent(),
             buildJsonObject { put("step", json.encodeToJsonElement(state)); put("reply", text) }.toString())
         val kind = runCatching { json.parseToJsonElement(responseBody(response)).jsonObject["kind"]?.jsonPrimitive?.content }.getOrNull()
+        if (kind == null) throw RecorderReplyFailure(CloudChatIssue.MALFORMED)
         return allowed.singleOrNull { it.name == kind } ?: ReplyKind.UNKNOWN
     }
 
@@ -297,6 +338,7 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
 
     suspend fun interpret(description: String, namedApp: String? = null): RecorderRequest {
         require(description.isNotBlank() && description.length <= 2000) { "Describe your flow in 1–2000 characters." }
+        RecorderOpenings.review(description, namedApp)?.let { return it.checkInstructions(description) }
         // A reference to this screen without a recording cannot establish an app identity.
         // Do not let the model propose a plausible but unrelated app for a follow-up.
         if (namedApp == null) {
@@ -323,13 +365,17 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             RegexOption.IGNORE_CASE).containsMatchIn(actions)
         val needsPlan = Regex(clause + """(?:paste|copy|wait|switch\s+to|(?:put|insert)\s+(?:its?|the|that)\s+|read\s+(?:the\s+)?clipboard)\b""",
             RegexOption.IGNORE_CASE).containsMatchIn(actions)
-        val raw = reply(
+        explicitInstructions(description, namedApp)?.let { return it }
+        explicitTransfer(description)?.let { return it }
+        suspend fun askModel() = reply(
             """Identify the app and the user's task.
                Return JSON {"app":"app display name","targets":["first control","second control"],"supported":true}.
                For a chat or message return {"app":"app display name","targets":[],"supported":true,"intent":"message","messageText":"exact text requested"}.
                Use null for missing message text. The user will choose the recipient, message field, send control and any repeat settings.
                For "play TITLE in APP" or "search for QUERY in APP" return {"app":"app display name","targets":[],"supported":true,"intent":"play","query":"literal title or query"}. Use intent "search" for search alone. Preserve the user's words. Do not turn typing into taps.
                An app launch alone has empty targets. Preserve all requested tap targets in order.
+               Never infer history, habitual choices, a private address, prices or contact identity.
+               Do not add bulk selection, deletion, purchase, send, install or start actions unless explicitly requested.
                For navigation such as 'go to Shorts', use 'Shorts'. Never invent intermediate taps.
                For multiple apps, gestures, waits, copying text or general loops, propose an ordered plan for user review:
                {"app":"starting app","targets":[],"supported":true,"intent":"plan","steps":[{"action":"TAP","value":"Search"}]}.
@@ -344,7 +390,6 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                Never use swipes for line breaks. Do not invent a delay if the user did not request one.
                Never invent text or substitute an example for a live value. If this cannot express the request, set supported false.""".trimIndent(),
             description)
-        explicitInstructions(description, namedApp)?.let { return it }
         // Smaller models sometimes reduce a quoted send request to just the app launch.
         val message = messageInstructions(description, namedApp)
         val explicitSend = message.explicitMessage
@@ -355,9 +400,11 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
             // A model plan can contain unknown verbs such as SEND_MESSAGE.
             // Only use an explicitly named app, then let the chat review bind the
             // recipient, draft, Send control and repetition settings.
-            val app = namedApp ?: runCatching {
-                json.parseToJsonElement(responseBody(raw)).jsonObject["app"]?.jsonPrimitive?.contentOrNull?.trim()
-            }.getOrNull()?.takeIf { it.length in 1..120 && actions.contains(it, ignoreCase = true) }
+            val app = namedApp ?: askModel().let { raw ->
+                runCatching {
+                    json.parseToJsonElement(responseBody(raw)).jsonObject["app"]?.jsonPrimitive?.contentOrNull?.trim()
+                }.getOrNull()?.takeIf { it.length in 1..120 && actions.contains(it, ignoreCase = true) }
+            }
             require(!app.isNullOrBlank()) { "Please name the messaging app before choosing a conversation." }
             return RecorderRequest(app, emptyList(), true, "message", message.literal)
         }
@@ -369,7 +416,6 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                 error("Start by recording “$goal”. Select the target, then use Add condition to review each outcome separately.")
             }
         }
-        explicitTransfer(description)?.let { return it }
         if (namedApp != null && !needsPlan && !wantsGesture) {
             val name = Regex.escape(namedApp)
             val pick = Regex("""(?i)^open (?:the )?$name[.!;,]\s+(?:i want to |let me )?(?:pick|choose|select) (?:the )?([^.;,]+?) (?:icon|button|tab)(?: myself)?(?: using (?:screen understanding|visual trigger))?[.!]?$""")
@@ -379,12 +425,12 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                     .matches(description.trim())) return RecorderRequest(namedApp, listOf("Search"), true)
         }
         if (!explicitSend) explicitOperations(description, namedApp)?.let { return it }
-        val answer = try { decode<RecorderRequest>(raw) } catch (e: IllegalStateException) {
-            if (literalSearch != null) return literalSearch
+        if (literalSearch != null) return literalSearch
+        val raw = askModel()
+        val answer = try { decode<RecorderRequest>(raw) } catch (e: RecorderReplyFailure) {
             if (!explicitSend || namedApp == null) throw e
             RecorderRequest(namedApp, emptyList(), true)
         }
-        if (literalSearch != null) return literalSearch
         if (answer.steps.isNotEmpty() || answer.intent == "plan") {
             require(!wantsGesture || answer.steps.any { it.action == GuideAction.SWIPE || it.action == GuideAction.SCROLL_TO_END }) { "The Gesture step is missing. Try specifying a direction." }
             val steps = answer.steps.dropWhile { it.action == GuideAction.OPEN_APP && it.value.equals(answer.app, true) }
@@ -403,6 +449,9 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                 intent = if (onlyResults || actions.hasProhibition("play")) "search" else answer.intent)
         }
         if (answer.intent == "message" || explicitSend) {
+            require(explicitSend || Regex("""(?i)\b(?:chat|message|text|send|draft|recipient|friend|whatsapp|telegram|chatsmock|messenger)\b""").containsMatchIn(actions)) {
+                "Which action should I record? I couldn’t verify that you wanted a message."
+            }
             val app = namedApp ?: answer.app.trim()
             require(app.isNotBlank() && app.length <= 120) { "Please name the messaging app in your request." }
             return RecorderRequest(app, emptyList(), true, "message",
@@ -452,6 +501,6 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                Do not generate actions, instructions, or coordinates.""".trimIndent(),
             json.encodeToString(ControlQuestion(target, options))))
         check(answer.id == null || options.any { it.id == answer.id }) { "The model named a control outside this screen. Try a fresh search." }
-        return answer.id
+        return answer.id?.takeIf { id -> RecorderScope.maySuggest(target, options.single { it.id == id }.label) }
     }
 }

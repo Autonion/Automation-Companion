@@ -28,6 +28,8 @@ import com.autonion.automationcompanion.features.flow_automation.ui.editor.panel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 
 @Composable
 internal fun GuidedFlowEditor(prompt: String, onBack: () -> Unit) {
@@ -57,10 +59,18 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     var anchor by rememberSaveable { mutableStateOf(replaceId ?: ends.singleOrNull()?.id) }
     var error by rememberSaveable { mutableStateOf("") }
     var modelRevision by remember { mutableIntStateOf(0) }
-    val model = remember(activity, modelRevision) { RecorderModel.selected(activity) }
+    var chosenModel by remember(modelRevision) { mutableStateOf<RecorderModel?>(null) }
+    val model = chosenModel ?: remember(activity, modelRevision) { RecorderModel.selected(activity) }
+    var switchMenu by remember { mutableStateOf(false) }
+    var question by remember(prompt) { mutableStateOf<OpeningQuestion?>(null) }
+    var answer by rememberSaveable(prompt) { mutableStateOf("") }
+    var reviewNote by rememberSaveable { mutableStateOf("") }
+    var draftRecipient by rememberSaveable { mutableStateOf("") }
+    var reading by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     var manual by rememberSaveable { mutableStateOf(replaceId != null) }
-    var reviewed by rememberSaveable { mutableStateOf(false) }
+    // The reviewed provider is session-only. Require a fresh review after activity recreation.
+    var reviewed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var editProposal by rememberSaveable { mutableStateOf(false) }
     var targetLines by rememberSaveable { mutableStateOf("") }
@@ -90,6 +100,8 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     val guided = model != null && !manual
     val targets = targetLines.lines().map(String::trim).filter(String::isNotEmpty)
     val choosing = !guided || reviewed
+    val sensitive = if (guided && reviewed) RecorderScope.controls(targets, steps).filter(RecorderScope::sensitive) else emptyList()
+    var confirmed by remember(prompt, pkg, targets, steps, reviewed, editProposal) { mutableStateOf(false) }
     val connected by AccessibilityRouter.isConnected.collectAsState()
     val name = apps.firstOrNull { it.packageName == pkg }?.appName ?: pkg
     val available = Build.VERSION.SDK_INT >= 34
@@ -119,8 +131,33 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     Text(if (reviewed) "Assistant connected · ${model.name}" else "Selected assistant · ${model.name}")
                     if (!reviewed) {
                         Text(if (model.endpoint.isEmpty()) "Your description will be interpreted on this device."
-                            else "Ask connects to ${android.net.Uri.parse(model.endpoint).host ?: model.name} and sends your description.")
-                        if (busy) Text(activity.getString(R.string.flow_recorder_im_reading_your_request))
+                            else "If needed, Ask sends your description to ${android.net.Uri.parse(model.endpoint).host ?: model.name}.")
+                        if (busy) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text(activity.getString(R.string.flow_recorder_im_reading_your_request))
+                            TextButton(onClick = {
+                                reading?.cancel()
+                                reading = null
+                                busy = false
+                                error = "Cancelled. Your request is still here."
+                            }) { Text("Cancel request") }
+                        } else if (question != null) {
+                            Text(requireNotNull(question).question)
+                            OutlinedTextField(answer, { answer = it; error = "" }, singleLine = true,
+                                label = { Text("Your answer") })
+                            Text("This answer is handled on this device.")
+                        } else if (error.isNotEmpty()) {
+                            TextButton(onClick = { switchMenu = !switchMenu }) { Text("Switch assistant") }
+                            if (switchMenu) {
+                                Text("For this recording only. Review the destination before retrying.")
+                                RecorderModel.available(activity).filter { it != model }.forEach { next ->
+                                    TextButton(onClick = {
+                                        chosenModel = next
+                                        switchMenu = false
+                                    }) { Text(next.name) }
+                                }
+                            }
+                        }
                     } else Text(if (pkg.isEmpty()) "Which installed app did you mean?" else if (graph.nodes.size > 1) "Open $name and continue from the selected step?" else "Open $name and set it as the Start of this flow?")
                 } else if (model == null) Text(activity.getString(R.string.flow_recorder_connect_an_assistant_for_suggestions_or))
                 if (replaceId == null && !reviewed) TextButton(onClick = openModelSetup, enabled = !busy) { Text(activity.getString(R.string.flow_recorder_assistant_settings)) }
@@ -191,6 +228,16 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         else "I’ll find the search field and help you submit this query.")
                     if (resultRule != ResultRule.ANY) Text(resultRule.instruction)
                 } else if (guided && reviewed && targets.isNotEmpty()) Text(targets.joinToString(" → "))
+                if (guided && reviewed && reviewNote.isNotBlank()) Text(reviewNote)
+                if (guided && reviewed && draftRecipient.isNotBlank()) Text("Confirm the chat with $draftRecipient before entering the draft.")
+                if (sensitive.isNotEmpty()) {
+                    Text("Review the selection before continuing. These controls can affect multiple items or remove data.",
+                        color = MaterialTheme.colorScheme.error)
+                    Row {
+                        Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
+                        Text("Include these controls in $name after review · " + sensitive.joinToString(" → "))
+                    }
+                }
                 if (choosing) {
                     Text(activity.getString(R.string.flow_recorder_accessibility_reads_visible_labels_ids_and))
                     if (guided && messaging) Text(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
@@ -248,16 +295,24 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
             if (guided && !reviewed) TextButton(enabled = available && !busy && prompt.isNotBlank(), onClick = {
                 busy = true
                 error = ""
-                scope.launch {
+                switchMenu = false
+                reading = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                     try {
                         val namedPackage = RecorderHints.packageFor(prompt, labels)
                         val namedApp = labels.firstOrNull { it.second == namedPackage }?.first
                         val request = try {
-                            RecorderAssistant { system, input -> model.reply(activity, system, input) }.interpret(prompt, namedApp)
+                            question?.answer(answer) ?: RecorderAssistant { system, input ->
+                                model.reply(activity, system, input, sessionChoice = chosenModel != null)
+                            }.interpret(prompt, namedApp)
                         } catch (missing: MissingSearchQuery) {
                             // Keep the original app and action. The reply belongs in the editable query field.
                             RecorderRequest(missing.app, emptyList(), true, missing.intent, query = "")
                         }
+                        coroutineContext.ensureActive()
+                        question = null
+                        answer = ""
+                        reviewNote = request.reviewNote
+                        draftRecipient = request.draftRecipient
                         steps = request.steps
                         destinations.clear()
                         pickDestination = null
@@ -287,24 +342,41 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         targetLines = request.targets.joinToString("\n")
                         editProposal = picking
                         reviewed = true
+                    } catch (next: OpeningQuestion) {
+                        question = next
+                        answer = ""
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: activity.getString(R.string.flow_recorder_the_assistant_is_unavailable) }
-                    finally { busy = false }
+                    finally {
+                        if (reading === coroutineContext[Job]) { busy = false; reading = null }
+                    }
                 }
-            }) { Text(activity.getString(R.string.flow_recorder_ask_assistant)) }
+                reading?.start()
+            }) {
+                Text(when {
+                    question != null -> "Review answer"
+                    error.isNotEmpty() -> "Retry"
+                    else -> activity.getString(R.string.flow_recorder_ask_assistant)
+                })
+            }
             else TextButton(enabled = available && anchor != null && pkg.isNotEmpty() && !picking &&
+                (sensitive.isEmpty() || confirmed) &&
                 (!guided || (steps.filter { it.action == GuideAction.OPEN_APP }.all { it.value in destinations } &&
                     pickDestination == null && targets.size <= 12 && targets.all { it.length <= 120 } && (!messaging || validMessage) &&
                     (searchIntent.isEmpty() || query.trim().length in 1..200))), onClick = {
                 if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 else try {
+                    if (guided) {
+                        check(RecorderModel.configured(activity, model.mode) == model) { "Assistant settings changed. Review the destination again." }
+                        RecorderScope.check(prompt, RecorderScope.controls(targets, steps))
+                    }
                     if (guided && steps.isNotEmpty()) RecorderRequest(name, emptyList(), true, steps = steps).checkedPlan()
                     editor.beginRecording(activity, pkg, hint.trim(), requireNotNull(anchor), replaceId != null,
                         model.takeIf { guided }, targets, if (guided && chatOnly)
                             MessageRecording("", 1, 0, draftOnly = true, recipient = messageOptions.recipient)
                         else if (guided && messaging)
                             MessageRecording(messageText, requireNotNull(count), if (count == 1) 0L else (requireNotNull(seconds) * 1000).toLong(),
-                                messageOptions.draftOnly, messageOptions.recipient) else null,
+                                messageOptions.draftOnly, draftRecipient.ifBlank { messageOptions.recipient }) else null,
                         if (guided && searchIntent.isNotEmpty()) SearchRecording(query.trim(), searchIntent == "play", searchIntent != "search", resultRule) else null,
                         if (guided) steps else emptyList(), destinations.toMap())
                     dismiss()

@@ -19,6 +19,46 @@ class AssistedBranchTest {
         edges = listOf(FlowEdge(fromNodeId = start.id, toNodeId = image.id)))
     private val miss = NodeResult.NoImageMatch(image.outputContextKey)
 
+    @Test fun tapIfFoundRefersToTheOriginalTargetAndDoesNotAddASecondTap() = runBlocking {
+        val assistant = RecorderAssistant { _, _ -> error("No model required") }
+        val rule = assistant.interpretBranch("if it's missing, scroll down until found and then tap if found")
+        assertTrue(rule.tapWhenFound && rule.recheck)
+        assertNull(rule.attempts)
+        assertEquals("down", rule.argument)
+        assertEquals(rule, assistant.interpretBranch("If it’s missing, scroll down until found, then tap it."))
+        assertEquals(rule, assistant.interpretBranch("If missing, scroll down until found or stopped, tap it once found."))
+        val timed = assistant.interpretBranch("If missing, scroll down every 3 seconds then tap it when found.")
+        assertTrue(timed.tapWhenFound && timed.needsRetryCount)
+        assertEquals(3, timed.intervalSeconds)
+        assertEquals(2, timed.withRetries(2).attempts)
+        val region = """{"id":1,"x":0,"y":0,"width":5,"height":5,"templatePath":"image","color":0}"""
+        val single = image.copy(visionPresetJson = """{"name":"target","regions":[$region]}""")
+        rule.checkSource(single)
+        assertTrue(runCatching { rule.checkSource(single.copy(visionPresetJson =
+            """{"name":"targets","regions":[$region,$region]}""")) }.isFailure)
+        assertTrue(runCatching { rule.checkSource(InputNode()) }.isFailure)
+        val swipe = GestureNode(gestureType = GestureType.SWIPE, recordedSwipe = RecordedSwipe("sample", "down"))
+        assertTrue(rule.describe(swipe).contains("Tap the target once when found"))
+        val graph = reopen(base.addBranch(image, rule.toBranch(swipe)))
+        assertEquals(3, graph.nodes.size)
+        var taps = 0
+        var swipes = 0
+        val result = FlowGraphTraversal(graph, FlowContext(graph), executeNode = { node ->
+            when (node) {
+                is VisualTriggerNode -> if (swipes < 4) miss else { taps++; NodeResult.Success }
+                is GestureNode -> { swipes++; NodeResult.Success }
+                else -> error("Unexpected node")
+            }
+        }).run(image)
+        assertEquals(FlowExecutionState.Completed, result)
+        assertEquals(4, swipes)
+        assertEquals(1, taps)
+        for (other in listOf("tap Send if found", "tap another button", "open Notes if found", "tap it twice")) {
+            assertTrue(runCatching { assistant.interpretBranch("If missing, scroll down until found and then $other") }
+                .exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
     @Test fun recurringSwipeNeedsAnExplicitLimitAndPreservesItsCadence() = runBlocking {
         val assistant = RecorderAssistant { _, _ -> error("Should be understood locally") }
         val prompt = "If image is missing, swipe down for every 3 seconds"
