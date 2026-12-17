@@ -316,6 +316,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         var replacing = replace
         var messageFieldId: String? = null
         var rollback: (() -> Unit)? = null
+        var undoCondition: (() -> Unit)? = null
         val task = activity.taskId
         val overlay = RecorderOverlay(service, pkg, hint, model, targets, message, search, steps, destinations,
             replacingNode = graph.nodeById(insertion).takeIf { replace },
@@ -324,6 +325,10 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             onRemoveLast = {
                 checkNotNull(rollback) { "Use Undo in Flow Builder to remove this step." }.invoke()
                 rollback = null
+                undoCondition = null
+            }, onUndoCondition = {
+                checkNotNull(undoCondition) { "Review the condition in Flow Builder." }.invoke()
+                undoCondition = null
             }, onAdd = { new, recovery ->
             val current = state.value.graph
             val previous = checkNotNull(current.nodeById(anchor)) { "The insertion point was removed." }
@@ -378,6 +383,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             val oldAnchor = anchor
             val oldMessageField = messageFieldId
             val wasReplacing = replacing
+            undoCondition = null
             rollback = {
                 repository.checkpoint(current)
                 pushUndo()
@@ -397,6 +403,14 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             repository.checkpoint(next)
             pushUndo()
             _state.update { it.copy(graph = next, isDirty = true) }
+            val previousAnchor = anchor
+            undoCondition = {
+                check(state.value.graph == next) { "The draft changed. Review it in Flow Builder." }
+                repository.checkpoint(current)
+                pushUndo()
+                _state.update { it.copy(graph = current, isDirty = true) }
+                anchor = previousAnchor
+            }
             if (rule.whenResult == BranchWhen.FOUND) anchor = (rule.nextStep ?: rule.destination).id
             approved
         }, searchBranchSteps = { source, targetPackage, query ->

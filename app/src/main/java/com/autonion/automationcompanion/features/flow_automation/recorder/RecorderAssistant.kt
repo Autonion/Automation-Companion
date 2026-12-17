@@ -26,6 +26,12 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
             val setting = context.getSharedPreferences("inference_prefs", Context.MODE_PRIVATE)
                 .getString("mode", InferenceMode.SERVER_LLM.name)
             val mode = InferenceMode.entries.find { it.name == setting } ?: return null
+            return configured(context, mode)
+        }
+
+        fun available(context: Context) = InferenceMode.entries.mapNotNull { configured(context, it) }
+
+        fun configured(context: Context, mode: InferenceMode): RecorderModel? {
             return when (mode) {
                 InferenceMode.LOCAL_SLM -> ModelStorageManager(context).getActiveModelPath()
                     ?.let { RecorderModel(mode, it, "") }
@@ -40,9 +46,9 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
         }
     }
 
-    suspend fun reply(context: Context, system: String, input: String): String = withContext(Dispatchers.IO) {
-        fun checkSelection() = check(selected(context) == this@RecorderModel) {
-            "The selected model changed. Reopen the recorder to use it."
+    suspend fun reply(context: Context, system: String, input: String, sessionChoice: Boolean = false): String = withContext(Dispatchers.IO) {
+        fun checkSelection() = check((if (sessionChoice) configured(context, mode) else selected(context)) == this@RecorderModel) {
+            "The selected model changed. Review the assistant before continuing."
         }
         checkSelection()
         val result = withTimeoutOrNull(120_000L) {
@@ -188,6 +194,9 @@ private data class ControlQuestion(val target: String, val controls: List<Contro
 @Serializable
 private data class ControlAnswer(val id: Int?)
 
+internal class MissingSearchQuery(val app: String, val intent: String) :
+    IllegalArgumentException("What would you like to play or search for?")
+
 internal class RecorderAssistant(private val reply: suspend (String, String) -> String) {
     private val json = Json
     private fun responseBody(raw: String) =
@@ -226,6 +235,25 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                 JsonObject(step - "value" + ("amount" to JsonPrimitive(amount)))
             else step
         })))
+    }
+
+    /** Only offers a suggestion. A model cannot approve an edit, name a recipient or dispatch an action. */
+    suspend fun suggestReply(text: String, state: ReplyContext): ReplyKind {
+        val allowed = buildList {
+            if (state.highlighted) add(ReplyKind.REJECT)
+            add(ReplyKind.PICK)
+            add(ReplyKind.IMAGE)
+            add(ReplyKind.RESCAN)
+            if (state.canAddCondition) add(ReplyKind.CONDITION)
+        }
+        val response = reply(
+            """Interpret a follow-up in the current Flow Builder step. Never start a new task.
+            Return only JSON {"kind":"UNKNOWN"} or one of ${allowed.joinToString()} in kind.
+            REJECT rules out this suggestion. PICK lets the user point. IMAGE opens the image editor.
+            RESCAN reads this screen again. CONDITION opens the condition editor. If uncertain use UNKNOWN.""".trimIndent(),
+            buildJsonObject { put("step", json.encodeToJsonElement(state)); put("reply", text) }.toString())
+        val kind = runCatching { json.parseToJsonElement(responseBody(response)).jsonObject["kind"]?.jsonPrimitive?.content }.getOrNull()
+        return allowed.singleOrNull { it.name == kind } ?: ReplyKind.UNKNOWN
     }
 
     suspend fun interpretBranch(description: String): BranchDescription {
@@ -269,6 +297,15 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
 
     suspend fun interpret(description: String, namedApp: String? = null): RecorderRequest {
         require(description.isNotBlank() && description.length <= 2000) { "Describe your flow in 1–2000 characters." }
+        // A reference to this screen without a recording cannot establish an app identity.
+        // Do not let the model propose a plausible but unrelated app for a follow-up.
+        if (namedApp == null) {
+            val words = description.trim().replace(quotedText, " literal ").lowercase()
+            val pointsHere = Regex("""^(?:please )?(?:(?:let me |i want to )?(?:tap|select|pick|choose|use|point to|show you)\b|search for\b|look up\b)""").containsMatchIn(words)
+            if (pointsHere && !Regex("""\b(?:in|on|using|open|launch|with)\s+\S""").containsMatchIn(words)) {
+                throw IllegalArgumentException("Which app should I use? Include its name or reply in the open recorder.")
+            }
+        }
         val request = propose(description, namedApp).checkInstructions(description)
         val instructions = description.replace(quotedText, " literal ")
         if (request.intent == "search" && Regex("""(?i)\b(?:and|then|me|i['’]ll)\s+(?:let me\s+)?(?:open|pick|choose|select)\b""")
@@ -397,9 +434,11 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         val title = if (match.groupValues[1].equals("play", true))
             words.replace(Regex("""(?i)\s+video$"""), "") else words
         val query = quotedText.matchEntire(title)?.literalText() ?: title
-        require(!query.equals("something", true) && !query.equals("anything", true)) { "What would you like to play or search for?" }
-        if (query.length !in 1..200 || Regex("""\b(?:and\s+(?:then|open|select|choose|put|copy|paste)|then|every\s+\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(query)) return null
         val intent = if (match.groupValues[1].equals("play", true)) "play" else "search"
+        if (quotedText.matchEntire(title) == null && (query.equals("something", true) || query.equals("anything", true))) {
+            throw MissingSearchQuery(app, intent)
+        }
+        if (query.length !in 1..200 || Regex("""\b(?:and\s+(?:then|open|select|choose|put|copy|paste)|then|every\s+\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(query)) return null
         return RecorderRequest(app, emptyList(), true, intent, query = query)
     }
 

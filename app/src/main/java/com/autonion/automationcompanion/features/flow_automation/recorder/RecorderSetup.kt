@@ -184,6 +184,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     if (count != 1) Text("The interval includes time spent entering the message. Slow apps may take longer.")
                     if (count == null) Text(activity.getString(R.string.flow_recorder_how_many_messages_should_the_saved))
                 } else if (guided && reviewed && searchIntent.isNotEmpty()) {
+                    if (query.isBlank()) Text(if (searchIntent == "play") "What would you like to play on $name?" else "What should I search for in $name?")
                     OutlinedTextField(query, { query = it }, label = { Text(activity.getString(R.string.flow_recorder_search_query)) }, singleLine = true)
                     Text(if (searchIntent == "play") "I’ll find Search, enter this query, and ask which result to play."
                         else if (searchIntent == "select") "I’ll submit the search and ask which result to open."
@@ -195,7 +196,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     if (guided && messaging) Text(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
                     if (guided) {
                         Text(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."
-                            else "Custom conditions can send your description. Each search sends your target and a shortlist of control labels, roles, positions and view IDs (including parent IDs) to ${model.name} at ${android.net.Uri.parse(model.endpoint).host}. Labels can include personal information. Screenshots and crops stay on this device.")
+                            else "Searches can send target names, control labels, roles, positions and view IDs (including parent IDs) to ${model.name} at ${android.net.Uri.parse(model.endpoint).host}. These can include personal information. Conditions and unclear replies may send your words and the current step type. Screenshots and crops stay on this device.")
                     }
                 }
                 if (choosing && pkg.isNotEmpty() && RecorderCorrections.has(activity, pkg)) TextButton(onClick = {
@@ -251,7 +252,12 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     try {
                         val namedPackage = RecorderHints.packageFor(prompt, labels)
                         val namedApp = labels.firstOrNull { it.second == namedPackage }?.first
-                        val request = RecorderAssistant { system, input -> model.reply(activity, system, input) }.interpret(prompt, namedApp)
+                        val request = try {
+                            RecorderAssistant { system, input -> model.reply(activity, system, input) }.interpret(prompt, namedApp)
+                        } catch (missing: MissingSearchQuery) {
+                            // Keep the original app and action. The reply belongs in the editable query field.
+                            RecorderRequest(missing.app, emptyList(), true, missing.intent, query = "")
+                        }
                         steps = request.steps
                         destinations.clear()
                         pickDestination = null

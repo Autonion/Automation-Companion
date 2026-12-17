@@ -13,7 +13,7 @@ internal data class BranchDescription(
     @Transient val needsRetryCount: Boolean = false
 ) {
     companion object {
-        private val missingApp = Regex("""(?:on|if|when) (?:the )?(?:image|element|target|control)(?: is)? (?:not found|missing)[, ]+(?:then )?(?:open|launch) (.+)""", RegexOption.IGNORE_CASE)
+        private val missingApp = Regex("""(?:on|if|when) (?:the )?(?:it|image|element|target|control)(?: is|[’']s)? (?:not found|missing)[, ]+(?:then )?(?:open|launch) (.+)""", RegexOption.IGNORE_CASE)
         private val missingPrefix = Regex(
             """^(?:on|if|when) (?:(?:the )?(?:it|image|element|target|control|button|result)(?: is)? )?(?:not found|missing|isn't there)[, ]+(?:then )?""")
         private val recovery = Regex(

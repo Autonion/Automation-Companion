@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.model.*
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
 import com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationActivity
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -45,30 +46,40 @@ class RecorderAuthoringTest {
                 restoreBackend = { server.close(); server.setServerUrl(url); server.setModel(model) }
             }
             "cloud-loopback" -> {
-                val cloud = com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine.getInstance(context)
-                val loopback = "http://127.0.0.1:11434/v1/chat/completions"
-                assumeTrue("Use a disposable emulator without a cloud key", cloud.apiKey.isBlank() ||
-                    (cloud.apiKey == "loopback-test" && cloud.baseUrl == loopback))
-                val url = cloud.baseUrl
-                val model = cloud.modelName
-                cloud.setBaseUrl(loopback)
-                cloud.setModelName(name)
-                cloud.setApiKey("loopback-test")
-                prefs.edit().putString("mode", "CLOUD_API").commit()
-                restoreBackend = {
-                    cloud.setApiKey("")
-                    cloud.setBaseUrl(url)
-                    cloud.setModelName(model)
-                    com.autonion.automationcompanion.features.semantic_automation.security.SecurePrefsHelper
-                        .getSecurePrefs(context).edit().commit()
-                }
-            }
+                restoreBackend = configureCloudLoopback(name)
+                prefs.edit().putString("mode", "CLOUD_API").commit()            }
             else -> error("Unknown test backend")
         }
         restoreModel = {
             restoreBackend()
             prefs.edit().putString("mode", previousMode).commit()
         }
+    }
+
+    private fun configureCloudLoopback(name: String): () -> Unit {
+        val cloud = com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine.getInstance(context)
+        val loopback = "http://127.0.0.1:11434/v1/chat/completions"
+        assumeTrue("Use a disposable emulator without a cloud key", cloud.apiKey.isBlank() ||
+            (cloud.apiKey == "loopback-test" && cloud.baseUrl == loopback))
+        val key = cloud.apiKey
+        val url = cloud.baseUrl
+        val model = cloud.modelName
+        cloud.setBaseUrl(loopback)
+        cloud.setModelName(name)
+        cloud.setApiKey("loopback-test")
+        return {
+            cloud.setApiKey(key)
+            cloud.setBaseUrl(url)
+            cloud.setModelName(model)
+            com.autonion.automationcompanion.features.semantic_automation.security.SecurePrefsHelper
+                .getSecurePrefs(context).edit().commit()
+        }
+
+    }
+
+    @Test fun reviewLocalEmulatorPrompts() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("guidedBackend") == "ollama")
+        RecorderPromptPass().inspectProposals()
     }
 
     @org.junit.After fun restoreLoopbackModel() { restoreModel?.invoke() }
@@ -121,14 +132,32 @@ class RecorderAuthoringTest {
                         if (prefix) value?.startsWith(label, true) == true else value?.toString().equals(label,true)
                     }
             } ?: run {
-                if (targetPackage == context.packageName)
-                    visible.firstOrNull { it.contentDescription == "Show assistant controls" }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (targetPackage == context.packageName) {
+                    val controls = visible.filter { it.packageName == context.packageName }
+                    val expand = controls.firstOrNull { it.contentDescription == "Show assistant controls" }
+                        ?: controls.firstOrNull { it.text?.toString() == "More" && controls.any { n -> n.contentDescription == "Minimize assistant" } }
+                    expand?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
                 return@await false
             }
             generateSequence(target) { it.parent }.firstOrNull { it.isEnabled && it.isClickable }
                 ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         }
         SystemClock.sleep(250)
+    }
+
+    private fun enterReply(value: String) {
+        await("Missing conversation field") {
+            nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
+                ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                }) == true
+        }
+    }
+
+    private fun replyToRecorder(value: String) {
+        enterReply(value)
+        press("Reply")
     }
 
     private fun pickElement(title: String, button: String) {
@@ -522,7 +551,8 @@ class RecorderAuthoringTest {
             press("Yes, open Recorder fixture and find Bookmarks", prefix = true)
             awaitModel("No suggested fixture control") { nodes().any { it.text?.startsWith("I found") == true } }
             id = repo.latestDraft()?.id
-            press("That’s not it", prefix = true)
+            press("Show assistant controls")
+            replyToRecorder("No, that's voice search. Try again.")
             await("Rejected target was suggested again") { nodes().any { it.text?.startsWith("I couldn’t verify another") == true } }
             assertEquals(1, repo.draft(requireNotNull(id))?.nodes?.size)
             press("Find Bookmarks on this screen")
@@ -614,10 +644,12 @@ class RecorderAuthoringTest {
             press("Save and open Notes fixture")
             press("Save input field")
             await("Expected a condition offer for the final Notes field") {
-                nodes().any { it.text?.startsWith("Add a condition for “Note body”") == true }
+                nodes().any { it.text?.toString() == "Review flow" }
             }
             press("Add condition")
+            press("Examples and nodes")
             press("Wait and check again")
+            press("Adjust retries")
             press("Retry until found or stopped")
             press("Yes, save condition")
             id = repo.latestDraft()?.id
@@ -788,6 +820,68 @@ class RecorderAuthoringTest {
         } finally { scenario.close(); id?.let { repo.clearDraft(it); repo.delete(it) } }
     }
 
+    @Test fun switchingAssistantPreservesRetryQuestionAndAppDefault() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("guidedBackend") == "ollama")
+        val name = requireNotNull(args.getString("guidedModel"))
+        val original = RecorderModel.selected(context)
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        awaitRecorderTestService(ui)
+        openFixture()
+        val existing = repo.listDrafts().map { it.id }.toSet()
+        val restore = configureCloudLoopback(name)
+        try {
+            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+                Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("command", "Open Recorder fixture and tap Bookmarks.")).use {
+                press("Ask assistant")
+                pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
+                awaitModel("No fixture proposal") { nodes().any { it.text?.startsWith("I found") == true } }
+                val id = repo.listDrafts().single { it.id !in existing }.id
+                press("Show assistant controls")
+                replyToRecorder("save only")
+                replyToRecorder("If image is missing, swipe down for every 3 seconds")
+                await("No retry question") { nodes().any { it.text?.contains("How many times") == true } }
+                enterReply("twice")
+                for (action in listOf("Cancel", "Use for this recording")) {
+                    press("Switch assistant")
+                    press("cloud model $name")
+                    assertTrue(nodes().any { it.text?.contains("127.0.0.1") == true })
+                    press(action)
+                    await("Lost the pending retry answer") {
+                        nodes().any { it.isEditable && it.text?.toString() == "twice" }
+                    }
+                    assertEquals(original, RecorderModel.selected(context))
+                }
+                press("Apply")
+                await("Wrong retry after switching") {
+                    repo.draft(id)?.nodes?.filterIsInstance<RepeatNode>()?.singleOrNull()?.let {
+                        it.repeatCount == 2 && it.delayBetweenMs == 3000L
+                    } == true
+                }
+                press("More")
+                await("Model switch did not stick") { nodes().any { it.text?.toString() == "Using cloud model $name" } }
+                press("Switch assistant")
+                press("Ollama · $name")
+                press("Use for this recording")
+                assertEquals(original, RecorderModel.selected(context))
+                press("Undo")
+                await("Undo unavailable after switching back") {
+                    val draft = repo.draft(id) ?: return@await false
+                    draft.nodes.any { it is ScreenMLNode } && draft.nodes.none { it is RepeatNode }
+                }
+                press("Undo")
+                await("Second undo should remove only the saved control") {
+                    repo.draft(id)?.nodes?.singleOrNull() is StartNode
+                }
+                press("Stop and review recording")
+            }
+        } finally {
+            restore()
+            repo.listDrafts().filter { it.id !in existing }.forEach { repo.clearDraft(it.id) }
+        }
+    }
+
     @Test fun timedSwipeAsksForLimitThenTapsAfterScrollSettles() {
         assumeTrue(Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guided") == "true")
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
@@ -798,39 +892,51 @@ class RecorderAuthoringTest {
             Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("command", "Open Recorder fixture and tap Bookmarks."))
         var id: String? = null
-        fun enter(text: String) {
-            await("Input unavailable") {
-                nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
-                    ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                    }) == true
-            }
-        }
         try {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
             await("Missing initial draft") { repo.listDrafts().any { it.id !in existing } }
             id = repo.listDrafts().single { it.id !in existing }.id
-            press("Image · Visual Trigger")
+            press("Show assistant controls")
+            await("Missing compact reply field") { nodes().any { it.text?.toString() == "Reply" } }
+            assertFalse(nodes().any { it.text?.toString() == "Choose a Flow Builder node" })
+            enterReply("Use an image instead")
+            press("Reply")
             consent()
             press("Save")
-            press("Add condition")
-            press("Describe another condition")
-            enter("If image is missing, swipe down for every 3 seconds")
-            press("Review condition")
+            val prompt = "If image is missing, swipe down for every 3 seconds"
+            enterReply(prompt)
+            press("Reply")
             await("Expected a question about the retry limit") {
                 nodes().any { it.text?.contains("swipe down every 3 seconds. How many times") == true }
             }
             assertFalse(nodes().any { it.text?.toString() == "Yes, save condition" })
-            press("Retry until found or stopped")
+            fun checkShortcut() {
+                await("Missing unlimited retry shortcut", 4000) {
+                    nodes().any { it.text?.toString().equals("Until found or stopped", true) && it.isVisibleToUser }
+                }
+            }
+            checkShortcut()
+            enterReply("0")
+            press("Apply")
+            await("Missing retry error") { nodes().any { it.text?.startsWith("Enter a positive number") == true } }
+            assertTrue(repo.draft(id)!!.nodes.none { it is RepeatNode })
+            checkShortcut()
+            press("Until found or stopped")
             await("Unlimited review lost the interval") {
                 nodes().any { it.text?.contains("every 3 seconds until found or stopped") == true }
             }
-            press("Set a retry count")
-            enter("3")
-            press("Review retry count")
-            press("Yes, save condition")
-            press("Finish · review graph")
+            assertEquals(0, repo.draft(id)!!.nodes.filterIsInstance<RepeatNode>().single().repeatCount)
+            press("Undo")
+            await("Undo removed the image or left the repeat") {
+                val draft = repo.draft(id)!!
+                draft.nodes.count { it is VisualTriggerNode } == 1 && draft.nodes.none { it is RepeatNode }
+            }
+            enterReply(prompt)
+            press("Reply")
+            enterReply("three times")
+            press("Apply")
+            press("Review flow")
             press("Save", prefix = true)
             await("Flow was not saved") { repo.load(id) != null }
             val graph = requireNotNull(repo.load(id))
@@ -872,10 +978,9 @@ class RecorderAuthoringTest {
         try {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
-            press("UI element · preview")
+            await("No proposal for the condition") { nodes().any { it.text?.startsWith("I found") == true } }
             id = requireNotNull(repo.latestDraft()).id
             press("Add condition")
-            press("Describe another condition")
             await("Condition field unavailable") {
                 nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
                     ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
@@ -980,11 +1085,15 @@ class RecorderAuthoringTest {
         }
         restartMedia()
         val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra("command", "play one piece song in Recorder fixture")
+            .putExtra("command", if (imageResult) "play one piece song in Recorder fixture" else "play something in Recorder fixture")
         val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent)
         var id: String? = null
         try {
             press("Ask assistant")
+            if (!imageResult) {
+                awaitModel("Expected a query clarification") { nodes().any { it.text?.startsWith("What would you like to play") == true } }
+                enterReply("One Punch Man")
+            }
             pressAfterModel("Yes, open Recorder fixture and find Search")
             await("Home should be offered as a way to reach Search") { nodes().any { it.text?.startsWith("I can see Home") == true } }
             if (fallbackSearch) {
@@ -1000,9 +1109,24 @@ class RecorderAuthoringTest {
                 assertHomeVisible()
             }
             id = repo.latestDraft()?.id
+            if (!imageResult) press("Show assistant controls")
             repeat(2) {
-                press("UI element · preview")
+                if (imageResult) press("UI element · preview")
                 press("Save, tap and continue")
+            }
+            if (!imageResult) {
+                await("Missing pending query") { nodes().any { it.text?.contains("One Punch Man") == true } }
+                val approved = repo.draft(requireNotNull(id))!!.nodes.map { it.id }
+                await("Could not open reply field") {
+                    nodes().singleOrNull { it.isEditable && it.packageName == context.packageName }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                await("The recorder could not focus its reply field") {
+                    nodes().any { it.isFocused && it.isEditable && it.packageName == context.packageName }
+                }
+                replyToRecorder("Actually, search for one piece song.")
+                await("Updated search not shown") { nodes().any { it.text?.contains("one piece song") == true } }
+                assertEquals(approved, repo.draft(id)!!.nodes.map { it.id })
             }
             if (correctField) {
                 press("No · change this step")
@@ -1013,9 +1137,10 @@ class RecorderAuthoringTest {
                 assertTrue(repo.draft(requireNotNull(id))!!.nodes.none { it is InputNode })
                 pickElement("Search", "Show me where it is")
             }
-            press("Preview text entry")
+            if (imageResult) press("Preview text entry")
             press("Save, search and find results")
-            pickElement("One Piece - Instrumental", "Select in Screen Understanding")
+            pickElement("One Piece - Instrumental", if (imageResult) "Select in Screen Understanding" else "Show me")
+            press("More")
             await("Expected the save and correction choices for the selected result") {
                 val options = nodes().map { it.text?.toString() }
                 "UI element · preview" in options && "Reject and choose another" in options
@@ -1037,22 +1162,24 @@ class RecorderAuthoringTest {
                 press("Save only")
             }
             await("Expected a condition suggestion after saving the final video") {
-                nodes().any { it.text?.startsWith("Add a condition for “") == true }
+                nodes().any { it.text?.toString() == "Review flow" }
             }
-            press("Add condition")
-            press("Describe another condition")
-            await("Could not enter a custom condition") {
-                nodes().singleOrNull { it.packageName == context.packageName && it.isEditable }
-                    ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                            if (fallbackSearch) "if image not found, search luffy in the same search box again" else "on image not found, open Notes fixture")
-                    }) == true
+            if (!imageResult) {
+                replyToRecorder("If it’s missing, open Notes fixture.")
+                await("The exact destination was not saved to the draft") {
+                    repo.draft(requireNotNull(id))?.nodes?.any { it is LaunchAppNode } == true
+                }
+                assertTrue(nodes().any { it.packageName == pkg && it.text?.toString() == "One Piece - Instrumental" })
+            } else {
+                press("Add condition")
+                enterReply(if (fallbackSearch) "if image not found, search luffy in the same search box again"
+                    else "on image not found, open Notes fixture")
+                press("Review condition")
+                if (fallbackSearch) await("Review did not show the exact fallback search") {
+                    nodes().any { it.text?.contains("submit “luffy” once") == true }
+                }
+                press("Yes, save condition")
             }
-            press("Review condition")
-            if (fallbackSearch) await("Review did not show the exact fallback search") {
-                nodes().any { it.text?.contains("submit “luffy” once") == true }
-            }
-            press("Yes, save condition")
             press("Finish · review graph")
             press("Save", prefix = true)
             val graph = requireNotNull(repo.load(requireNotNull(id)))

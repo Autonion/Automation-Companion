@@ -12,7 +12,7 @@ import java.util.UUID
 
 /** Authoring only. Replay consumes the saved native nodes, without contacting a model. */
 internal class GuidedPlanReview(
-    private val service: AccessibilityService, private val steps: List<GuideStep>,
+    private val service: AccessibilityService, steps: List<GuideStep>,
     private val destinations: Map<String, String>, private val pkg: () -> String,
     private val switchPackage: (String) -> Unit, private val assistant: RecorderAssistant,
     private val append: (FlowNode, AssistedBranch?) -> Unit, private val hide: suspend () -> Long,
@@ -20,6 +20,7 @@ internal class GuidedPlanReview(
     private val pick: suspend (WindowStamp, List<Pair<String, Rect>>) -> Int?,
     private val removePending: () -> Unit
 ) {
+    private val steps = steps.toMutableList()
     private var index = 0
     val complete get() = index == steps.size
     private val step get() = steps[index]
@@ -100,6 +101,31 @@ internal class GuidedPlanReview(
     }
 
     val proposedControl get() = chosen
+    val canUseImage get() = !complete && !pending && (prerequisite || tapping || selectingField || step.action == GuideAction.IMAGE)
+    val prefersImage get() = canUseImage && (step.action == GuideAction.IMAGE || controls.isEmpty())
+    val canEditQuery get() = !complete && !pending && step.action == GuideAction.QUERY
+    val canEditText get() = !complete && !pending && !prerequisite && step.action == GuideAction.INPUT_TEXT
+    val replyStep get() = if (complete) "finished" else step.action.name.lowercase()
+    val rejectionCount get() = rejected.size + rejectedSources.size
+    val hasProposal get() = text != null || chosen != null
+    fun revise(value: String) {
+        require((canEditQuery || canEditText) && value.isNotBlank() && value.length <= if (canEditQuery) 200 else 2000) {
+            "Enter the replacement text for this step."
+        }
+        steps[index] = step.copy(value = value)
+    }
+
+    suspend fun rejectSuggestion() {
+        chosen?.let { rejected.add(it.selector) }
+        text?.let { rejectedSources.add(requireNotNull(scan).sourceFor(it)) }
+        inspect()
+    }
+
+    suspend fun pickImage(image: suspend (RecorderControl?, WindowStamp?) -> Unit) {
+        check(canUseImage) { "Finish this step before selecting an image." }
+        image(chosen, scan?.stamp)
+    }
+
     val proposedBounds get() = chosen?.bounds ?: text?.bounds
 
     suspend fun restoreSelection() {
@@ -165,7 +191,8 @@ internal class GuidedPlanReview(
         inspect()
     }
 
-    fun draw(label: (String) -> Unit, button: (String, suspend () -> Unit) -> Unit, image: (RecorderControl?, WindowStamp?) -> Unit,
+    fun draw(label: (String) -> Unit, button: (String, suspend () -> Unit) -> Unit,
+             primary: (String, suspend () -> Unit) -> Unit, image: (RecorderControl?, WindowStamp?) -> Unit,
              condition: (String, suspend (AssistedBranch) -> Unit) -> Unit) {
         savedTap?.let { (node, _) ->
             label(if (attempted) service.getString(R.string.flow_recorder_this_step_is_saved_check_the) else service.getString(R.string.flow_recorder_step_saved))
@@ -175,7 +202,7 @@ internal class GuidedPlanReview(
                 is GestureNode -> service.getString(R.string.flow_recorder_perform_the_swipe)
                 else -> service.getString(R.string.flow_recorder_test_the_saved_tap)
             }
-            button(if (attempted) "Retry · $action" else action) { continueAfterSave(true) }
+            primary(if (attempted) "Retry · $action" else action) { continueAfterSave(true) }
             button(if (attempted) service.getString(R.string.flow_recorder_i_completed_this_step_continue) else service.getString(R.string.flow_recorder_continue_without_testing)) { continueAfterSave(false) }
             button(service.getString(R.string.flow_recorder_remove_and_replace_this_step)) {
                 removePending()
@@ -197,13 +224,13 @@ internal class GuidedPlanReview(
             if (selectedText != null) {
                 val shown = if (step.action == GuideAction.READ_FIRST_LINE) selectedText.text.lineSequence().first() else selectedText.text
                 label("Use “${shown.take(180)}”? Replay reads the current text from this ${if (scan?.sourceFor(selectedText)?.path == null) "element" else "position in the screen layout"}.")
-                button(service.getString(R.string.flow_recorder_save_text_source)) { saveSource(selectedText) }
+                primary(service.getString(R.string.flow_recorder_save_text_source)) { saveSource(selectedText) }
                 button(service.getString(R.string.flow_recorder_thats_not_it_look_again)) { rejectedSources.add(requireNotNull(scan).sourceFor(selectedText)); inspect() }
             } else if (selected != null) {
                 label(if (selectingField && step.action in setOf(GuideAction.QUERY, GuideAction.INPUT_TEXT))
                     "Enter “${step.value}” in “${selected.selector.title.take(120)}”" + (if (querying) " and submit?" else "?")
                 else "Use “${selected.selector.title.take(120)}” at the ${position(selected.bounds)}?")
-                button(if (prerequisite || tapping) service.getString(R.string.flow_recorder_save_and_tap) else if (input) service.getString(R.string.flow_recorder_save_input_field) else service.getString(R.string.flow_recorder_save_and_search)) {
+                primary(if (prerequisite || tapping) service.getString(R.string.flow_recorder_save_and_tap) else if (input) service.getString(R.string.flow_recorder_save_input_field) else service.getString(R.string.flow_recorder_save_and_search)) {
                     confirmControl(selected)
                 }
                 if (prerequisite || tapping || querying)
@@ -218,14 +245,15 @@ internal class GuidedPlanReview(
                 label(if (rejected.isEmpty() && rejectedSources.isEmpty()) service.getString(R.string.flow_recorder_select_the_target_in_screen_understanding)
                     else service.getString(R.string.flow_recorder_i_couldnt_verify_another_match_show))
             }
-            button(service.getString(R.string.flow_recorder_select_in_screen_understanding)) { selectOnScreen() }
+            if (!hasProposal && !prefersImage) primary("Show me") { selectOnScreen() }
+            else button(service.getString(R.string.flow_recorder_select_in_screen_understanding)) { selectOnScreen() }
             if (prerequisite || tapping || selectingField) image(chosen, scan?.stamp)
             button(service.getString(R.string.flow_recorder_check_this_screen)) { inspect() }
             if (!prerequisite) button(service.getString(R.string.flow_recorder_record_a_tap_first)) { prerequisite = true; inspect(); chosen = null }
             else button(service.getString(R.string.flow_recorder_return_to_planned_step)) { prerequisite = false; inspect() }
             return
         }
-        button(when (step.action) {
+        primary(when (step.action) {
             GuideAction.OPEN_APP -> "Save and open ${step.value}"
             GuideAction.SCROLL_TO_END -> "Save and scroll to the bottom"
             GuideAction.SWIPE -> "Save and swipe ${step.value}"
