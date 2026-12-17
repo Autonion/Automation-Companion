@@ -97,6 +97,8 @@ class ScreenCaptureProvider(private val context: Context) : FlowCaptureFrames {
 
     fun isActive(): Boolean = isStarted
 
+    internal fun suspendFrames() { projection?.detachReader() }
+
     override fun requestFreshFrame() {
         val session = checkNotNull(projection) { "Screen sharing stopped." }
         val metrics = getRealDisplayMetrics()

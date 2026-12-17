@@ -136,7 +136,8 @@ data class StartNode(
     override val onFailureEdgeId: String? = null,
     override val timeoutMs: Long = 10_000L,
     val appPackageName: String? = null,
-    val launchFlags: Int = 0
+    val launchFlags: Int = 0,
+    val confirmOpenScreen: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.START
 }
@@ -207,7 +208,8 @@ data class VisualTriggerNode(
     val recordedImage: RecordedImage? = null,
     val ifMissing: MissingTargetCondition? = null,
     val imageWaitMs: Long = 6_000L,
-    val recordedSearchResult: Boolean = false
+    val recordedSearchResult: Boolean = false,
+    val watch: TargetWatch? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }
@@ -249,7 +251,8 @@ data class ScreenMLNode(
     val recordedTextSource: RecordedTextSource? = null,
     val reopenSearch: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField? = null,
     val firstLineOnly: Boolean = false,
-    val recordedSearchOpener: Boolean = false
+    val recordedSearchOpener: Boolean = false,
+    val watch: TargetWatch? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
@@ -369,7 +372,8 @@ data class InputNode(
     val recordedField: RecordedSelector? = null,
     val ifMissing: MissingTargetCondition? = null,
     val replaceSearchQuery: String? = null,
-    val appendOnNewLine: Boolean = false
+    val appendOnNewLine: Boolean = false,
+    val firstLineOnly: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.INPUT
 }
@@ -389,6 +393,26 @@ fun FlowNode.configurationWarning(): String? {
         }
         else -> null
     }
+}
+
+/** Only explicit, reviewed screen demonstrations opt in. Null keeps one-shot and miss-branch semantics. */
+@Serializable
+data class TargetWatch(val mode: Mode, val limit: Int = 0, val intervalSeconds: Int = 0) {
+    enum class Mode { FIRST, EACH, WHILE_VISIBLE, DISAPPEAR }
+    val continuous get() = mode == Mode.EACH || mode == Mode.WHILE_VISIBLE
+    val untilStopped get() = continuous && limit == 0
+    val description get() = when (mode) {
+        Mode.FIRST -> "Wait for the first match and tap once"
+        Mode.DISAPPEAR -> "Wait for it to appear, then disappear without tapping"
+        Mode.EACH -> "Tap once per appearance"
+        Mode.WHILE_VISIBLE -> "Tap every $intervalSeconds seconds while visible"
+    } + if (!continuous) "" else if (limit == 0) " until stopped" else " · $limit taps total"
+}
+
+internal val FlowNode.targetWatch: TargetWatch? get() = when (this) {
+    is ScreenMLNode -> watch
+    is VisualTriggerNode -> watch
+    else -> null
 }
 
 fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null) ||

@@ -238,6 +238,25 @@ internal class MissingSearchQuery(val app: String, val intent: String) :
     IllegalArgumentException("What would you like to play or search for?")
 
 internal class RecorderAssistant(private val reply: suspend (String, String) -> String) {
+    /** Only an action suggestion. Never accept a target, literal, retry count or app from a model. */
+    suspend fun shownAction(words: String, kind: String): String? {
+        val raw = reply("Classify the intended action for a user-selected $kind. Return only a JSON object with one field, " +
+            """{"action":"TAP"}. Valid action values are TAP, WAIT_TAP, EACH_APPEARANCE, READ_TEXT and UNKNOWN. """ +
+            "TAP is a single ordinary touch. WAIT_TAP is one tap after waiting. EACH_APPEARANCE means one tap each time it returns. " +
+            "Use UNKNOWN for negation, multiple steps, sending, text entry, numeric limits or unclear instructions.", words)
+        val body = responseBody(raw)
+        // The local model can return a bare label. The other clients enforce JSON.
+        val code = if (body.startsWith('{') || body.startsWith('"')) {
+            val parsed = try { json.parseToJsonElement(body) } catch (_: IllegalArgumentException) { return null }
+            val value = if (parsed is JsonObject) {
+                if (parsed.keys != setOf("action")) return null
+                parsed["action"]
+            } else parsed
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        } else body
+        return code.trim().uppercase().takeIf { it in setOf("TAP", "WAIT_TAP", "EACH_APPEARANCE", "READ_TEXT") }
+    }
+
     private val json = Json
     private fun responseBody(raw: String) =
         raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()

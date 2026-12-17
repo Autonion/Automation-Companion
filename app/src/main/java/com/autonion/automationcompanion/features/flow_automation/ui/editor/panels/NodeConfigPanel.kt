@@ -202,7 +202,25 @@ fun NodeConfigPanel(
                     node is ScreenMLNode && node.recordedTextSource != null)) {
                 TextButton(onClick = onRecordAgain) { Text(stringResource(R.string.flow_branch_reselect)) }
             }
-            if (onAddRecovery != null && node.conditionTarget != null && node.missingTargetCondition == null) {
+            node.targetWatch?.let { rule ->
+                Text(rule.description, color = editorColors.panelText)
+                if (rule.continuous) {
+                    var count by remember(node.id) { mutableStateOf(rule.limit.toString()) }
+                    OutlinedTextField(value = count, onValueChange = { value ->
+                        count = value
+                        value.toIntOrNull()?.takeIf { it >= 0 }?.let {
+                            val updated = rule.copy(limit = it)
+                            when (node) {
+                                is ScreenMLNode -> onUpdateNode(node.copy(watch = updated))
+                                is VisualTriggerNode -> onUpdateNode(node.copy(watch = updated))
+                                else -> Unit
+                            }
+                        }
+                    }, isError = (count.toIntOrNull() ?: -1) < 0, singleLine = true,
+                        label = { Text("Tap limit · 0 until stopped") })
+                }
+            }
+            if (onAddRecovery != null && node.targetWatch == null && node.conditionTarget != null && node.missingTargetCondition == null) {
                 var adding by rememberSaveable(node.id) { mutableStateOf(false) }
                 TextButton(onClick = { adding = true }) { Text(stringResource(R.string.flow_branch_add_missing)) }
                 if (adding) MissingBranchDialog(node, onAddRecovery, onDismiss = { adding = false })
@@ -480,14 +498,15 @@ private fun StartNodeConfig(node: StartNode, onUpdate: (FlowNode) -> Unit) {
     AppPickerDropdown(
         selectedPackage = node.appPackageName ?: "",
         onAppSelected = { pkg ->
-            onUpdate(node.copy(appPackageName = pkg))
+            onUpdate(node.copy(appPackageName = pkg, confirmOpenScreen = false))
         },
         accentColor = NodeColors.StartGreen
     )
 
     Spacer(Modifier.height(4.dp))
     Text(
-        "Optional — leave empty to start flow without launching an app",
+        if (node.confirmOpenScreen) "Open the screen yourself, then confirm Ready on replay."
+        else "Optional — leave empty to start flow without launching an app",
         color = editorColors.panelDimText,
         fontSize = 11.sp
     )

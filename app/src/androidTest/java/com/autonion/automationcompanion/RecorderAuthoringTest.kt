@@ -12,6 +12,11 @@ import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaPro
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
+import com.autonion.automationcompanion.features.flow_automation.recorder.ConversationPanel
+import com.autonion.automationcompanion.features.flow_automation.recorder.ScreenLesson
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderReplyFailure
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorViewModel
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 import com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationActivity
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -461,6 +466,350 @@ class RecorderAuthoringTest {
         } finally {
             ui.setRotation(UiAutomation.ROTATION_UNFREEZE)
             inst.runOnMainSync { resumedEditor()?.finish() }
+        }
+    }
+
+    // Single instrumentation invocation keeps the service alive across cases on physical devices.
+    private val phoneDemo get() = InstrumentationRegistry.getArguments().getString("phoneDemo") == "fixture"
+    private fun evidence(message: String) = inst.sendStatus(0, android.os.Bundle().apply {
+        putString("stream", "\nSCREEN_TEST $message\n")
+    })
+
+    private fun prepareDemo() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && (Build.MODEL.contains("sdk", true) || phoneDemo))
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        if (phoneDemo) {
+            check(com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.value == null)
+            if (!AccessibilityRouter.isServiceConnected()) {
+                evidence("waiting for Accessibility")
+                await("Accessibility was not reconnected", 300000) { AccessibilityRouter.isServiceConnected() }
+                evidence("Accessibility connected")
+                SystemClock.sleep(1200)
+            }
+        } else awaitRecorderTestService(ui)
+    }
+
+    private fun demoConsent(replaying: Boolean) {
+        if (!phoneDemo) {
+            consent()
+            if (!replaying) press("Save")
+            return
+        }
+        evidence(if (replaying) "replay permission" else "crop permission")
+        // On the phone the owner makes both system consent decisions.
+        press("Continue")
+        var clicked = false
+        await("Waiting for crop review or replay after screen sharing", 150000) {
+            val controls = nodes().filter { it.packageName == context.packageName }
+            if (replaying) return@await controls.any { it.text?.toString()?.endsWith("Tap when ready") == true }
+            // Some devices return directly to the review with an approved crop.
+            if (controls.any { it.text?.toString() == "Review start" } &&
+                controls.any { it.text?.toString()?.startsWith("Selected image") == true }) return@await true
+            if (!clicked) {
+                val save = controls.firstOrNull { it.text?.toString().equals("Save", true) ||
+                    it.contentDescription?.toString().equals("Save", true) }
+                if (save != null && controls.none { it.text?.toString() == "Flow assistant" }) {
+                    clicked = generateSequence(save) { it.parent }.firstOrNull { it.isEnabled && it.isClickable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+            }
+            false
+        }
+    }
+
+    private fun demoEditor(block: (FlowEditorViewModel, String) -> Unit) {
+        openFixture()
+        val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent)
+        lateinit var editor: FlowEditorViewModel
+        var draftId: String? = null
+        try {
+            scenario.onActivity { editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java] }
+            press("Show me on screen")
+            val original = editor.state.value.graph
+            check(original.nodes.size == 1 && !repo.exists(original.id) && repo.draft(original.id) == null)
+            draftId = original.id
+            block(editor, original.id)
+        } finally {
+            scenario.close()
+            draftId?.let { repo.clearDraft(it) }
+        }
+    }
+
+    /** No Accessibility or screen data required. Keep the configured and comparison results separate. */
+    @Test fun directGeminiShownAction() {
+        assumeTrue(phoneDemo && RecorderFreeComparison.googleOnly && RecorderFreeComparison.enabled)
+        val initial = RecorderModel.selected(context)
+        val cloud = requireNotNull(RecorderModel.configured(context, InferenceMode.CLOUD_API))
+        check(cloud.endpoint == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        val words = "Give the chosen button a single ordinary touch."
+        val trace = org.json.JSONObject()
+        val outcomes = listOf(false, true).map { comparison ->
+            val name = if (comparison) RecorderFreeComparison.flashLite else cloud.model
+            val assistant = com.autonion.automationcompanion.features.flow_automation.recorder.RecorderAssistant { system, input ->
+                if (comparison) RecorderFreeComparison.reply(cloud, system, input, trace)
+                else cloud.reply(context, system, input, sessionChoice = true)
+            }
+            val start = SystemClock.elapsedRealtime()
+            val attempt = runCatching { kotlinx.coroutines.runBlocking { assistant.shownAction(words, "target") } }
+            val error = attempt.exceptionOrNull()
+            val issue = if (error is RecorderReplyFailure) error.message else error?.javaClass?.simpleName
+            evidence("Google model=$name class=${attempt.getOrNull()} issue=$issue ms=${SystemClock.elapsedRealtime()-start}")
+            if (comparison) evidence("Google comparison $trace")
+            check(RecorderModel.selected(context) == initial && RecorderModel.configured(context, cloud.mode) == cloud)
+            attempt.getOrNull()
+        }
+        assertTrue("No usable action from either direct Gemini model", outcomes.any { it == "TAP" })
+    }
+
+    @Test fun demonstratedModelHandoffs() {
+        assumeTrue(phoneDemo && InstrumentationRegistry.getArguments().getString("synthetic") == "true")
+        prepareDemo()
+        val initial = RecorderModel.selected(context)
+        val options = RecorderModel.available(context)
+        evidence("default=${initial?.name} models=${options.joinToString { it.name }}")
+        check(options.size == 3 && initial != null)
+        demoEditor { vm, id ->
+            openFixture()
+            ui.waitForIdle(600, 4000)
+            press("Show assistant controls")
+            replyToRecorder("Tap Bookmarks whenever it appears")
+            assertTargetFormats()
+            press("Screen Understanding")
+            val recorder = requireNotNull(vm.recorder)
+            fun read(field: String) = recorder.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(recorder)
+            val panel = read("conversation") as ConversationPanel
+            val screen = read("lesson") as ScreenLesson
+            val target = requireNotNull(screen.target)
+            val others = options.filter { it != initial }
+            val path = listOf(initial, others[0], others[1], initial, others[1], others[0], initial)
+            val called = mutableSetOf<RecorderModel>()
+            val missed = mutableListOf<InferenceMode>()
+            for ((index, next) in path.withIndex()) {
+                if (index > 0) {
+                    val old = panel.model
+                    val draft = "${index + 1} times"
+                    enterReply(draft)
+                    val previous = screen.intent
+                    fun verify(model: RecorderModel) {
+                        check(panel.model == model && screen.target === target && previous == screen.intent)
+                        check(RecorderModel.selected(context) == initial && repo.draft(id) == null)
+                        await("Partial reply lost") { nodes().any { it.packageName == context.packageName && it.isEditable && it.text?.toString() == draft } }
+                    }
+                    press("Switch assistant")
+                    press(next.name)
+                    press("Cancel")
+                    verify(old)
+                    press("Switch assistant")
+                    press(next.name)
+                    press("Use for this recording")
+                    verify(next)
+                    press("Reply")
+                    await("Correction lost") { screen.intent?.watch?.limit == index + 1 && screen.target === target }
+                    evidence("switch ${old.mode} to ${next.mode} retained target, correction, draft and default")
+                }
+                if (called.add(next)) {
+                    val cloud = next.mode == InferenceMode.CLOUD_API
+                    if (cloud) check(InstrumentationRegistry.getArguments().getString("reviewCloud") == "true" &&
+                        android.net.Uri.parse(next.endpoint).host == "generativelanguage.googleapis.com")
+                    val start = SystemClock.elapsedRealtime()
+                    val words = "Give the chosen button a single ordinary touch."
+                    val test = runCatching { kotlinx.coroutines.runBlocking {
+                        val assistant = requireNotNull(panel.assistant)
+                        assistant.shownAction(words, "target")
+                    } }
+                    val error = test.exceptionOrNull()
+                    val issue = if (error is RecorderReplyFailure) error.message else error?.javaClass?.simpleName
+                    evidence("live ${next.mode} class=${test.getOrNull()} error=$issue ms=${SystemClock.elapsedRealtime() - start}")
+                    if (test.getOrNull() != "TAP") missed.add(next.mode)
+                    check(screen.target === target && screen.intent?.watch?.mode == TargetWatch.Mode.EACH)
+                }
+            }
+            press("Review start")
+            press("I’ll open it · Save step")
+            await("Corrected step not saved") { repo.draft(id)?.nodes?.last()?.targetWatch?.limit == 7 }
+            val node = repo.draft(id)!!.nodes.last() as ScreenMLNode
+            check(node.recordedSelector == target.control?.selector && node.recordedSelector?.packageName == inst.context.packageName)
+            check(RecorderModel.selected(context) == initial)
+            press("Stop")
+            evidence("final graph retained target and limit 7, default unchanged")
+            assertTrue("Action classification failed for $missed", missed.isEmpty())
+        }
+    }
+
+    @Test fun demonstrateElementFromEmptyPrompt() = demonstrate(false)
+    @Test fun demonstrateImageFromEmptyPrompt() = demonstrate(true)
+    @Test fun replayDemonstratedImage() = demonstrate(true, replay = true)
+
+    @Test fun addingALaterStepRequiresAnAppearanceLimit() = demonstrate(false, continueWatch = true)
+
+    private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false) {
+        prepareDemo()
+        demoEditor { _, id ->
+            openFixture()
+            ui.waitForIdle(600, 4000)
+            press("Show assistant controls")
+            if (image) replyToRecorder("Tap Bookmarks whenever it appears")
+            else {
+                press("Point on screen")
+                await("Point picker missing") { nodes().any { it.text?.toString()?.startsWith("Point to a target") == true } }
+                val box = android.graphics.Rect()
+                nodes().first { it.packageName == inst.context.packageName && it.text?.toString().equals("Bookmarks", true) }.getBoundsInScreen(box)
+                val now = SystemClock.uptimeMillis()
+                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                    val event = android.view.MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, box.exactCenterX(), box.exactCenterY(), 0)
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    try { check(ui.injectInputEvent(event, true)) } finally { event.recycle() }
+                }
+                await("Pointing must select, without tapping") { nodes().any { it.text?.toString() == "What should happen with this target?" } }
+                replyToRecorder("Tap it whenever it appears")
+            }
+            assertTargetFormats()
+            press(if (image) "Image Match" else "Screen Understanding")
+            if (image) demoConsent(false)
+            if (replay) {
+                await("Missing image review") { nodes().any { it.text?.toString() == "Review start" } }
+                replyToRecorder("two times")
+                await("Did not keep the image when correcting the count") { nodes().any { it.text?.contains("2 taps total") == true } }
+            }
+            press("Review start")
+            press("I’ll open it · Save step")
+            await("The approved watch was not saved") {
+                val draft = repo.draft(id)
+                draft?.nodes?.size == 2 && draft.findStartNode()?.confirmOpenScreen == true &&
+                    draft.nodes.singleOrNull { it.targetWatch?.mode == TargetWatch.Mode.EACH } != null
+            }
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            if (continueWatch) {
+                press("Set a limit and add a step")
+                replyToRecorder("3")
+                await("Watch was not bounded") { repo.draft(id)?.nodes?.last()?.targetWatch?.limit == 3 }
+                replyToRecorder("Tap Bookmarks")
+                assertTargetFormats()
+                press("Screen Understanding")
+                press("Save step")
+                await("Could not add a step after bounding the watch") { repo.draft(id)?.nodes?.size == 3 }
+                replyToRecorder("if it's missing, scroll down until found and then tap if found")
+                press("Yes, save condition")
+                await("Missing unlimited retry branch") { repo.draft(id)?.nodes?.size == 4 }
+                val graph = requireNotNull(repo.draft(id))
+                val steps = graph.nodes.filterIsInstance<ScreenMLNode>()
+                val recovery = graph.nodes.filterIsInstance<GestureNode>().single()
+                assertEquals(3, steps.first().watch?.limit)
+                assertNull(steps.last().watch)
+                assertEquals(recovery.id, graph.failureEdge(steps.last().id)?.toNodeId)
+                assertEquals(steps.last().id, graph.outgoingEdges(recovery.id).single().toNodeId)
+                assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+                press("Stop")
+                return@demoEditor
+            }
+            if (replay) {
+                press("Stop")
+                val saved = repo.save(requireNotNull(repo.draft(id)).also { check(it.id == id && !repo.exists(id)) })
+                try {
+                    context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -80))
+                    await("Missing fixture") { nodes().any { it.text?.toString() == "Taps 0" } }
+                    context.startActivity(Intent(context, FlowMediaProjectionActivity::class.java)
+                        .setAction(FlowMediaProjectionActivity.ACTION_RUN_FLOW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(FlowMediaProjectionActivity.EXTRA_FLOW_ID, saved.id))
+                    demoConsent(true)
+                    // Consent returns to the editor's task. In prepared-screen mode the user
+                    // navigates to the desired screen before confirming the Ready prompt.
+                    context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -80))
+                    await("Fixture after screen sharing") { nodes().any { it.text?.toString() == "Taps 0" } }
+                    ui.waitForIdle(500, 4000)
+                    await("Missing Ready button") {
+                        nodes().firstOrNull { it.text?.toString()?.endsWith("Tap when ready") == true }
+                            ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    }
+                    await("First image tap", 15000) { nodes().any { it.text?.toString() == "Taps 1" } }
+                    SystemClock.sleep(3000)
+                    assertTrue(nodes().any { it.text?.toString() == "Taps 1" })
+                    press("Hide cover", targetPackage = inst.context.packageName)
+                    SystemClock.sleep(4000)
+                    press("Show cover", targetPackage = inst.context.packageName)
+                    await("Second image tap", 15000) { nodes().any { it.text?.toString() == "Taps 2" } }
+                    await("Did not stop at the chosen limit") {
+                        com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.value == null
+                    }
+                } finally {
+                    com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, saved.id)
+                    repo.delete(saved.id)
+                }
+                return@demoEditor
+            }
+            press("Undo step")
+            await("Undo must restore an empty Start") { repo.draft(id)?.nodes?.size == 1 && repo.draft(id)?.findStartNode()?.appPackageName == null }
+            press("Stop")
+        }
+    }
+
+    @Test fun watchRearmsOnlyAfterVerifiedAbsence() {
+        prepareDemo()
+        context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -80))
+        await("Missing fixture") { nodes().any { it.text?.toString() == "Taps 0" } }
+        val pkg = inst.context.packageName
+        val target = kotlinx.coroutines.runBlocking {
+            com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow.scan(pkg)
+                .controls.single { it.selector.title.equals("Bookmarks", true) }.selector
+        }
+        val start = StartNode(appPackageName = pkg, confirmOpenScreen = true)
+        val step = ScreenMLNode(recordedSelector = target, watch = TargetWatch(TargetWatch.Mode.EACH, limit = 2))
+        val graph = FlowGraph(name = "Appearance", nodes = listOf(start, step), edges = listOf(FlowEdge(fromNodeId = start.id, toNodeId = step.id)))
+        val engine = com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionEngine(context)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        try {
+            engine.execute(graph, scope)
+            await("Missing Ready button") {
+                nodes().firstOrNull { it.text?.toString()?.endsWith("Tap when ready") == true }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("First appearance") { nodes().any { it.text?.toString() == "Taps 1" } }
+            SystemClock.sleep(2500)
+            assertTrue(nodes().any { it.text?.toString() == "Taps 1" })
+            press("Hide cover", targetPackage = pkg)
+            SystemClock.sleep(2800)
+            press("Show cover", targetPackage = pkg)
+            await("Second appearance") { nodes().any { it.text?.toString() == "Taps 2" } }
+            await("Exceeded tap limit") { !engine.isRunning() }
+        } finally { engine.stop() }
+    }
+
+    @Test fun teachNavigationBeforeDeferredTarget() {
+        prepareDemo()
+        demoEditor { _, id ->
+            openFixture()
+            press("Show assistant controls")
+            replyToRecorder("Tap Bookmarks whenever it appears")
+            assertTargetFormats()
+            press("Screen Understanding")
+            replyToRecorder("Actually only the first time")
+            press("Review start")
+            press("Teach the steps to get here")
+            assertTrue(repo.draft(id)?.nodes.orEmpty().size <= 1)
+            context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -7))
+            await("Missing navigation page") { nodes().any { it.text?.toString().equals("Home", true) } }
+            replyToRecorder("Tap Home")
+            assertTargetFormats()
+            press("Screen Understanding")
+            press("Save step")
+            await("Navigation was not recorded") { repo.draft(id)?.nodes?.size == 2 }
+            openFixture()
+            ui.waitForIdle(600, 4000)
+            press("Return to Bookmarks")
+            press("Save step")
+            await("Did not append deferred action") { repo.draft(id)?.nodes?.size == 3 }
+            val graph = requireNotNull(repo.draft(id))
+            val actions = graph.nodes.filterIsInstance<ScreenMLNode>()
+            assertEquals(listOf("home", "bookmarks"), actions.map { it.recordedSelector?.title?.lowercase() })
+            assertEquals(TargetWatch.Mode.FIRST, actions.last().watch?.mode)
+            assertFalse(graph.findStartNode()!!.confirmOpenScreen)
+            assertEquals(actions.first().id, graph.incomingSteps(actions.last().id).single().fromNodeId)
+            press("Stop")
         }
     }
 

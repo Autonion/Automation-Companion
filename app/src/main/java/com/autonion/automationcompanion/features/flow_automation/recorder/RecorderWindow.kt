@@ -126,6 +126,25 @@ internal object RecorderWindow {
         }
     }
 
+    /** Discover an app only after the user asks to inspect the screen. */
+    fun foregroundPackage(): String {
+        val service = service()
+        val window = service.windows.singleOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused &&
+                it.displayId == android.view.Display.DEFAULT_DISPLAY
+        }
+        val pkg = checkNotNull(window?.root?.packageName?.toString()) { "Open one app in full screen, then try again." }
+        requireEligible(pkg, service)
+        val home = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
+        check(service.packageManager.queryIntentActivities(home, 0).none { it.activityInfo.packageName == pkg } &&
+            service.packageManager.getLaunchIntentForPackage(pkg) != null &&
+            !service.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            "Open the app you want to automate first."
+        }
+        stamp(pkg)
+        return pkg
+    }
+
     fun stamp(pkg: String): WindowStamp {
         requireEligible(pkg)
         val service = service()

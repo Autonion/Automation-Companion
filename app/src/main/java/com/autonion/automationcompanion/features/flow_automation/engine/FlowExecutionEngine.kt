@@ -168,7 +168,15 @@ class FlowExecutionEngine(
             // A recorded condition can require another protected-window check and a fresh frame per attempt.
             val recoveryMs = (node.missingTargetCondition?.attempts ?: 0) * 7_000L
             val timeout = node.timeoutMs.coerceAtMost(Long.MAX_VALUE - recoveryMs) + recoveryMs
-            withTimeoutOrNull(timeout) { executor.execute(node, context) }
+            if (node is StartNode && node.confirmOpenScreen) {
+                if (context.graph?.let { graph -> graph.outgoingEdges(node.id).singleOrNull()
+                    ?.let { graph.nodeById(it.toNodeId) as? VisualTriggerNode }?.watch } != null)
+                    screenCaptureProvider?.suspendFrames()
+                confirmScreen(requireNotNull(node.appPackageName)) { isPaused }
+                NodeResult.Success
+            } else if (node.targetWatch != null) {
+                runScreenWatch(node, screenCaptureProvider) { isPaused }
+            } else withTimeoutOrNull(timeout) { executor.execute(node, context) }
                 ?: NodeResult.Failure("Timed out after ${timeout}ms", allowRecovery = node !is VisualTriggerNode && node !is ScreenMLNode)
         } catch (e: CancellationException) {
             throw e

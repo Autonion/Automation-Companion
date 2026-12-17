@@ -55,6 +55,7 @@ data class FlowGraph(
         key != null && condition == EdgeCondition.IfImageFound(key))
 
     internal fun hasOpenSuccessPort(id: String): Boolean {
+        if (nodeById(id)?.targetWatch?.untilStopped == true) return false
         val key = nodeById(id)?.let(::resultKey)
         return outgoingEdges(id).none {
             it.coversSuccess(key) || it.condition is EdgeCondition.Else || it.condition is EdgeCondition.StopExecution
@@ -70,6 +71,10 @@ data class FlowGraph(
         val routes = outgoingEdges(node.id)
         val key = resultKey(node)
         return when {
+            node.targetWatch?.untilStopped == true && routes.isNotEmpty() ->
+                "Choose a tap limit for “${node.label}” before adding another step."
+            node.targetWatch != null && routes.any { !it.isContinuation() } ->
+                "A watched step waits for its target. Remove its competing condition."
             routes.count { it.isFailurePath || it.condition == EdgeCondition.IfNotImageFound(key) } > 1 ->
                 "“${node.label}” has two missing or failure paths. Keep only one."
             routes.count { it.coversSuccess(key) } > 1 ->

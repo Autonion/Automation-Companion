@@ -27,7 +27,7 @@ import java.util.UUID
 /** Owned by one editor. Every capture, write and dispatch starts in a button listener. */
 internal class RecorderOverlay(
     private val service: AccessibilityService,
-    private var pkg: String,
+    initialPackage: String?,
     private val manualHint: String,
     model: RecorderModel?,
     targets: List<String>,
@@ -44,7 +44,8 @@ internal class RecorderOverlay(
     private val onConditionChange: (FlowNode, AssistedBranch) -> FlowNode,
     private val searchBranchSteps: (String?, String, String) -> Pair<ScreenMLNode, InputNode>,
     private val onChooseNode: suspend (Boolean) -> FlowNode?,
-    private val onFinish: () -> Unit
+    private val onFinish: () -> Unit,
+    private val lesson: ScreenLesson? = null
 ) : AccessibilityFeature {
     companion object {
         private var active: RecorderOverlay? = null
@@ -52,6 +53,10 @@ internal class RecorderOverlay(
     }
 
     private val id = UUID.randomUUID().toString()
+    private var boundApp = initialPackage
+    private var pkg: String
+        get() = checkNotNull(boundApp) { "Open an application and point to a target first." }
+        set(value) { boundApp = value }
     private val wm = service.getSystemService(WindowManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
@@ -91,9 +96,10 @@ internal class RecorderOverlay(
     }
     private var branchEditor: BranchEditor? = null
     private var status = ""
-    private val conversation: ConversationPanel? = model?.let {
-        ConversationPanel(service, it, { sizePanel(resetScroll = false) }, ::render, ::respond, ::finish, ::undoEdit)
-    }
+    private val conversation: ConversationPanel? = if (model == null && lesson == null) null else
+        ConversationPanel(service, model, { sizePanel(resetScroll = false) }, ::render,
+            { value -> if (lesson == null) respond(value) else screenReply(lesson, value) }, ::finish, ::undoEdit)
+            .also { if (lesson != null) it.prefill(lesson.partial.take(2000)) }
     private val assistant: RecorderAssistant? = conversation?.assistant
     private var primaryAction: Button? = null
     private var saveOnly: Button? = null
@@ -201,7 +207,7 @@ internal class RecorderOverlay(
         }
     }
 
-    private var collapsed = model != null
+    private var collapsed = model != null || lesson != null
     private val orb = TextView(service).apply {
         text = "✦"
         gravity = Gravity.CENTER
@@ -212,9 +218,14 @@ internal class RecorderOverlay(
             intArrayOf(Color.rgb(91, 103, 226), Color.rgb(58, 52, 127))).apply { shape = 1 }
         isFocusable = true
         setOnClickListener {
+            if (collapsed && lesson != null) {
+                val location = IntArray(2)
+                getLocationOnScreen(location)
+                lesson.orbY = location[1] + height / 2
+            }
             collapsed = !collapsed
             if (collapsed) conversation?.closeKeyboard()
-            sizePanel()
+            if (lesson != null && job == null) render() else sizePanel()
         }
         var downX = 0f
         var downY = 0f
@@ -265,6 +276,7 @@ internal class RecorderOverlay(
 
     fun show() {
         check(active == null) { "Finish the other recording first." }
+        if (lesson != null) launchVerified = true
         attachPanel()
         active = this
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
@@ -553,6 +565,20 @@ internal class RecorderOverlay(
 
     override fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {
         if (editorOpen || requestingGrant || capturingImage || retryImage) return
+        lesson?.let { screen ->
+            val previous = screen.target?.stamp ?: screen.test?.second ?: return
+            val scrolled = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.windowId == previous.id
+            val switched = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                event.packageName != service.packageName && event.packageName?.toString() != boundApp &&
+                service.windows.any { it.id == event.windowId && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            if (scrolled || switched) {
+                screen.forgetTarget()
+                removeHighlight()
+                status = "The screen changed. Point again to confirm the target."
+                if (job == null && conversation?.editing != true) render()
+            }
+            return
+        }
         val editing = paused || branchEditor != null || manualStep != null || configuredStepPending || entry != null ||
             conversation?.editing == true || conversation?.switching == true
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
@@ -632,6 +658,7 @@ internal class RecorderOverlay(
     }
 
     private fun reset(message: String, keepRecipientPreview: Boolean = false) {
+        lesson?.forgetTarget()
         job?.cancel()
         job = null
         if (!keepRecipientPreview) previewedRecipient = null
@@ -706,6 +733,7 @@ internal class RecorderOverlay(
             finally {
                 if (active === this@RecorderOverlay && currentCoroutineContext().isActive) {
                     job = null
+                    if (lesson != null) capture?.suspendFrames()
                     if (!requestingGrant) {
                         dock.visibility = View.VISIBLE
                         render()
@@ -970,6 +998,321 @@ internal class RecorderOverlay(
         wm.addView(dock, layout)
     }
 
+    private suspend fun inspectShown(screen: ScreenLesson, words: String? = null, crop: Boolean = false) {
+        conversation?.closeKeyboard()
+        val previous = screen.target
+        hidePanel()
+        val current = RecorderWindow.foregroundPackage()
+        if (previous != null && previous.pkg != current) {
+            screen.forgetTarget()
+            error("The app changed. Point again in the new app.")
+        }
+        pkg = current
+        val intent = screen.intent
+        val read = intent?.action == ShownAction.READ
+        val field = intent?.action in setOf(ShownAction.PASTE, ShownAction.TYPE)
+        // A reply can arrive while the app is still replacing its application window.
+        // Wait before discovering a new target. Never rebind an existing approval here.
+        if (previous == null && words != null) RecorderWindow.awaitForeground(current)
+        val scan = RecorderWindow.scan(current, readText = read)
+        status = ""
+        screen.test = null
+        if (crop) {
+            screen.forgetTarget()
+            requestImage(previous?.control, scan.stamp)
+            return
+        }
+        if (read) {
+            val index = pickElement(scan.stamp, scan.texts.map { it.text.take(100) to it.bounds }) ?: return
+            val selectedText = scan.texts[index]
+            screen.target = ShownTarget(current, scan.stamp, text = selectedText.copy(source = scan.sourceFor(selectedText)))
+                .revalidate(intent, returning = true)
+            return
+        }
+        val point = if (words != null) null else pickScreenPoint(service, wm) ?: return
+        val picked = scan.shownControl(point, words.orEmpty(), screen.orbY, field)
+        if (picked == null && point == null) {
+            status = "I can’t tell which one you mean. Point to it on screen."
+            return
+        }
+        val fresh = RecorderWindow.reviewedScan(current, scan.stamp)
+        if (point != null) {
+            val now = fresh.shownControl(point, "", screen.orbY, field)
+            check(now?.selector == picked?.selector && now?.bounds == picked?.bounds) { "The screen moved. Point again." }
+        }
+        val control = picked?.takeIf { it.selector.identifiable }
+        screen.target = ShownTarget(current, fresh.stamp, control)
+        if (control == null) {
+            status = if (field) "Point to an editable text field." else "No stable label or ID here. Crop the image to match."
+        }
+    }
+
+    private fun screenReply(screen: ScreenLesson, value: String) {
+        if (job?.isActive == true) return
+        val words = value.trim().lowercase().trimEnd('.', '!')
+        when {
+            words in setOf("undo", "undo that") -> { undoEdit(); return }
+            words in setOf("done", "finish", "review flow") -> { finish(); return }
+            words in setOf("no", "wrong one", "not this one", "not that one", "this one, not that one", "choose again", "wrong target") -> {
+                screen.forgetTarget()
+                work { inspectShown(screen) }
+                return
+            }
+            screen.closedPath -> {
+                val count = (RetryReply.parse(words) as? RetryReply.Count)?.count ?: words.toIntOrNull()
+                if (count == null || count <= 0) {
+                    status = "Enter a positive number of taps, or keep watching until stopped."
+                    render()
+                } else work {
+                    screen.lastStep = screen.setLimit(requireNotNull(screen.lastStep), count)
+                    screen.endingWatch = false
+                    status = "The flow will continue after $count taps."
+                }
+                return
+            }
+        }
+        work {
+            val approved = screen.lastStep
+            if (approved?.conditionTarget != null && approved.targetWatch == null && screen.target == null &&
+                screen.intent == null && !recoveryAdded && (words.startsWith("if ") || words.contains("missing"))) {
+                val editor = shownCondition(approved)
+                branchEditor = editor
+                editor.writing = true
+                editor.description = value
+                status = ""
+                if (BranchDescription.common(value) != null) interpretCondition(editor, value)
+                return@work
+            }
+            val request = ShownIntent.local(value, screen.intent)
+            if (request == null) {
+                screen.modelQuestion = value
+                conversation?.prefill(value)
+                status = if (screen.intent?.askLimit == true) "How many taps? Enter a number or say “until stopped”."
+                    else "I’m not sure which action you mean. Try “tap it” or “type hello here”."
+                return@work
+            }
+            applyShownRequest(screen, request, value)
+        }
+    }
+
+    private suspend fun applyShownRequest(screen: ScreenLesson, request: ShownIntent, words: String) {
+        screen.modelQuestion = null
+        if (screen.intent == null || Regex("""(?i)\b(tap|press|click|select)\b""").containsMatchIn(words))
+            screen.instruction = words
+        screen.routeQuestion = false
+        screen.intent = request
+        status = ""
+        if (request.askLimit) return
+        val target = screen.target
+        if (request.action == ShownAction.PASTE && screen.sourceKey == null) {
+            if (target != null) screen.returning = PendingScreen(target, request, screen.instruction)
+            screen.forgetTarget()
+            screen.intent = ShownIntent(ShownAction.READ, firstLine = request.firstLine)
+            status = "Show me the text to read first. Open its app and choose the text."
+            return
+        }
+        if (request.action == ShownAction.READ && target?.text == null ||
+            request.action != ShownAction.READ && target?.text != null ||
+            request.action in setOf(ShownAction.PASTE, ShownAction.TYPE) && target?.control?.isTextField != true) {
+            screen.forgetTarget()
+        }
+        if (screen.target == null) inspectShown(screen, words)
+    }
+
+    private fun shownCondition(node: FlowNode) = BranchEditor(node.label, node.id, MissingTargetAction.WAIT) { rule ->
+        onConditionChange(node, rule)
+        recoveryAdded = true
+        undoCondition = true
+    }
+
+    private suspend fun validateShown(screen: ScreenLesson, chosen: ShownTarget, request: ShownIntent,
+                                      returning: Boolean = false): ShownTarget {
+        conversation?.closeKeyboard()
+        hidePanel()
+        val fresh = chosen.revalidate(request, returning)
+        if (fresh.image != null) {
+            val executor = VisualTriggerNodeExecutor(checkNotNull(capture) { "Share the screen and select the image again." })
+            check(executor.observeImage(fresh.image, fresh.stamp, false) { error("Unexpected dispatch") }) {
+                "The selected image isn’t visible. Show it again or choose a different crop."
+            }
+        }
+        if (!returning) check(screen.target === chosen && screen.intent == request) { "The screen changed. Point again." }
+        return fresh
+    }
+
+    private fun saveShown(screen: ScreenLesson, chosen: ShownTarget, request: ShownIntent, prepared: Boolean) = work {
+        val fresh = validateShown(screen, chosen, request)
+        val after = if (request.action == ShownAction.DISAPPEAR && request.value.isNotBlank()) {
+            val apps = com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.installedLaunchApps(service, assisted = true)
+            val app = checkNotNull(apps.singleOrNull { it.appName.equals(request.value, true) || it.packageName == request.value }) {
+                "Name one installed app exactly, or save the wait and show me the next step."
+            }
+            RecorderWindow.requireEligible(app.packageName)
+            LaunchAppNode(label = "Open " + app.appName, appPackageName = app.packageName, awaitRecordedWindow = true)
+        } else null
+        val step = screen.makeStep(fresh, request, prepared, after)
+        RecorderWindow.verify(fresh.pkg, fresh.stamp)
+        screen.save(step, fresh.stamp)
+        approvalCount++
+        undoStep = true
+        undoCondition = false
+        lastElement = screen.lastStep
+        recoveryAdded = step.recovery != null
+        status = "Saved · " + request.description
+        conversation?.prefill("")
+    }
+
+    private fun drawLesson(screen: ScreenLesson) {
+        val chat = requireNotNull(conversation)
+        val target = screen.target
+        val request = screen.intent
+        val pending = screen.returning ?: screen.route
+        val modelWords = screen.modelQuestion
+        if (collapsed) {
+            label(if (screen.count == 0 && target == null) "Open an app, then tap me" else "Tap to resume · ${screen.count} saved")
+            return
+        }
+        if (status.isNotBlank()) label(status)
+        if (screen.closedPath) {
+            if (screen.endingWatch) {
+                label("After how many taps should the flow continue?")
+                primary("Keep watching until stopped") { screen.endingWatch = false; status = ""; render() }
+                chat.arrange(panel, primaryAction, true, "Number of taps") {}
+                return
+            }
+            label("This watch ends when you stop the flow.")
+            button("Review flow") { finish() }
+            button("Set a limit and add a step") { screen.endingWatch = true; status = ""; render() }
+            button("Undo step") { undoEdit() }
+            return
+        }
+        if (target != null) {
+            label(target.name.ifEmpty { "Image area" } + " · " + appName(target.pkg))
+            (target.control?.bounds ?: target.text?.bounds)?.let(::highlight)
+        }
+        if (request?.askLimit == true) {
+            label("How many taps do you want? Enter a number or reply “until stopped”.")
+            primary("Until stopped") { screenReply(screen, "until stopped") }
+        } else if (target != null && target.control == null && target.image == null && target.text == null) {
+            primary("Image Match · Crop image") { work { inspectShown(screen, crop = true) } }
+            button("Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
+            return
+        } else if (target != null && request != null && target.control != null && !target.elementApproved &&
+            request.action !in setOf(ShownAction.TYPE, ShownAction.PASTE)) {
+            label("How should the flow find this target?")
+            button("Image Match") { work { inspectShown(screen, crop = true) } }
+            button("Screen Understanding") {
+                screen.target = target.copy(elementApproved = true)
+                status = ""
+                render()
+            }
+            button("Wrong target · Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
+            return
+        } else if (target != null && request != null && screen.routeQuestion) {
+            label("How should replay reach this screen?")
+            button("I’ll open it · Save step") { saveShown(screen, target, request, true) }
+            button("Launch " + appName(target.pkg) + " · Save step") { saveShown(screen, target, request, false) }
+            button("Teach the steps to get here") {
+                screen.route = PendingScreen(target, request, screen.instruction)
+                screen.clearStep()
+                status = "Go to the first screen. Point to each navigation step, then return to the saved target."
+                render()
+            }
+            button("Back") { screen.routeQuestion = false; render() }
+            return
+        } else if (target != null && request != null) {
+            if (target.image != null) {
+                val preset = kotlinx.serialization.json.Json.decodeFromString<com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(target.image.visionPresetJson)
+                val preview = BitmapFactory.decodeFile(preset.regions.single().templatePath, BitmapFactory.Options().apply { inSampleSize = 2 })
+                if (preview != null) panel.addView(ImageView(service).apply {
+                    setImageBitmap(preview)
+                    contentDescription = "Selected crop"
+                }, -1, dp(52))
+            }
+            label(request.description)
+            if (request.watch?.mode == TargetWatch.Mode.EACH) label("While this flow runs, wait for it to disappear before another tap.")
+            if (!screen.askStart && screen.currentApp() != target.pkg)
+                label("This adds an app launch for " + appName(target.pkg) + ".")
+            if ((screen.route != null || screen.returning != null) && request.watch?.untilStopped == true)
+                label("Choose a tap limit to continue to the pending step.")
+            else primary(if (screen.askStart) "Review start" else "Save step") {
+                if (screen.askStart) { screen.routeQuestion = true; render() }
+                else saveShown(screen, target, request, false)
+            }
+        } else if (target != null) {
+            label(if (target.control?.isTextField == true) "What should I enter here?" else "What should happen with this target?")
+            primary("Tap once") { screenReply(screen, "tap it") }
+        } else {
+            if (request != null) label(request.description + " · Show me the target.")
+            else if (pending != null) label("Pending · " + pending.intent.description)
+            else if (screen.count == 0) label("What should happen on this screen?")
+            else label("What next? Show me another step or finish.")
+            if (pending != null && screen.count > 0 && request == null) {
+                primary("Return to " + pending.target.name) {
+                    work {
+                        val fresh = validateShown(screen, pending.target, pending.intent, returning = true)
+                        pkg = fresh.pkg
+                        screen.target = fresh
+                        screen.intent = pending.intent
+                        screen.instruction = pending.instruction
+                        if (screen.returning != null) screen.returning = null else screen.route = null
+                        status = "Confirm this target again."
+                    }
+                }
+                label("Open its screen first, or show another step on the way.")
+                button("Point on screen") { work { inspectShown(screen) } }
+            } else primary(if (request?.action == ShownAction.READ) "Choose text on screen" else "Point on screen") {
+                work { inspectShown(screen) }
+            }
+            if (screen.count > 0 && pending == null) button("Finish and review flow") { finish() }
+        }
+        if (modelWords != null && assistant != null) {
+            label("Ask sends just this reply to " + chat.model.name + ".")
+            primary("Ask assistant") {
+                work {
+                    val kind = if (target?.control?.isTextField == true) "field" else "target"
+                    val answer = readRequest(modelWords) { assistant.shownAction(modelWords, kind) }
+                    if (screen.target !== target) return@work
+                    val proposal = ShownIntent.suggestion(answer)
+                    if (proposal == null) status = "Please describe one action, or point again."
+                    else { chat.prefill(""); applyShownRequest(screen, proposal, modelWords) }
+                }
+            }
+        }
+        chat.arrange(panel, primaryAction, undoStep || undoCondition, if (request?.askLimit == true) "Number of taps" else "Describe or correct this step…") {
+            if (pending != null) button("Discard the deferred step") {
+                if (screen.returning != null) screen.returning = null else screen.route = null
+                status = "Removed the pending step."
+                render()
+            }
+            if (target != null) button("Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
+            if (request?.action !in setOf(ShownAction.READ, ShownAction.TYPE, ShownAction.PASTE))
+                button("Image Match · Crop image") { work { inspectShown(screen, crop = true) } }
+            screen.test?.let { (node, stamp) ->
+                button("Try once now") { work {
+                    screen.test = null
+                    val after = hidePanel()
+                    val fresh = RecorderWindow.reviewedScan(pkg, stamp)
+                    val outcome = testStep(node, fresh.stamp, after)
+                    check(outcome == NodeResult.Success) { (outcome as? NodeResult.Failure)?.reason ?: "The target was missing." }
+                    status = "Tried the saved step once."
+                } }
+            }
+            screen.lastStep?.takeIf { it.conditionTarget != null && it.targetWatch == null && !recoveryAdded && target == null }?.let { node ->
+                button("Add condition") { branchEditor = shownCondition(node); status = ""; render() }
+            }
+            if (target != null || request != null || modelWords != null) button("Discard pending step") {
+                screen.clearStep(); status = ""; chat.prefill(""); render()
+            }
+            if (assistant != null) button("Switch assistant") { chat.startSwitch() }
+            button("Review flow") { finish() }
+        }
+    }
+
+    private fun appName(name: String): String = runCatching {
+        service.packageManager.getApplicationLabel(service.packageManager.getApplicationInfo(name, 0)).toString()
+    }.getOrDefault(name)
+
     private fun render() {
         if (editorOpen || requestingGrant) return
         attachPanel()
@@ -1050,6 +1393,7 @@ internal class RecorderOverlay(
         }
         formatChoice?.let { drawTargetFormats(it); sizePanel(); return }
         branchEditor?.let { drawBranch(it); sizePanel(); return }
+        lesson?.let { drawLesson(it); sizePanel(); return }
         manualStep?.let { node ->
             label("Where should “${node.label}” go?" + if (node is LaunchAppNode) " Saving opens the app." else "")
             if (status.isNotBlank()) label(status)
@@ -1390,6 +1734,17 @@ internal class RecorderOverlay(
 
     private fun undoEdit() {
         if (job?.isActive == true || active !== this) return
+        if (lesson != null && undoStep && !undoCondition) {
+            work {
+                removePending()
+                lesson.clearStep()
+                lesson.count--
+                lesson.sourceKey = lesson.lastSourceKey
+                lesson.lastStep = null
+                status = "Removed the last step. Point to a new target when ready."
+            }
+            return
+        }
         suggestedReply = null
         when {
             undoCondition -> work {
@@ -1687,7 +2042,7 @@ internal class RecorderOverlay(
             else size.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         panel.measure(View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
         size.height = minOf(area.height(), dp(48) + if (collapsed) 0 else minOf(panel.measuredHeight, dp(360), area.height() / 2))
-        val target = (plan?.proposedBounds ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
+        val target = (lesson?.target?.control?.bounds ?: lesson?.target?.text?.bounds ?: plan?.proposedBounds ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
         var placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
         if (collapsed && target != null && Rect.intersects(placement, target)) {
             size.width = minOf(dp(48), area.width())
@@ -1736,7 +2091,9 @@ internal class RecorderOverlay(
     private suspend fun interpretCondition(editor: BranchEditor, value: String, direct: Boolean = false) {
         editor.retryReview = false
         val request = try {
-            readRequest { requireNotNull(assistant).interpretBranch(value) }
+            if (assistant == null) RecorderAssistant { _, _ ->
+                error("Choose an example or connect an assistant to interpret this condition.")
+            }.interpretBranch(value) else readRequest { assistant.interpretBranch(value) }
         } catch (missing: MissingSwipeDirection) {
             editor.direction = missing
             return
@@ -1981,7 +2338,7 @@ internal class RecorderOverlay(
             }
             editor.writing && !editor.examples -> {
                 label(service.getString(R.string.flow_recorder_what_should_happen_and_when))
-                conversation?.model?.takeIf { it.endpoint.isNotBlank() }?.let {
+                conversation?.takeIf { assistant != null }?.model?.takeIf { it.endpoint.isNotBlank() }?.let {
                     label("Review may send this description to ${it.name}.")
                 }
                 val input = EditText(service).apply {
@@ -2033,7 +2390,7 @@ internal class RecorderOverlay(
                 button(service.getString(R.string.flow_recorder_describe_another_condition)) { editor.writing = true; editor.examples = false; render() }
             }
         }
-        if (conversation != null) {
+        if (conversation != null && assistant != null) {
             val switch = button("Switch assistant") { conversation.startSwitch() }
             if (editor.retryReview) shortcut = switch
         }
@@ -2316,10 +2673,11 @@ internal class RecorderOverlay(
         }
         val appArea = RecorderWindow.imageBounds(pkg, scan.stamp)
         val screen = RecordedTapRunner.displayFrame(provider, pkg, scan.stamp, appArea, after)
+        if (lesson != null) provider.suspendFrames()
         restoreRequested = false
         editorOpen = true
         try {
-            val path = RecorderNodeEditor.open(service, screen, null, hint.ifBlank { "Image target" },
+            val path = RecorderNodeEditor.open(service, screen, null, if (lesson != null) "Image target" else hint.ifBlank { "Image target" },
                 proposedBounds?.let(::Rect)?.takeIf { it.intersect(appArea) })
             val json = path?.takeUnless { it == RecorderNodeEditor.RECAPTURE }?.let {
                 val result = File(it)
@@ -2333,6 +2691,10 @@ internal class RecorderOverlay(
             if (path == RecorderNodeEditor.RECAPTURE) return true
             awaitTarget()
             if (path == null) {
+                if (lesson != null) {
+                    status = service.getString(R.string.flow_recorder_image_selection_cancelled)
+                    return false
+                }
                 if (plan != null) {
                     plan.restoreSelection()
                     status = service.getString(R.string.flow_recorder_image_selection_cancelled)
@@ -2372,6 +2734,18 @@ internal class RecorderOverlay(
         }, visionPresetJson = json, assistedPackage = pkg, recordedSearchResult = searchResult || plan?.pickingResult == true)
         val before = intermediate
         if (needsField || choosingRecipient) intermediate = true
+        if (lesson != null) {
+            approvedImageJson = null
+            cropAfterGrant = null
+            lesson.target = null
+            check(preset.regions.singleOrNull()?.let {
+                it.action == com.autonion.automationcompanion.features.visual_trigger.models.VisionAction.Click &&
+                    it.matchMode == com.autonion.automationcompanion.features.visual_trigger.models.VisionMatchMode.STATIC
+            } == true) { "Choose one static image with a tap action." }
+            lesson.target = ShownTarget(pkg, stamp, image = image.copy(label = "Tap image"))
+            status = ""
+            return
+        }
         try {
             commit(image, stamp)
         } catch (e: Exception) {

@@ -127,6 +127,17 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     reviewed = false
                     error = ""
                 }, enabled = !busy, label = { Text(activity.getString(R.string.flow_recorder_describe_your_flow)) })
+                if (replaceId == null && (!reviewed || editProposal)) {
+                    Text("Not sure how to describe it?")
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && anchor != null, onClick = {
+                        if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        else try {
+                            val partial = listOf(prompt, answer).filter(String::isNotBlank).joinToString(" · ")
+                            editor.beginRecording(activity, null, partial, requireNotNull(anchor), false, model)
+                            dismiss()
+                        } catch (e: Exception) { error = e.message ?: "Could not start the orb." }
+                    }) { Text(if (connected) "Show me on screen" else "Enable Accessibility to show me") }
+                }
                 if (guided) {
                     Text(if (reviewed) "Assistant connected · ${model.name}" else "Selected assistant · ${model.name}")
                     if (!reviewed) {
@@ -278,7 +289,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 } else if (!guided) OutlinedTextField(hint, { hint = it }, label = { Text(activity.getString(R.string.flow_recorder_control_to_find)) }, singleLine = true)
                 if (choosing && replaceId != null) Text("Replace ${graph.nodeById(replaceId)?.label}")
                 else if (choosing && ends.size == 1) Text("Add after ${ends.single().label}")
-                else if (choosing) {
+                else if (choosing || ends.size != 1) {
                     Text(if (ends.isEmpty()) "Add a reachable endpoint in Flow Builder before recording." else "Add steps after")
                     ends.forEach { end ->
                         TextButton(onClick = { anchor = end.id }) { Text((if (anchor == end.id) "✓ " else "") + end.label) }

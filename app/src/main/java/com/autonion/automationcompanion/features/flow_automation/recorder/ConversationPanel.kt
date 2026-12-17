@@ -14,23 +14,24 @@ import androidx.core.widget.doAfterTextChanged
 /** The recording cursor and the pending question belong to the recorder, not a chat backend. */
 internal class ConversationPanel(
     private val context: Context,
-    initial: RecorderModel,
+    initial: RecorderModel?,
     private val resize: () -> Unit,
     private val rerender: () -> Unit,
     private val submit: (String) -> Unit,
     stop: () -> Unit,
     undo: () -> Unit
 ) {
-    private val session = RecorderSession(initial) { selected, explicit, system, input ->
+    private val session = initial?.let { RecorderSession(it) { selected, explicit, system, input ->
         selected.reply(context, system, input, sessionChoice = explicit)
-    }
+    } }
     init {
-        if (initial != RecorderModel.selected(context)) {
-            session.confirmSwitch(initial, RecorderModel.configured(context, initial.mode))
+        if (initial != null && initial != RecorderModel.selected(context)) {
+            session?.confirmSwitch(initial, RecorderModel.configured(context, initial.mode))
         }
     }
-    val model get() = session.model
-    val assistant get() = session.assistant
+    val model get() = requireNotNull(session).model
+    val assistant get() = session?.assistant
+    fun prefill(value: String) { draft = value; retry = false }
     var editing = false
         private set
     var switching = false
@@ -92,6 +93,7 @@ internal class ConversationPanel(
     }
 
     fun startSwitch() {
+        if (session == null) return
         switching = true
         changeFailed = false
         proposed = null
@@ -115,7 +117,7 @@ internal class ConversationPanel(
                 else "Future requests can send your words, current step type, targets and visible control labels, positions and IDs to ${android.net.Uri.parse(next.endpoint).host ?: next.name}. Labels may contain personal data.")
             label("No chat history, screenshots or saved graph will be transferred. This does not change the app default.")
             action("Use for this recording") {
-                changeFailed = !session.confirmSwitch(next, RecorderModel.configured(context, next.mode))
+                changeFailed = !requireNotNull(session).confirmSwitch(next, RecorderModel.configured(context, next.mode))
                 switching = changeFailed
                 proposed = null
                 rerender()
@@ -190,7 +192,7 @@ internal class ConversationPanel(
         row.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(textButton(if (retry) "Retry" else "Reply", ::send))
         panel.addView(row)
-        if (retry) panel.addView(textButton("Switch assistant", ::startSwitch))
+        if (retry && session != null) panel.addView(textButton("Switch assistant", ::startSwitch))
         val start = panel.childCount
         showTools()
         extras.forEach { panel.addView(it) }

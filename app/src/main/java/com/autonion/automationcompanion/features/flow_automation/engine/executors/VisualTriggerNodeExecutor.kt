@@ -207,6 +207,43 @@ class VisualTriggerNodeExecutor(
         try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
     }?.map { PointF(it.x, it.y) }
 
+    /** One fresh observation. Never dispatch while checking for disappearance. */
+    internal suspend fun observeImage(node: VisualTriggerNode, stamp: WindowStamp, tap: Boolean,
+                                      beforeDispatch: () -> Unit): Boolean {
+        val provider = checkNotNull(screenCaptureProvider)
+        val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)
+        val region = checkNotNull(preset.regions.singleOrNull()) { "Select one image to watch." }
+        check(region.action == VisionAction.Click && region.matchMode == VisionMatchMode.STATIC) {
+            "Use a single static tap region for this image."
+        }
+        val app = AppWindow(requireNotNull(node.assistedPackage), stamp, 0)
+        val template = checkNotNull(BitmapFactory.decodeFile(region.templatePath)) { "The image template is unavailable." }
+        try {
+            val area = region.toSearchRect()
+            VisionNativeBridge.clearTemplates()
+            VisionNativeBridge.addTemplate(region.id, template, area.left, area.top, area.width(), area.height(),
+                region.matchThreshold, allowFullscreenFallback = false, trackRoiToMatch = false)
+            val frame = checkNotNull(capture(provider, app))
+            val matches = try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
+            check(matches.any { it.id == region.id }) { "Could not check the image." }
+            app.bounds()
+            val hit = matches.regionHit(region.id, true) ?: return false
+            val initial = PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
+            val point = settledPoints(provider, app, listOf(region to initial))?.single() ?: throw RecorderWindowChanged()
+            if (tap) {
+                val bounds = app.verify(point)
+                beforeDispatch()
+                check(withContext(AwaitGestureCompletion) { VisionActionExecutor.execute(VisionAction.Click, point, bounds) }) {
+                    "Tap completion is uncertain. Check the app before restarting."
+                }
+            }
+            return true
+        } finally {
+            template.recycle()
+            VisionNativeBridge.clearTemplates()
+        }
+    }
+
     private suspend fun executePreset(node: VisualTriggerNode, provider: FlowCaptureFrames, context: FlowContext): NodeResult {
         try {
             val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)

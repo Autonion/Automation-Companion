@@ -28,7 +28,7 @@ class InputExecutor : NodeExecutor {
             val source = inputNode.inputSource
             val value = when (source) {
                 is InputSource.Static -> source.text
-                is InputSource.FromContext -> context.getString(source.key)
+                is InputSource.FromContext -> context.getString(source.key)?.let { if (inputNode.firstLineOnly) it.lineSequence().first() else it }
                 is InputSource.Clipboard -> null
             }
             if (inputNode.appendOnNewLine && (source !is InputSource.FromContext || inputNode.submitAfterInput))

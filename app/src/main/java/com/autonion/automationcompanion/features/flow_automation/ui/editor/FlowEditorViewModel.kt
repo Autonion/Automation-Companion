@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor
 
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderOverlay
+import com.autonion.automationcompanion.features.flow_automation.recorder.ScreenLesson
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
 import com.autonion.automationcompanion.features.flow_automation.recorder.MessageRecording
 import com.autonion.automationcompanion.features.flow_automation.recorder.SearchRecording
@@ -284,15 +285,17 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         recorder = null
     }
 
-    internal fun beginRecording(activity: android.app.Activity, pkg: String, hint: String, insertion: String,
+    internal fun beginRecording(activity: android.app.Activity, pkg: String?, hint: String, insertion: String,
                                 replace: Boolean, model: RecorderModel? = null, targets: List<String> = emptyList(),
                                 message: MessageRecording? = null, search: SearchRecording? = null,
                                 steps: List<GuideStep> = emptyList(), destinations: Map<String, String> = emptyMap()) {
         check(recorder == null) { "A recording is already open." }
         val service = checkNotNull(AccessibilityRouter.getService()) { "Enable Accessibility to record." }
         check(FlowExecutionService.activeRun.value == null) { "Stop the active flow before recording." }
-        RecorderWindow.requireEligible(pkg)
-        val intent = checkNotNull(activity.packageManager.getLaunchIntentForPackage(pkg)) { "Choose a launchable app." }
+        val intent = pkg?.let {
+            RecorderWindow.requireEligible(it)
+            checkNotNull(activity.packageManager.getLaunchIntentForPackage(it)) { "Choose a launchable app." }
+        }
         val graph = state.value.graph
         if (message != null) {
             check(!replace) { "Append the message sequence at the end of a flow." }
@@ -318,6 +321,47 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         var rollback: (() -> Unit)? = null
         var undoCondition: (() -> Unit)? = null
         val task = activity.taskId
+        var draft = graph
+        val lesson = if (pkg != null) null else {
+            require(!replace && message == null && search == null && steps.isEmpty() && targets.isEmpty())
+            require(graph.hasOpenSuccessPort(insertion)) { "Choose an open endpoint." }
+            ScreenLesson(hint, !keepStart, { state.value.graph.appAt(anchor) }, { approved, limit ->
+                check(limit > 0 && state.value.graph == draft && draft.nodeById(anchor) == approved)
+                val watch = requireNotNull(approved.targetWatch?.takeIf { it.untilStopped }).copy(limit = limit)
+                val bounded = when (approved) {
+                    is VisualTriggerNode -> approved.copy(watch = watch, label = watch.description)
+                    is ScreenMLNode -> approved.copy(watch = watch, label = watch.description)
+                    else -> error("Choose a recorded tap.")
+                }
+                val next = draft.withNode(bounded)
+                repository.checkpoint(next)
+                pushUndo()
+                _state.update { it.copy(graph = next, isDirty = true) }
+                draft = next
+                bounded
+            }) { step ->
+                val current = state.value.graph
+                check(current == draft) { "The draft changed. Review it in Flow Builder." }
+                val previous = anchor
+                val next = current.withDemonstration(previous, step)
+                repository.checkpoint(next)
+                pushUndo()
+                _state.update { it.copy(graph = next, isDirty = true, showNodeConfig = false) }
+                draft = next
+                recordingDraft = true
+                anchor = step.after?.id ?: step.target.id
+                undoCondition = null
+                rollback = {
+                    check(state.value.graph == draft) { "Review the changed draft in Flow Builder." }
+                    repository.checkpoint(current)
+                    pushUndo()
+                    _state.update { it.copy(graph = current, isDirty = true) }
+                    draft = current
+                    anchor = previous
+                }
+                requireNotNull(next.nodeById(step.target.id))
+            }
+        }
         val overlay = RecorderOverlay(service, pkg, hint, model, targets, message, search, steps, destinations,
             replacingNode = graph.nodeById(insertion).takeIf { replace },
             trackCapture = repository::retainVisionAssets,
@@ -398,18 +442,21 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             requireNotNull(committed.nodeById(stepId))
         }, onConditionChange = { approved, rule ->
             val current = state.value.graph
+            check(lesson == null || current == draft) { "Review the changed draft in Flow Builder." }
             check(current.id == graph.id && current.nodeById(approved.id) == approved) { "The recorded step changed. Review it in the editor." }
             val next = current.addBranch(approved, rule)
             repository.checkpoint(next)
             pushUndo()
             _state.update { it.copy(graph = next, isDirty = true) }
             val previousAnchor = anchor
+            draft = next
             undoCondition = {
                 check(state.value.graph == next) { "The draft changed. Review it in Flow Builder." }
                 repository.checkpoint(current)
                 pushUndo()
                 _state.update { it.copy(graph = current, isDirty = true) }
                 anchor = previousAnchor
+                draft = current
             }
             if (rule.whenResult == BranchWhen.FOUND) anchor = (rule.nextStep ?: rule.destination).id
             approved
@@ -417,7 +464,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             val current = state.value.graph
             val branchPackage = source?.let(current::nodeById)?.let { pkgForRecovery(it, targetPackage) } ?: targetPackage
             current.searchBranchSteps(source ?: anchor, branchPackage, query)
-        }, onChooseNode = { live -> chooseRecorderNode(service, live) }, onFinish = {
+        }, onChooseNode = { live -> chooseRecorderNode(service, live) }, lesson = lesson, onFinish = {
             recorder = null
             val manager = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
             @Suppress("DEPRECATION")
@@ -425,6 +472,11 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         })
         overlay.show()
         try {
+            if (pkg == null) {
+                recorder = overlay
+                activity.moveTaskToBack(true)
+                return
+            }
             val next = if (keepStart && !replace && graph.appAt(insertion) != pkg) {
                 val previous = requireNotNull(graph.nodeById(insertion))
                 check(graph.hasOpenSuccessPort(insertion)) { "Choose an endpoint for the app switch." }
@@ -433,7 +485,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
                 anchor = launch.id
                 graph.withNode(launch).withEdge(FlowEdge(fromNodeId = insertion, toNodeId = launch.id))
             } else if (!keepStart && start.appPackageName != pkg) graph.withNode(start.copy(appPackageName = pkg)) else graph
-            activity.startActivity(intent)
+            activity.startActivity(requireNotNull(intent))
             recorder = overlay
             overlay.onAppOpened {
                 check(state.value.graph == graph) { "The draft changed. Start recording again." }

@@ -98,6 +98,15 @@ public class RecorderFixtureActivity extends Activity {
             return;
         }
         counter.setText("Taps 0");
+        if (config.getInt("count", 1) == -80) {
+            addBookmark(layout, counter);
+            android.view.View bookmark = layout.getChildAt(0);
+            addControl(layout, "Hide cover", () -> bookmark.setVisibility(android.view.View.INVISIBLE));
+            addControl(layout, "Show cover", () -> bookmark.setVisibility(android.view.View.VISIBLE));
+            layout.addView(counter);
+            setContentView(layout);
+            return;
+        }
         if (config.getInt("count", 1) == -7) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             for (String label : new String[]{"Home", "Search", "Voice search", "Opening", "Instrumental",

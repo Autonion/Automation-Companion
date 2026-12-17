@@ -20,11 +20,11 @@ internal fun FlowGraph.replaceRecordedTarget(previous: FlowNode, selection: Flow
                 "Select a UI element to keep the original action."
             }
             selection.copy(outputContextKey = previous.outputContextKey, ifMissing = previous.ifMissing,
-                recordedSearchResult = previous.recordedSearchResult)
+                recordedSearchResult = previous.recordedSearchResult, watch = previous.watch)
         }
         previous is VisualTriggerNode && selection is ScreenMLNode && target != null ->
             selection.copy(outputContextKey = previous.outputContextKey, ifMissing = previous.ifMissing,
-                recordedSearchResult = previous.recordedSearchResult)
+                recordedSearchResult = previous.recordedSearchResult, watch = previous.watch)
         previous is VisualTriggerNode && selection is VisualTriggerNode ->
             previous.copy(visionPresetJson = selection.visionPresetJson, recordedImage = selection.recordedImage,
                 assistedPackage = selection.assistedPackage, templateImagePath = "")
