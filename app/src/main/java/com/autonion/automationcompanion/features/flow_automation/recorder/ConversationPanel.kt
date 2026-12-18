@@ -177,13 +177,13 @@ internal class ConversationPanel(
 
     /** Keep the same callbacks for compact and expanded views, including the recorder's version checks. */
     fun arrange(panel: LinearLayout, primary: Button?, canUndo: Boolean, prompt: String,
-                secondary: Button? = null, icon: Int? = null, showTools: () -> Unit) {
+                secondary: List<Button> = emptyList(), icon: Int? = null, showTools: () -> Unit) {
         val extras = (0 until panel.childCount).map(panel::getChildAt)
-            .filter { it is Button && it !== primary && it !== secondary }
+            .filter { it is Button && it !== primary && it !in secondary }
         extras.forEach(panel::removeView)
         primary?.actionStyle(primary = true)
         if (icon != null) primary?.endIcon(icon)
-        secondary?.toolStyle()
+        secondary.forEach { it.toolStyle() }
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setAddStatesFromChildren(true)

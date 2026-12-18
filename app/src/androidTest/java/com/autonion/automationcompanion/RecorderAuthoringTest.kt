@@ -1289,6 +1289,67 @@ class RecorderAuthoringTest {
 
     @Test fun addingALaterStepRequiresAnAppearanceLimit() = demonstrate(false, continueWatch = true)
 
+    // press() can open More automatically. Check the actual front of the panel before using it.
+    private fun expectNextStepActions(withCondition: Boolean) {
+        await("Expected the next step and finish controls without opening More") {
+            val visible = nodes().filter { it.packageName == context.packageName && it.isVisibleToUser }
+            val buttons = visible.filter { it.isClickable && it.isEnabled }.map { it.text?.toString() }
+            visible.any { it.contentDescription == "More" } && "Add next step" in buttons &&
+                "Finish and review flow" in buttons && ("Add condition" in buttons) == withCondition
+        }
+    }
+
+    private fun pointAtFixture(label: String) {
+        await("Point picker missing") { nodes().any { it.text?.toString() == "Point to a target" } }
+        val target = nodes().first { it.packageName == inst.context.packageName && it.text?.toString().equals(label, true) }
+        touchCenter(android.graphics.Rect().also(target::getBoundsInScreen))
+        await("Pointing must select, without tapping") {
+            nodes().any { it.text?.toString() == "What should happen with this target?" }
+        }
+    }
+
+    @Test fun showOnScreenAddsAnotherTargetWithoutOpeningMore() {
+        prepareDemo()
+        demoEditor { editor, id ->
+            openFixture()
+            press("Show assistant controls")
+            press("Point on screen")
+            pointAtFixture("Bookmarks")
+            press("Tap once")
+            assertTargetFormats()
+            press("Screen Understanding")
+            press("Review start")
+            press("I’ll open it · Save step")
+            expectNextStepActions(withCondition = true)
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            evidence("First saved step offers Add next step, Add condition and Finish")
+
+            // The next point must inspect the new screen, without reusing the previous selector.
+            context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -7))
+            await("Missing second screen") { nodes().any { it.text?.toString().equals("Home", true) } }
+            ui.waitForIdle(600, 4000)
+            press("Add next step")
+            pointAtFixture("Home")
+            assertEquals(2, repo.draft(id)?.nodes?.size)
+            press("Tap once")
+            assertTargetFormats()
+            press("Screen Understanding")
+            press("Save step")
+            expectNextStepActions(withCondition = true)
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+
+            press("Finish and review flow")
+            await("Recording did not return to the editor") { editor.recorder == null }
+            val graph = editor.state.value.graph
+            assertEquals(3, graph.nodes.size)
+            val steps = graph.nodes.filterIsInstance<ScreenMLNode>()
+            assertEquals(listOf("bookmarks", "home"), steps.map { it.recordedSelector?.title?.lowercase() })
+            assertEquals(graph.findStartNode()!!.id, graph.incomingSteps(steps.first().id).single().fromNodeId)
+            assertEquals(steps.first().id, graph.incomingSteps(steps.last().id).single().fromNodeId)
+        }
+    }
+
     private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false) {
         prepareDemo()
         demoEditor { _, id ->
@@ -1298,16 +1359,7 @@ class RecorderAuthoringTest {
             if (image) replyToRecorder("Tap Bookmarks whenever it appears")
             else {
                 press("Point on screen")
-                await("Point picker missing") { nodes().any { it.text?.toString()?.startsWith("Point to a target") == true } }
-                val box = android.graphics.Rect()
-                nodes().first { it.packageName == inst.context.packageName && it.text?.toString().equals("Bookmarks", true) }.getBoundsInScreen(box)
-                val now = SystemClock.uptimeMillis()
-                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                    val event = android.view.MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, box.exactCenterX(), box.exactCenterY(), 0)
-                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                    try { check(ui.injectInputEvent(event, true)) } finally { event.recycle() }
-                }
-                await("Pointing must select, without tapping") { nodes().any { it.text?.toString() == "What should happen with this target?" } }
+                pointAtFixture("Bookmarks")
                 replyToRecorder("Tap it whenever it appears")
             }
             assertTargetFormats()
@@ -1327,9 +1379,11 @@ class RecorderAuthoringTest {
             }
             assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
             if (continueWatch) {
+                assertTrue(nodes().none { it.text?.toString() == "Add next step" && it.isVisibleToUser })
                 press("Set a limit and add a step")
                 replyToRecorder("3")
                 await("Watch was not bounded") { repo.draft(id)?.nodes?.last()?.targetWatch?.limit == 3 }
+                expectNextStepActions(withCondition = false)
                 replyToRecorder("Tap Bookmarks")
                 assertTargetFormats()
                 press("Screen Understanding")
@@ -1338,6 +1392,7 @@ class RecorderAuthoringTest {
                 replyToRecorder("if it's missing, scroll down until found and then tap if found")
                 press("Yes, save condition")
                 await("Missing unlimited retry branch") { repo.draft(id)?.nodes?.size == 4 }
+                expectNextStepActions(withCondition = false)
                 val graph = requireNotNull(repo.draft(id))
                 val steps = graph.nodes.filterIsInstance<ScreenMLNode>()
                 val recovery = graph.nodes.filterIsInstance<GestureNode>().single()
@@ -1345,6 +1400,17 @@ class RecorderAuthoringTest {
                 assertNull(steps.last().watch)
                 assertEquals(recovery.id, graph.failureEdge(steps.last().id)?.toNodeId)
                 assertEquals(steps.last().id, graph.outgoingEdges(recovery.id).single().toNodeId)
+                // An unlimited retry on failure must still allow the success path to continue.
+                press("Add next step")
+                pointAtFixture("Bookmarks")
+                press("Tap once")
+                press("Screen Understanding")
+                press("Save step")
+                expectNextStepActions(withCondition = true)
+                val extended = requireNotNull(repo.draft(id))
+                val added = extended.nodes.filterIsInstance<ScreenMLNode>().single { graph.nodeById(it.id) == null }
+                assertEquals(steps.last().id, extended.incomingSteps(added.id).single().fromNodeId)
+                assertEquals(recovery.id, extended.failureEdge(steps.last().id)?.toNodeId)
                 assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
                 press("Stop")
                 return@demoEditor

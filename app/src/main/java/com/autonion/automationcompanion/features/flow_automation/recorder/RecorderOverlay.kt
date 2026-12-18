@@ -1384,7 +1384,7 @@ internal class RecorderOverlay(
         undoCondition = false
         lastElement = screen.lastStep
         recoveryAdded = step.recovery != null
-        status = "Saved · " + request.description
+        status = "Step ${screen.count} saved · " + request.description
         conversation?.prefill("")
     }
 
@@ -1394,11 +1394,6 @@ internal class RecorderOverlay(
         val request = screen.intent
         val pending = screen.returning ?: screen.route
         val modelWords = screen.modelQuestion
-        val conditionTarget = screen.lastStep?.takeIf {
-            it.conditionTarget != null && it.targetWatch == null && !recoveryAdded && target == null &&
-                request == null && pending == null && modelWords == null
-        }
-        var finishButton: Button? = null
         if (collapsed) return
         if (status.isNotBlank()) label(status)
         if (screen.closedPath) {
@@ -1408,12 +1403,14 @@ internal class RecorderOverlay(
                 chat.arrange(panel, primaryAction, true, "Number of taps") {}
                 return
             }
-            label("This watch ends when you stop the flow.")
+            label("This watch runs until you stop the flow. Set a tap limit to continue to another step.")
             button("Review flow") { finish() }.actionStyle(primary = true)
             button("Set a limit and add a step") { screen.endingWatch = true; status = ""; render() }
             button("Undo step") { undoEdit() }
             return
         }
+        val readyForNext = screen.count > 0 && target == null && request == null && modelWords == null
+        val secondary = mutableListOf<Button>()
         if (target != null) {
             if (!screen.routeQuestion && (request == null || request.askLimit || target.name.isEmpty())) {
                 targetCard(target.name.ifEmpty { "Image area" }, appName(target.pkg))
@@ -1477,7 +1474,7 @@ internal class RecorderOverlay(
                 label("What should I do here?")
                 label("Describe one step or point to a control.")
             }
-            else if (screen.count > 0) label("What’s next?")
+            else if (readyForNext) label("What’s next?")
             if (pending != null && screen.count > 0 && request == null) {
                 primary("Return to " + pending.target.name) {
                     work {
@@ -1491,17 +1488,21 @@ internal class RecorderOverlay(
                     }
                 }
                 label("Open its screen first, or show another step on the way.")
-                button("Point on screen") { work { inspectShown(screen) } }
+                secondary += button("Add next step") { work { inspectShown(screen) } }
+            } else if (readyForNext) {
+                primary("Add next step") { work { inspectShown(screen) } }
+                val saved = screen.lastStep
+                if (saved?.conditionTarget != null && saved.targetWatch == null && !recoveryAdded) {
+                    secondary += button("Add condition") {
+                        branchEditor = shownCondition(saved)
+                        status = ""
+                        render()
+                    }
+                }
+                secondary += button("Finish and review flow") { finish() }
             } else primary(if (request?.action == ShownAction.READ) "Choose text on screen" else "Point on screen") {
                 work { inspectShown(screen) }
             }
-            if (conditionTarget != null) primary("Add condition") {
-                branchEditor = shownCondition(conditionTarget)
-                status = ""
-                render()
-            }
-            if (screen.count > 0 && pending == null && request == null && modelWords == null)
-                finishButton = button("Finish and review flow") { finish() }
         }
         if (modelWords != null && assistant != null) {
             label("Ask sends just this reply to " + chat.model.name + ".")
@@ -1518,11 +1519,13 @@ internal class RecorderOverlay(
         }
         chat.arrange(panel, primaryAction, undoStep || undoCondition, when {
             request?.askLimit == true -> "Number of taps"
+            readyForNext -> "Describe the next step…"
             target == null -> "Describe a step…"
             request == null -> "Or describe the action…"
             else -> "Correct this step…"
-        }, secondary = finishButton, icon = when {
-            modelWords != null || conditionTarget != null || request?.askLimit == true -> null
+        }, secondary = secondary, icon = when {
+            modelWords != null || request?.askLimit == true -> null
+            readyForNext && pending == null -> R.drawable.flow_point
             target != null && request != null -> R.drawable.flow_check
             target != null -> R.drawable.flow_point
             pending == null -> R.drawable.flow_scan
@@ -2001,7 +2004,7 @@ internal class RecorderOverlay(
             choosingRecipient && recipient.isBlank() -> "Which chat?"
             conditionForTurn != null && complete -> "If it’s missing…"
             else -> "Reply or correct this step…"
-        }, secondary = conditionButton?.takeIf { complete && proposal == null && !confirmSave }) {
+        }, secondary = listOfNotNull(conditionButton?.takeIf { complete && proposal == null && !confirmSave })) {
             label("Using ${ui.model.name}")
             button("Switch assistant") { ui.startSwitch() }
             button("What can I say?") { respond("help") }
