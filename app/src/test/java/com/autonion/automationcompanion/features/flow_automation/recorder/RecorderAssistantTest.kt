@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecorderAssistantTest {
+    @Test fun literalAppTapAndPlaybackDoNotNeedAnInference() = runBlocking {
+        val assistant = RecorderAssistant { _, _ -> error("Unexpected model request") }
+        val tap = assistant.interpret("Open Recorder fixture and tap Bookmarks.", "Recorder fixture")
+        assertEquals("Recorder fixture", tap.app)
+        assertEquals(listOf("Bookmarks"), tap.targets)
+        val play = assistant.interpret("Open Youtube and play one piece", "YouTube")
+        assertEquals("play", play.intent)
+        assertEquals("one piece", play.query)
+    }
+
+    @Test fun directTapExcludesConsequentialActions() {
+        assertTrue(RecorderScope.allowsDirectTap("Search"))
+        assertTrue(RecorderScope.allowsDirectTap("Home"))
+        listOf("Send", "Delete all", "Confirm purchase", "Call Sam", "Pay now", "Upload", "Install",
+            "Subscribe", "Log out", "").forEach { assertFalse(it, RecorderScope.allowsDirectTap(it)) }
+    }
+
     @Test fun openingAChatAloneKeepsTheRecipientAndDoesNotAssumeAnInputOrSend() = runBlocking {
         val assistant = RecorderAssistant { _, _ -> """{"app":"Demo","targets":["Send"],"supported":true}""" }
         val request = assistant.interpret("Open Sam’s chat in Demo.", "Demo")

@@ -44,6 +44,7 @@ import com.autonion.automationcompanion.core.vision.createAutomationCaptureInten
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecordWithAssistanceButton
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
+import com.autonion.automationcompanion.features.flow_automation.model.StartNode
 import com.autonion.automationcompanion.features.flow_automation.model.NodeDimensions
 import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
@@ -104,7 +105,8 @@ fun FlowEditorScreen(
     val toolbarBottom = WindowInsets.statusBars.getTop(density) + with(density) { 72.dp.toPx() }
     LaunchedEffect(state.graph.id, state.graph.nodes.size, canvasSize.width, toolbarBottom) {
         val nodes = state.graph.nodes
-        if (navigated || canvasSize.isEmpty() || nodes.none { it.isRecordedInteraction() }) return@LaunchedEffect
+        val startOnly = nodes.singleOrNull() is StartNode
+        if (navigated || canvasSize.isEmpty() || (!startOnly && nodes.none { it.isRecordedInteraction() })) return@LaunchedEffect
         val left = nodes.minOf { it.position.x }
         val top = nodes.minOf { it.position.y }
         val width = nodes.maxOf { it.position.x } + NodeDimensions.WIDTH - left

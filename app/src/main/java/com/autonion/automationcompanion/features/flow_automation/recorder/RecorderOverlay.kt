@@ -182,6 +182,7 @@ internal class RecorderOverlay(
     private var atRight = true
     private var savedBounds: Rect? = null
     private var highlight: View? = null
+    private var highlightAction: (() -> Unit)? = null
     private var scrollCheck: Job? = null
     private var refreshOnReturn = false
     private var renderVersion = 0
@@ -273,7 +274,7 @@ internal class RecorderOverlay(
                         layout.x = (startX + dx.toInt()).coerceIn(area.left, maxOf(area.left, area.right - layout.width))
                         layout.y = (startY + dy.toInt()).coerceIn(area.top, maxOf(area.top, area.bottom - layout.height))
                         wm.updateViewLayout(dock, layout)
-                        highlight?.invalidate()
+                        syncHighlight()
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -315,12 +316,20 @@ internal class RecorderOverlay(
         addView(subCue)
         setOnClickListener { orb.performClick() }
     }
+    private val retrySearch = ImageButton(service, null, android.R.attr.borderlessButtonStyle).apply {
+        setImageResource(R.drawable.ic_restart)
+        contentDescription = "Retry search"
+        tooltipText = "Search this screen again"
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        setOnClickListener { rescan() }
+    }
     private val header = LinearLayout(service).apply {
         gravity = Gravity.CENTER_VERTICAL
         addView(orb, dp(56), dp(56))
         addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         conversation?.let {
             addView(it.undoButton, dp(48), dp(48))
+            addView(retrySearch, dp(48), dp(48))
             addView(it.more)
             addView(it.stopButton)
         }
@@ -393,6 +402,44 @@ internal class RecorderOverlay(
     private suspend fun awaitTarget() = RecorderWindow.awaitForeground(pkg)
 
     private fun findWithModel(waitForLaunch: Boolean = false) = work { searchScreen(waitForLaunch) }
+
+    private fun canRescan(): Boolean {
+        if (conversation == null || !launchVerified || job != null || paused || confirmingEnd || pending ||
+            conversation.switching || branchEditor != null || entry != null || formatChoice != null ||
+            manualStep != null || configuredStepPending || retryImage || editorOpen || requestingGrant) return false
+        plan?.let { return it.canRescan }
+        lesson?.let {
+            return (it.target?.control != null || (it.target == null && it.intent != null && it.instruction.isNotBlank())) &&
+                !it.routeQuestion && it.modelQuestion == null && it.intent?.askLimit != true && !it.closedPath
+        }
+        return stepIndex in targets.indices && hint.isNotBlank() && (!choosingRecipient || recipient.isNotBlank())
+    }
+
+    /** A fresh read of the current step. Never retry a dispatch or append a node from this control. */
+    private fun rescan() {
+        if (active !== this || !canRescan()) return
+        conversation?.closeKeyboard()
+        removeHighlight()
+        rejecting = false
+        status = ""
+        suggestedReply = null
+        confirmSave = false
+        when {
+            lesson != null -> work {
+                val words = lesson.instruction.takeIf { it.isNotBlank() }
+                lesson.forgetTarget()
+                inspectShown(lesson, words)
+            }
+            plan != null -> work { plan.inspect() }
+            else -> {
+                if (suggestedHome && intermediate) {
+                    suggestedHome = false
+                    intermediate = false
+                }
+                findWithModel(waitForLaunch = true)
+            }
+        }
+    }
 
     private fun removePending() {
         onRemoveLast()
@@ -633,6 +680,13 @@ internal class RecorderOverlay(
 
     override fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {
         if (editorOpen || requestingGrant || capturingImage || retryImage) return
+        // A non-focusable overlay can miss IME insets when the focused field is in another app.
+        // Window events often arrive before the keyboard reaches its final height.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            scheduleKeyboardLayout()
+        }
         lesson?.let { screen ->
             val previous = screen.target?.stamp ?: screen.test?.second ?: return
             val scrolled = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.windowId == previous.id
@@ -799,6 +853,7 @@ internal class RecorderOverlay(
 
     private fun work(block: suspend () -> Unit) {
         if (job?.isActive == true) return
+        retrySearch.isEnabled = false
         // Assign the job before executing even a synchronous action.
         val task = scope.launch(start = CoroutineStart.LAZY) {
             // Do not retry an action on an exception. Only the user can approve a new dispatch.
@@ -1085,13 +1140,7 @@ internal class RecorderOverlay(
             inputStyle()
         }
         panel.addView(input)
-        input.post {
-            if (entry == mode && input.isAttachedToWindow) {
-                input.requestFocus()
-                service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                    .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
+        input.showRecorderKeyboard { entry == mode && !collapsed }
         fun closeInput() {
             entry = null
             entryDraft = null
@@ -1147,10 +1196,30 @@ internal class RecorderOverlay(
             layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         }
         dock.setOnApplyWindowInsetsListener { view, insets ->
-            view.post { if (dock.isAttachedToWindow) sizePanel(resetScroll = false) }
+            scheduleKeyboardLayout()
             view.onApplyWindowInsets(insets)
         }
         wm.addView(dock, layout)
+    }
+
+    private val updateKeyboardLayout = Runnable {
+        if (active === this && dock.isAttachedToWindow && dock.isShown) {
+            sizePanel(resetScroll = false)
+            val field = dock.findFocus() as? EditText
+            field?.post {
+                if (field.isAttachedToWindow && field.isFocused) {
+                    field.requestRectangleOnScreen(Rect(0, 0, field.width, field.height + dp(8)), true)
+                }
+            }
+        }
+    }
+    private val settledKeyboardLayout = Runnable { updateKeyboardLayout.run() }
+    private fun scheduleKeyboardLayout() {
+        if (!dock.isAttachedToWindow || active !== this) return
+        dock.removeCallbacks(updateKeyboardLayout)
+        dock.postOnAnimation(updateKeyboardLayout)
+        dock.removeCallbacks(settledKeyboardLayout)
+        dock.postDelayed(settledKeyboardLayout, 350L)
     }
 
     private suspend fun inspectShown(screen: ScreenLesson, words: String? = null, crop: Boolean = false) {
@@ -1494,6 +1563,13 @@ internal class RecorderOverlay(
     private fun render() {
         if (editorOpen || requestingGrant) return
         attachPanel()
+        // A proposed action needs the review controls. The launch cue can time out
+        // before a slow scan finishes, so its timer must not determine this state.
+        if (collapsed && lesson == null && conversation != null && launchVerified && job == null &&
+            (selected != null || plan?.hasProposal == true || matchingChoices != null)) {
+            collapsed = false
+            welcomed = true
+        }
         conversation?.resetHeader()
         primaryAction = null
         conditionButton = null
@@ -1680,7 +1756,12 @@ internal class RecorderOverlay(
                 { control, stamp -> imageButton(control, stamp, plan.prefersImage) },
                 { primary("Show me") { chooseTarget() } },
                 { title, save -> offerCondition(title, save = save) })
-            plan.proposedBounds?.let { highlight(it) }
+            val proposed = plan.proposedControl
+            plan.proposedBounds?.let {
+                if (proposed != null && plan.isTapProposal && directTapAllowed(proposed))
+                    highlight(it) { work { status = ""; plan.tapHighlight(proposed) } }
+                else highlight(it)
+            }
             moreOptions()
             reviewChoices()
             finishTurn(complete)
@@ -1753,7 +1834,7 @@ internal class RecorderOverlay(
                 button(service.getString(R.string.flow_recorder_choose_a_different_chat)) { chooseOnScreen() }
             }
             chosen != null && scan != null -> {
-                highlight(chosen.bounds)
+                var direct = false
                 // A result title can contain the entire video description. Say it just once.
                 val title = if (choosingRecipient) chosen.rowName ?: chosen.selector.title else chosen.selector.title
                 if (title in status) label(detail(chosen, scan.stamp, includeName = false))
@@ -1776,7 +1857,11 @@ internal class RecorderOverlay(
                     if (!unique) label(service.getString(R.string.flow_recorder_choose_a_control_with_a_unique))
                     else if (assistant == null) button(service.getString(R.string.flow_recorder_save_ui_element)) { work { saveSelector(chosen, scan) } }
                     else {
-                        if (!choosingRecipient || intermediate) selectorActions(chosen, scan)
+                        if (!choosingRecipient || intermediate) {
+                            direct = message == null && !needsField && directTapAllowed(chosen)
+                            if (direct) label("Tap the highlight to save this step, or use the button below.")
+                            selectorActions(chosen, scan)
+                        }
                         button(if (needsField) service.getString(R.string.flow_recorder_preview_text_entry) else service.getString(R.string.flow_recorder_ui_element_preview)) { selectorPreview(chosen, scan) }
                     }
                     if (assistant != null) {
@@ -1789,6 +1874,8 @@ internal class RecorderOverlay(
                 }
                 if (assistant != null) button(if (browse) service.getString(R.string.flow_recorder_reject_and_choose_another) else service.getString(R.string.flow_recorder_thats_not_it_look_again)) { reject(chosen) }
                 else button(service.getString(R.string.flow_recorder_reject_and_choose_another)) { previewTap = false; selected = null; render() }
+                if (direct) highlight(chosen.bounds) { approveAndContinue(chosen, scan, direct = true) }
+                else highlight(chosen.bounds)
             }
             scan != null && (assistant == null || browse || matchingChoices != null) -> {
                 matchingChoices.orEmpty().take(5).forEach { option ->
@@ -2194,14 +2281,17 @@ internal class RecorderOverlay(
         area.set(metrics.bounds)
         val bars = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         area.inset(bars.left, bars.top, bars.right, bars.bottom)
-        val ime = dock.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
+        val ime = maxOf(dock.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0,
+            metrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom)
         area.bottom = minOf(area.bottom, metrics.bounds.bottom - ime)
         // Non-focusable accessibility overlays do not always receive the app keyboard's insets.
         service.windows.firstOrNull { it.displayId == Display.DEFAULT_DISPLAY &&
             it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
             val keyboard = Rect().also(it::getBoundsInScreen)
-            if (keyboard.left <= area.left && keyboard.right >= area.right && keyboard.top > area.top &&
-                keyboard.bottom >= area.bottom) area.bottom = minOf(area.bottom, keyboard.top)
+            // IMEs may leave side margins or a gap above the gesture bar.
+            if (keyboard.width() > 0 && keyboard.height() > 0 && keyboard.top > area.top &&
+                keyboard.top < area.bottom && keyboard.right > area.left && keyboard.left < area.right)
+                area.bottom = keyboard.top
         }
         return area
     }
@@ -2276,6 +2366,11 @@ internal class RecorderOverlay(
             controls.more.visibility = if (showTools) View.VISIBLE else View.GONE
             controls.undoButton.visibility = if (showTools && branchEditor == null && (undoStep || undoCondition))
                 View.VISIBLE else View.GONE
+            retrySearch.isEnabled = !collapsed && canRescan()
+            retrySearch.visibility = if (retrySearch.isEnabled) View.VISIBLE else View.GONE
+            // Keep the full touch targets on compact phones, even with undo and retry together.
+            if (!collapsed) cue.visibility = if (retrySearch.isEnabled && controls.undoButton.visibility == View.VISIBLE &&
+                (dock.layoutParams as WindowManager.LayoutParams).width < dp(366)) View.GONE else View.VISIBLE
         }
     }
 
@@ -2317,7 +2412,7 @@ internal class RecorderOverlay(
         size.x = placement.left
         size.y = placement.top
         if (before.copyFrom(size) != 0) wm.updateViewLayout(dock, size)
-        highlight?.invalidate()
+        syncHighlight()
         val key = listOf(stepIndex, pending, branchEditor?.request, branchEditor?.writing, entry, selected?.selector,
             rejecting, previewTap, manualStep?.id, status, (panel.getChildAt(0) as? TextView)?.text?.toString())
         if (resetScroll && lastScrollKey != key) scroll.scrollTo(0, 0)
@@ -2496,12 +2591,7 @@ internal class RecorderOverlay(
                     }
                 }
                 val keyboard = service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                input.post {
-                    if (editor.pickingLimit && input.isAttachedToWindow) {
-                        input.requestFocus()
-                        keyboard.showSoftInput(input, 0)
-                    }
-                }
+                input.showRecorderKeyboard { editor.pickingLimit && !collapsed }
                 fun applyRetries(count: Int?) {
                     val answered = request.withRetries(count)
                     keyboard.hideSoftInputFromWindow(input.windowToken, 0)
@@ -2730,18 +2820,25 @@ internal class RecorderOverlay(
         sizePanel()
     }
 
+    private fun approveAndContinue(control: RecorderControl, scan: RecorderSnapshot, direct: Boolean = false) {
+        val continueNow = nextHint != null
+        work {
+            saveSelector(control, scan, direct = direct)
+            if (continueNow) continueGuidance(requireNotNull(saved)) else trySavedStep(requireNotNull(saved))
+        }
+    }
+
     private fun selectorActions(control: RecorderControl, scan: RecorderSnapshot) {
         suspend fun save() = saveSelector(control, scan)
         if (assistant != null && nextHint != null && !sending) {
             primary(if (searchField) service.getString(R.string.flow_recorder_save_search_and_find_results) else if (typing) service.getString(R.string.flow_recorder_save_enter_the_text_and_continue) else service.getString(R.string.flow_recorder_save_tap_and_continue)) {
-                work { save(); continueGuidance(requireNotNull(saved)) }
+                approveAndContinue(control, scan)
             }
         }
         if (assistant != null && nextHint == null && !sending && !choosingRecipient) {
-            primary(if (searchField) service.getString(R.string.flow_recorder_save_and_submit_search) else if (typing) service.getString(R.string.flow_recorder_save_and_enter_text) else service.getString(R.string.flow_recorder_save_and_tap)) { work {
-                save()
-                trySavedStep(requireNotNull(saved))
-            } }
+            primary(if (searchField) service.getString(R.string.flow_recorder_save_and_submit_search) else if (typing) service.getString(R.string.flow_recorder_save_and_enter_text) else service.getString(R.string.flow_recorder_save_and_tap)) {
+                approveAndContinue(control, scan)
+            }
         }
         saveOnly = button(if (sending) service.getString(R.string.flow_recorder_save_send_for_replay) else service.getString(R.string.flow_recorder_save_only)) {
             work {
@@ -2760,14 +2857,17 @@ internal class RecorderOverlay(
         if (!needsField && !sending) offerCondition(selectorFor(control).title) { rule -> saveSelector(control, scan, rule) }
     }
 
-    private suspend fun saveSelector(control: RecorderControl, scan: RecorderSnapshot, condition: AssistedBranch? = null) {
+    private suspend fun saveSelector(control: RecorderControl, scan: RecorderSnapshot, condition: AssistedBranch? = null,
+                                     direct: Boolean = false) {
         val s = selectorFor(control)
         val expected = if (condition == null) scan.stamp else snapshot?.stamp ?: scan.stamp
         val fresh = RecorderWindow.reviewedScan(pkg, expected, recipient.takeIf { typing || sending }, discoverChat = typing)
         if (searchResult) check(requireNotNull(search).eligibleResult(s)) {
             "Select a result on the page, away from the search bar."
         }
-        check(if (needsField) fresh.field(s) != null else fresh.matchingControls(s).size == 1) {
+        check(if (needsField) fresh.field(s) != null else fresh.matchingControls(s).singleOrNull()?.let {
+            !direct || it.bounds == control.bounds
+        } == true) {
             "The selected control changed. Scan again."
         }
         repairStep?.recordedMessage?.let { original ->
@@ -3065,8 +3165,37 @@ internal class RecorderOverlay(
         reset(service.getString(R.string.flow_recorder_screen_sharing_stopped_ui_element_recording))
     }
 
-    private fun removeHighlight() { highlight?.let { wm.removeViewImmediate(it) }; highlight = null }
-    private fun highlight(bounds: Rect) {
+    private fun directTapAllowed(control: RecorderControl) =
+        !control.isTextField && !control.bounds.isEmpty && control.bounds.height() <= dp(108) &&
+            control.selector.identifiable && !confirmSave && suggestedReply == null &&
+            !refreshOnReturn && !rejecting && job == null &&
+            RecorderScope.allowsDirectTap(control.selector.title)
+
+    private fun removeHighlight() {
+        highlightAction = null
+        highlight?.let { wm.removeViewImmediate(it) }
+        highlight = null
+    }
+
+    private fun syncHighlight() {
+        val marker = highlight ?: return
+        marker.invalidate()
+        if (highlightAction == null) return
+        val box = dock.layoutParams as? WindowManager.LayoutParams ?: return
+        val area = marker.layoutParams as WindowManager.LayoutParams
+        val overlap = Rect.intersects(Rect(box.x, box.y, box.x + box.width, box.y + box.height),
+            Rect(area.x, area.y, area.x + area.width, area.y + area.height))
+        val enabled = !overlap && job == null && !collapsed && conversation?.editing != true &&
+            conversation?.showingTools != true && conversation?.hasDraft != true
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (enabled) area.flags and flag.inv() else area.flags or flag
+        if (flags != area.flags) {
+            area.flags = flags
+            wm.updateViewLayout(marker, area)
+        }
+    }
+
+    private fun highlight(bounds: Rect, approve: (() -> Unit)? = null) {
         val marker = object : View(service) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
@@ -3105,6 +3234,36 @@ internal class RecorderOverlay(
                 canvas.drawPath(corners, paint)
             }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        if (approve != null) {
+            val version = renderVersion
+            val slop = ViewConfiguration.get(service).scaledTouchSlop
+            var x = 0f
+            var y = 0f
+            var tapped = false
+            marker.setOnClickListener {
+                if (active !== this || marker !== highlight || version != renderVersion || job != null ||
+                    collapsed || refreshOnReturn || conversation?.hasDraft == true || conversation?.editing == true ||
+                    conversation?.showingTools == true) return@setOnClickListener
+                // Consume the physical touch before the normal save path dispatches exactly one tap.
+                val action = highlightAction ?: return@setOnClickListener
+                removeHighlight()
+                action()
+            }
+            marker.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { x = event.x; y = event.y; tapped = true }
+                    MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tapped = false
+                    MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                        val dx = event.x - x
+                        val dy = event.y - y
+                        if (dx * dx + dy * dy > slop * slop) tapped = false
+                        if (event.actionMasked == MotionEvent.ACTION_UP && tapped &&
+                            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) v.performClick()
+                    }
+                }
+                true
+            }
+        }
         val layout = params(bounds.width(), bounds.height()).apply {
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3116,6 +3275,7 @@ internal class RecorderOverlay(
         }
         wm.addView(marker, layout)
         highlight = marker
+        highlightAction = approve
     }
 }
 

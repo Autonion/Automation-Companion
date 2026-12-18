@@ -142,6 +142,40 @@ class LocalServerLLMEngine private constructor(
     private val _selectedModelName = MutableStateFlow(selectedModel ?: "")
     val selectedModelName: StateFlow<String> = _selectedModelName.asStateFlow()
 
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
+            .writeTimeout(300, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false)
+            .build()
+    }
+
+    private fun server(endpoint: String) = Retrofit.Builder()
+        .baseUrl(endpoint.trimEnd('/') + "/")
+        .client(client)
+        .addConverterFactory(GsonConverterFactory.create())
+        .build().create(OllamaApi::class.java)
+
+    /** Read only the model list. Never discover another server or select a replacement model. */
+    internal suspend fun checkModel(endpoint: String, name: String): Boolean = withContext(Dispatchers.IO) {
+        fun stillSelected() = endpoint == serverUrl.value && name == selectedModelName.value
+        if (!stillSelected() || endpoint.isBlank() || name.isBlank()) return@withContext false
+        val live = try {
+            kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                val remote = server(endpoint)
+                remote to remote.listModels().models.map { it.name }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { null }
+        if (!stillSelected()) return@withContext false
+        if (live != null) api = live.first
+        _availableModels.value = live?.second.orEmpty()
+        _connectionStatus.value = if (live == null) ServerConnectionStatus.DISCONNECTED else ServerConnectionStatus.CONNECTED
+        name in _availableModels.value
+    }
+
     // ── Public API ───────────────────────────────────────────
 
     /**
@@ -152,6 +186,7 @@ class LocalServerLLMEngine private constructor(
         prefs.edit().putString(PREF_SERVER_URL, cleanUrl).apply()
         _serverUrl.value = cleanUrl
         api = null // Force re-creation on next initialize
+        _availableModels.value = emptyList()
         _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
     }
 
@@ -218,20 +253,10 @@ class LocalServerLLMEngine private constructor(
         Log.d(TAG, "Connecting to Ollama at $url")
 
         try {
-            val okHttpClient = OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(300, TimeUnit.SECONDS)
-                .writeTimeout(300, TimeUnit.SECONDS)
-                .build()
-
-            api = Retrofit.Builder()
-                .baseUrl(url)
-                .client(okHttpClient)
-                .addConverterFactory(GsonConverterFactory.create())
-                .build()
-                .create(OllamaApi::class.java)
-
-            val tagsResponse = api!!.listModels()
+            val remote = server(url)
+            val tagsResponse = remote.listModels()
+            if (url.trimEnd('/') != serverUrl.value.trimEnd('/')) return@withContext
+            api = remote
             val modelNames = tagsResponse.models.map { it.name }
             _availableModels.value = modelNames
 
@@ -243,6 +268,7 @@ class LocalServerLLMEngine private constructor(
                 setModel(modelNames.first())
             }
         } catch (e: Exception) {
+            if (url.trimEnd('/') != serverUrl.value.trimEnd('/')) return@withContext
             _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
             _availableModels.value = emptyList()
             api = null

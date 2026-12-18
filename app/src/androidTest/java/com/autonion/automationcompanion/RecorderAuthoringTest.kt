@@ -42,6 +42,7 @@ class RecorderAuthoringTest {
         val args = InstrumentationRegistry.getArguments()
         val backend = args.getString("guidedBackend") ?: return
         assumeTrue(Build.MODEL.contains("sdk", true))
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         val name = requireNotNull(args.getString("guidedModel"))
         val prefs = context.getSharedPreferences("inference_prefs", 0)
         val previousMode = prefs.getString("mode", null)
@@ -585,13 +586,14 @@ class RecorderAuthoringTest {
             check(RecorderModel.selected(context) == initial && RecorderModel.configured(context, configured.mode) == configured)
             return answer.getOrNull() == true
         }
-        val prompt = "Open Recorder fixture and tap Bookmarks."
+        val prompt = "In Recorder fixture, I’d like to go to Bookmarks."
         val apps = installedLaunchApps(context, assisted = true).map { it.appName to it.packageName }
         val namedPackage = RecorderHints.packageFor(prompt, apps)
         check(namedPackage == inst.context.packageName)
         val namedApp = apps.first { it.second == namedPackage }.first
         val review = measure("review") {
             val request = assistant.interpret(prompt, namedApp)
+            check(trace.has("freeAttempts")) { "The comparison needs a real model request" }
             // RecorderSetup binds a shortened model label to the app explicitly named in the prompt.
             val resolvedPackage = namedPackage?.takeIf { request.app.isNotBlank() && namedApp.contains(request.app, true) }
             // Flow Builder accepts both a direct control and an explicit TAP in a reviewed plan.
@@ -638,7 +640,7 @@ class RecorderAuthoringTest {
                     var stable = 0
                     await("Missing or unstable Trace sheet for $mode", 20000) {
                         val tree = nodes().filter { it.packageName == context.packageName && it.isVisibleToUser }
-                        val chip = tree.firstOrNull { it.text?.startsWith(display(expected) + " · ") == true }
+                        val chip = tree.firstOrNull { it.contentDescription?.startsWith(display(expected) + " · ") == true }
                         val bounds = android.graphics.Rect().also { chip?.getBoundsInScreen(it) }
                         val ready = !bounds.isEmpty && tree.any { it.isEditable &&
                             (prompt.isEmpty() || it.text?.toString() == prompt) }
@@ -716,7 +718,15 @@ class RecorderAuthoringTest {
             press("Stop")
             evidence("TRACE $mode setup, model, draft, minimize, formats, save, retry graph, zero taps passed")
         }
-        fun ask() = sheet("Open Recorder fixture and tap Bookmarks.") { editor ->
+        fun ask() = sheet("In Recorder fixture, I’d like to go to Bookmarks.") { editor ->
+            var offline = false
+            if (mode == InferenceMode.SERVER_LLM) {
+                await("Missing verified server state") {
+                    nodes().any { it.text?.toString() in listOf("Ollama · Connected", "Ollama · Offline", "Ollama · Model unavailable") }
+                }
+                offline = nodes().any { it.text?.toString() == "Ollama · Offline" }
+                evidence("TRACE Ollama offline=$offline")
+            }
             val start = SystemClock.elapsedRealtime()
             evidence("TRACE $mode Ask starting")
             press("Ask assistant")
@@ -731,6 +741,12 @@ class RecorderAuthoringTest {
                 messages.filter { it.startsWith("I couldn’t") || it.contains("limit", true) ||
                     it.startsWith("The assistant") || it.startsWith("Yes, open") }.take(2).joinToString().take(160))
             check(editor.recorder == null && editor.state.value.graph.nodes.size == 1)
+            if (offline && !reviewed) {
+                check(messages.any { it.startsWith("Ollama is offline") } && "Retry" in messages && "Switch assistant" in messages)
+                check(nodes().any { it.isEditable && it.text?.contains("Bookmarks") == true })
+                evidence("TRACE offline request stopped with an Ollama error. Draft, retry and manual switch retained.")
+                return@sheet
+            }
             assertTrue("Missing Bookmarks proposal for $mode", reviewed)
         }
         ask()
@@ -809,6 +825,383 @@ class RecorderAuthoringTest {
             press("Stop")
             evidence("final graph retained target and limit 7, default unchanged")
             assertTrue("Action classification failed for $missed", missed.isEmpty())
+        }
+    }
+
+    @Test fun traceOfflineOllamaNeverUsesCloud() {
+        assumeTrue(Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guidedBackend") == "ollama")
+        val server = com.autonion.automationcompanion.features.semantic_automation.ml.LocalServerLLMEngine.getInstance(context)
+        val cloud = com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine.getInstance(context)
+        val prefs = context.getSharedPreferences("inference_prefs", 0)
+        val restore = configureCloudLoopback("test-cloud")
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        val cloudTrap = java.net.ServerSocket(0, 1, loopback)
+        val ollama = java.net.ServerSocket(0, 3, loopback)
+        val endpoint = "http://127.0.0.1:${ollama.localPort}"
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val engineModel = server.selectedModelName.value
+        try {
+            cloud.setBaseUrl("http://127.0.0.1:${cloudTrap.localPort}/v1/chat/completions")
+            prefs.edit().putString("mode", "CLOUD_API").commit()
+            server.setServerUrl(endpoint)
+            val model = requireNotNull(RecorderModel.configured(context, InferenceMode.SERVER_LLM))
+            val original = requireNotNull(RecorderModel.selected(context))
+            check(original.mode == InferenceMode.CLOUD_API)
+            kotlin.concurrent.thread(isDaemon = true, name = "Trace test Ollama") {
+                try {
+                    while (!ollama.isClosed) ollama.accept().use { socket ->
+                        socket.soTimeout = 3000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val path = reader.readLine().split(" ")[1]
+                        calls.add(path)
+                        var size = 0
+                        while (true) {
+                            val line = reader.readLine() ?: return@use
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", true)) size = line.substringAfter(':').trim().toInt()
+                        }
+                        if (size > 0) reader.skip(size.toLong())
+                        val body = if (path == "/api/tags") """{"models":[{"name":"$engineModel"}]}"""
+                            else """{"message":{"role":"assistant","content":"{\"action\":\"TAP\"}"}}"""
+                        val header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n"
+                        socket.getOutputStream().write((header + body).toByteArray())
+                    }
+                } catch (e: java.net.SocketException) { if (!ollama.isClosed) throw e }
+            }
+            val text = "Give the selected item a single ordinary touch"
+            val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", text)
+            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use {
+                press("test-cloud · Cloud")
+                press(engineModel, prefix = true)
+                press("Use for this recording")
+                fun status(label: String) = await("Missing $label") {
+                    nodes().any { it.isVisibleToUser && it.text?.startsWith("Ollama · $label") == true }
+                }
+                status("Connected")
+                kotlinx.coroutines.runBlocking { model.reply(context, "Answer in JSON", "Test", sessionChoice = true) }
+                check(calls.count { it == "/api/chat" } == 1)
+                ollama.close()
+                press("$engineModel · Ollama", prefix = true)
+                status("Offline")
+                press("Cancel")
+                status("Offline")
+                press("Ask assistant")
+                await("Missing explicit Ollama connection error") {
+                    nodes().any { it.text?.startsWith("Ollama is offline") == true }
+                }
+                check(RecorderModel.selected(context) == original)
+                check(nodes().any { it.isEditable && it.text?.toString() == text })
+                cloudTrap.soTimeout = 400
+                try {
+                    cloudTrap.accept().use { fail("An Ollama request reached the cloud endpoint") }
+                } catch (_: java.net.SocketTimeoutException) { /* no request */ }
+                evidence("Ollama online then offline, one local chat and zero cloud connections. Draft and cloud default retained.")
+            }
+        } finally {
+            ollama.close()
+            cloudTrap.close()
+            prefs.edit().putString("mode", "SERVER_LLM").commit()
+            restore()
+        }
+    }
+
+    private fun requireExpandedReview() {
+        await("Expected the review controls without tapping the orb") {
+            nodes().any { it.contentDescription == "Minimize assistant" && it.isVisibleToUser }
+        }
+    }
+
+    private fun touchCenter(bounds: android.graphics.Rect) {
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val event = android.view.MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
+                bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try { check(ui.injectInputEvent(event, true)) } finally { event.recycle() }
+        }
+    }
+
+    private fun aboveKeyboard(description: String) {
+        await("Keyboard overlapped $description or was missing", 12000) {
+            val keyboard = ui.windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                ?: return@await false
+            val handle = nodes().firstOrNull { it.contentDescription == "Minimize assistant" ||
+                it.contentDescription == "Show assistant controls" } ?: return@await false
+            val ime = android.graphics.Rect().also(keyboard::getBoundsInScreen)
+            val assistant = android.graphics.Rect().also { handle.window.getBoundsInScreen(it) }
+            ime.height() > 100 && assistant.height() > 0 && assistant.bottom <= ime.top
+        }
+    }
+
+    @Test fun traceRapidModelChangesAndIdleMotion() {
+        assumeTrue(phoneDemo || (Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guidedBackend") == "ollama"))
+        prepareDemo()
+        val initial = requireNotNull(RecorderModel.selected(context))
+        val restore = if (phoneDemo) null else configureCloudLoopback("picker-test")
+        val alternate = if (phoneDemo) RecorderModel.available(context).first { it != initial } else
+            requireNotNull(RecorderModel.configured(context, InferenceMode.CLOUD_API))
+        fun display(model: RecorderModel) = if (model.mode == InferenceMode.LOCAL_SLM)
+            java.io.File(model.model).nameWithoutExtension else model.model
+        val prompt = "Open Recorder fixture and tap Bookmarks."
+        try {
+            val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", prompt)
+            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use { activity ->
+                // Exercise picker → prompt → confirmation → prompt without waiting for animations.
+                fun choose(label: String) = await("Missing visible picker action $label") {
+                    val target = nodes().firstOrNull { n -> n.packageName == context.packageName && n.isVisibleToUser &&
+                        (n.text?.toString() == label || n.contentDescription?.startsWith(label) == true) }
+                    target != null && generateSequence(target) { it.parent }.firstOrNull { it.isEnabled && it.isClickable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                repeat(2) {
+                    choose(display(initial) + " · ")
+                    choose(display(alternate))
+                    choose("Use for this recording")
+                    choose(display(alternate) + " · ")
+                    choose(display(initial))
+                    choose("Use for this recording")
+                }
+                choose("Ask assistant")
+                await("Review missing after rapid height changes") {
+                    nodes().any { it.isVisibleToUser && it.text?.startsWith("Yes, open Recorder fixture and find Bookmarks") == true }
+                }
+                activity.onActivity {
+                    val editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java]
+                    check(editor.recorder == null && editor.state.value.graph.nodes.size == 1)
+                }
+                check(RecorderModel.selected(context) == initial)
+                evidence("Rapid picker changes retained prompt, visible review and default")
+            }
+        } finally { restore?.invoke() }
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            evidence("Trace motion disabled in Android settings")
+            return
+        }
+        demoEditor { vm, _ ->
+            openFixture()
+            val recorder = requireNotNull(vm.recorder)
+            val face = recorder.javaClass.getDeclaredField("orb").apply { isAccessible = true }.get(recorder) as TraceOrbView
+            fun pixels(): android.graphics.Bitmap {
+                lateinit var frame: android.graphics.Bitmap
+                inst.runOnMainSync {
+                    check(face.isShown && face.width > 0 && face.height > 0)
+                    frame = android.graphics.Bitmap.createBitmap(face.width, face.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    face.draw(android.graphics.Canvas(frame))
+                }
+                return frame
+            }
+            await("Missing idle orb") { nodes().any { it.contentDescription == "Show assistant controls" } }
+            val start = pixels()
+            try {
+                await("Idle expression did not move", 5000) {
+                    val next = pixels()
+                    try { start.width == next.width && start.height == next.height && !start.sameAs(next) }
+                    finally { next.recycle() }
+                }
+            } finally { start.recycle() }
+            evidence("Idle Trace changed rendered pixels while the recorder waited for input")
+            press("Show assistant controls")
+            press("Stop")
+        }
+    }
+
+    @Test fun phoneDirectTapCounter() = phoneHighlightedTap(false)
+    @Test fun phoneYouTubeSearchKeyboard() = phoneHighlightedTap(true)
+
+    /** Real touch events in the clone. Never submit a query, select a video or change the default. */
+    private fun phoneHighlightedTap(youtube: Boolean) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(phoneDemo && args.getString("synthetic") == "true")
+        if (youtube) assumeTrue(args.getString("phoneSearch") == "true")
+        prepareDemo()
+        val initial = requireNotNull(RecorderModel.selected(context))
+        val local = requireNotNull(RecorderModel.configured(context, InferenceMode.LOCAL_SLM))
+        fun display(m: RecorderModel) = if (m.mode == InferenceMode.LOCAL_SLM)
+            java.io.File(m.model).nameWithoutExtension else m.model
+        val pkg = if (youtube) "com.google.android.youtube" else inst.context.packageName
+        val app = if (youtube) "YouTube" else "Recorder fixture"
+        val target = if (youtube) "Search" else "Bookmarks"
+        val prompt = if (youtube) "Open Youtube and play one piece" else "Open Recorder fixture and tap Bookmarks."
+        if (youtube) {
+            context.startActivity(requireNotNull(context.packageManager.getLaunchIntentForPackage(pkg)))
+            await("Missing YouTube") { nodes().any { it.packageName == pkg } }
+            ui.waitForIdle(600, 4000)
+            if (nodes().any { it.packageName == pkg && it.isEditable }) {
+                ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                ui.waitForIdle(500, 3000)
+            }
+            if (nodes().any { it.packageName == pkg && it.contentDescription?.toString() == "Home" })
+                press("Home", targetPackage = pkg)
+            await("No Search icon on YouTube home", 15000) {
+                nodes().any { it.packageName == pkg && it.contentDescription?.toString().equals("Search", true) }
+            }
+        } else openFixture()
+        val intent = Intent(context, SemanticAutomationActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("command", prompt)
+        androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use { activity ->
+            lateinit var editor: FlowEditorViewModel
+            activity.onActivity { editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java] }
+            val id = editor.state.value.graph.id
+            check(!repo.exists(id) && repo.draft(id) == null)
+            try {
+                await("Missing setup") { nodes().any { it.isEditable && it.text?.toString() == prompt } }
+                if (initial != local) {
+                    press(display(initial) + " · ", prefix = true)
+                    press(display(local), prefix = true)
+                    press("Use for this recording")
+                }
+                await("On-device model and source label") {
+                    val visible = nodes().filter { it.packageName == context.packageName && it.isVisibleToUser }
+                    visible.any { it.contentDescription?.startsWith(display(local) + " · On device") == true } &&
+                        visible.any { it.text?.toString() == "On device" }
+                }
+                evidence("TRACE $app setup on-device label visible")
+                SystemClock.sleep(1100)
+                val start = SystemClock.elapsedRealtime()
+                press("Ask assistant")
+                val yes = "Yes, open $app and find $target"
+                await("Missing proposal for $app", 25000) {
+                    nodes().any { it.text?.startsWith(yes, true) == true && it.isVisibleToUser }
+                }
+                evidence("TRACE $app literal review ms=${SystemClock.elapsedRealtime() - start}")
+                check(editor.recorder == null && repo.draft(id) == null)
+                press(yes, prefix = true)
+                fun proposal(): android.graphics.Rect {
+                    var bounds = android.graphics.Rect()
+                    await("No verified direct $target proposal", 35000) {
+                        val recorder = editor.recorder ?: return@await false
+                        fun field(name: String) = recorder.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(recorder)
+                        val chosen = field("selected") as? com.autonion.automationcompanion.features.flow_automation.recorder.RecorderControl
+                            ?: return@await false
+                        if (!chosen.selector.title.equals(target, true) || chosen.selector.packageName != pkg ||
+                            field("highlightAction") == null || (field("conversation") as ConversationPanel).model != local) return@await false
+                        val marker = field("highlight") as? android.view.View ?: return@await false
+                        val params = marker.layoutParams as? android.view.WindowManager.LayoutParams ?: return@await false
+                        if (params.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0) return@await false
+                        bounds = android.graphics.Rect(chosen.bounds)
+                        val tree = nodes()
+                        tree.any { it.isVisibleToUser && it.contentDescription == "Minimize assistant" } &&
+                            tree.any { it.contentDescription == "Retry search" && it.isEnabled } &&
+                            tree.any { it.text?.startsWith("Tap the highlight") == true && it.isVisibleToUser }
+                    }
+                    return bounds
+                }
+                proposal()
+                press("Retry search")
+                val bounds = proposal()
+                evidence("TRACE $app expanded, retry highlighted $target again")
+                SystemClock.sleep(1400)
+                check(repo.draft(id)?.nodes?.size == 1)
+                check(nodes().any { it.packageName == pkg && (it.text ?: it.contentDescription)?.toString().equals(target, true) &&
+                    android.graphics.Rect().also(it::getBoundsInScreen).contains(bounds.centerX(), bounds.centerY()) })
+                touchCenter(bounds)
+                await("Missing single saved $target", 20000) {
+                    val graph = repo.draft(id)
+                    graph?.nodes?.size == 2 && graph.nodes.filterIsInstance<ScreenMLNode>()
+                        .singleOrNull()?.recordedSelector?.title.equals(target, true)
+                }
+                if (youtube) {
+                    await("Expected One Piece search approval", 35000) {
+                        val tree = nodes()
+                        tree.any { it.packageName == pkg && it.isEditable } &&
+                            tree.any { it.packageName == context.packageName && it.text?.contains("one piece", true) == true } &&
+                            tree.any { it.contentDescription == "Retry search" && it.isEnabled } &&
+                            tree.any { it.contentDescription == "Minimize assistant" }
+                    }
+                    val input = nodes().first { it.packageName == pkg && it.isEditable }
+                    if (!input.isFocused) touchCenter(android.graphics.Rect().also(input::getBoundsInScreen))
+                    SystemClock.sleep(850)
+                    aboveKeyboard("YouTube Search")
+                    press("Minimize assistant")
+                    aboveKeyboard("Trace in YouTube")
+                    press("Show assistant controls")
+                    evidence("TRACE YouTube Search tap saved once, query pending, expanded and minimized clear of IME")
+                } else {
+                    await("Expected a single tap") { nodes().any { it.packageName == pkg && it.text?.toString() == "Taps 1" } }
+                    SystemClock.sleep(1800)
+                    assertTrue(nodes().any { it.packageName == pkg && it.text?.toString() == "Taps 1" })
+                    evidence("TRACE one actual button tap and one saved node, no duplicate after 1.8 seconds")
+                }
+                check(repo.draft(id)?.nodes?.size == 2)
+            } finally {
+                activity.onActivity { editor.recorder?.close() }
+                repo.clearDraft(id)
+                check(RecorderModel.selected(context) == initial)
+            }
+        }
+    }
+
+    @Test fun traceDirectSearchTapAndKeyboard() {
+        assumeTrue(phoneDemo || (Build.MODEL.contains("sdk", true) && InstrumentationRegistry.getArguments().getString("guided") == "true"))
+        prepareDemo()
+        val pkg = inst.context.packageName
+        context.startActivity(Intent().setClassName(pkg, RecorderFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("count", -2).putExtra("newToolbar", false))
+        await("No media fixture") { nodes().any { it.packageName == pkg && it.text?.toString() == "Home" } }
+        val existing = repo.listDrafts().map { it.id }
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+            Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("command", "Open Recorder fixture and play one piece"))
+        try {
+            press("Ask assistant")
+            pressAfterModel("Yes, open Recorder fixture and find Search")
+            fun proposal(title: String): android.graphics.Rect {
+                var bounds = android.graphics.Rect()
+                await("Missing review for $title", 20000) {
+                    val tree = nodes()
+                    val control = tree.firstOrNull { it.packageName == pkg && it.text?.toString() == title }
+                        ?: return@await false
+                    bounds = android.graphics.Rect().also(control::getBoundsInScreen)
+                    tree.any { it.text?.toString() == "Save, tap and continue" && it.isEnabled && it.isVisibleToUser } &&
+                        tree.any { it.contentDescription == "Retry search" && it.isEnabled } &&
+                        tree.any { it.contentDescription == "Minimize assistant" }
+                }
+                return bounds
+            }
+            proposal("Home")
+            val id = repo.listDrafts().single { it.id !in existing }.id
+            press("Retry search")
+            val home = proposal("Home")
+            assertEquals(1, repo.draft(id)!!.nodes.size)
+            touchCenter(home)
+            val search = proposal("Search")
+            assertEquals(2, repo.draft(id)!!.nodes.size)
+            press("Retry search")
+            proposal("Search")
+            assertEquals(2, repo.draft(id)!!.nodes.size)
+            touchCenter(search)
+            await("Expected a pending search query") {
+                nodes().any { it.text?.toString() == "Save, search and find results" && it.isVisibleToUser }
+            }
+            val graph = requireNotNull(repo.draft(id))
+            assertEquals(listOf("Home", "Search"), graph.nodes.filterIsInstance<ScreenMLNode>().map { it.recordedSelector?.title })
+            assertEquals(3, graph.nodes.size)
+            val field = nodes().first { it.packageName == pkg && it.isEditable }
+            touchCenter(android.graphics.Rect().also(field::getBoundsInScreen))
+            SystemClock.sleep(650)
+            aboveKeyboard("app input")
+            press("Minimize assistant")
+            aboveKeyboard("minimized Trace")
+            press("Show assistant controls")
+            val reply = nodes().single { it.packageName == context.packageName && it.isEditable }
+            check(reply.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            SystemClock.sleep(700)
+            aboveKeyboard("Trace reply")
+            enterReply("Actually play something else")
+            assertEquals(3, repo.draft(id)!!.nodes.size)
+            evidence("Direct Home and Search taps saved once each. Retry made no edits. App and recorder keyboards passed.")
+        } finally {
+            var created: String? = null
+            scenario.onActivity {
+                val editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java]
+                created = editor.state.value.graph.id
+                editor.recorder?.close()
+            }
+            scenario.close()
+            created?.takeUnless { it in existing }?.let { repo.clearDraft(it) }
         }
     }
 
@@ -1164,7 +1557,7 @@ class RecorderAuthoringTest {
             press("Yes, open Recorder fixture and find Bookmarks", prefix = true)
             awaitModel("No suggested fixture control") { nodes().any { it.text?.startsWith("I found") == true } }
             id = repo.latestDraft()?.id
-            press("Show assistant controls")
+            requireExpandedReview()
             replyToRecorder("No, that's voice search. Try again.")
             await("Rejected target was suggested again") { nodes().any { it.text?.startsWith("I couldn’t verify another") == true } }
             assertEquals(1, repo.draft(requireNotNull(id))?.nodes?.size)
@@ -1248,8 +1641,7 @@ class RecorderAuthoringTest {
         try {
             press("Ask assistant")
             pressAfterModel("Yes, open Recorder fixture and review steps")
-            await("Expected a collapsed assistant") { nodes().any { it.contentDescription == "Show assistant controls" } }
-            press("Show assistant controls")
+            requireExpandedReview()
             press("Minimize assistant")
             press("Show assistant controls")
             press("Save and search")
@@ -1473,17 +1865,17 @@ class RecorderAuthoringTest {
             androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
                 Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .putExtra("command", description)).use {
-                fun checkPrompt() = await("Lost the request or the assistant changed globally") {
+                fun checkPrompt() = await("Lost the request or the assistant changed globally", 25000) {
                     RecorderModel.selected(context) == original &&
                         nodes().any { it.isEditable && it.text?.toString() == description }
                 }
                 checkPrompt()
-                press("${original.model} · Ollama")
+                press("${original.model} · Ollama", prefix = true)
                 press(cloudName, prefix = true)
                 press("Keep current assistant")
                 press("Cancel")
                 checkPrompt()
-                press("${original.model} · Ollama")
+                press("${original.model} · Ollama", prefix = true)
                 press(cloudName, prefix = true)
                 press("Use for this recording")
                 checkPrompt()
@@ -1492,7 +1884,7 @@ class RecorderAuthoringTest {
                 press("Choose an app manually")
                 press("Back to assistant")
                 checkPrompt()
-                assertTrue(nodes().any { it.text?.toString() == "$cloudName · Cloud" })
+                assertTrue(nodes().any { it.contentDescription?.toString() == "$cloudName · Cloud" })
             }
         } finally { restore() }
     }
@@ -1515,7 +1907,7 @@ class RecorderAuthoringTest {
                 pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
                 awaitModel("No fixture proposal") { nodes().any { it.text?.startsWith("I found") == true } }
                 val id = repo.listDrafts().single { it.id !in existing }.id
-                press("Show assistant controls")
+                requireExpandedReview()
                 replyToRecorder("save only")
                 replyToRecorder("If image is missing, swipe down for every 3 seconds")
                 await("No retry question") { nodes().any { it.text?.contains("How many times") == true } }
@@ -1574,7 +1966,7 @@ class RecorderAuthoringTest {
             pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
             await("Missing initial draft") { repo.listDrafts().any { it.id !in existing } }
             id = repo.listDrafts().single { it.id !in existing }.id
-            press("Show assistant controls")
+            requireExpandedReview()
             await("Missing compact reply field") { nodes().any { it.contentDescription == "Reply" } }
             assertFalse(nodes().any { it.text?.toString() == "Choose a Flow Builder node" })
             replyToRecorder("Let me select")
@@ -1684,7 +2076,7 @@ class RecorderAuthoringTest {
             pressAfterModel("Yes, open Recorder fixture and find Bookmarks")
             awaitModel("No bookmark proposal") { nodes().any { it.text?.startsWith("I found") == true } }
             id = requireNotNull(repo.latestDraft()).id
-            press("Show assistant controls")
+            requireExpandedReview()
             replyToRecorder("Let me show you")
             assertTargetFormats()
             press("Cancel")
@@ -1923,11 +2315,11 @@ class RecorderAuthoringTest {
                     !android.graphics.Rect.intersects(dock, android.graphics.Rect().also(home::getBoundsInScreen))
                 }
                 assertHomeVisible()
-                press("Show assistant controls")
+                requireExpandedReview()
                 assertHomeVisible()
             }
             id = repo.latestDraft()?.id
-            if (!imageResult) press("Show assistant controls")
+            if (!imageResult) requireExpandedReview()
             repeat(2) {
                 if (imageResult) press("UI element · preview")
                 press("Save, tap and continue")

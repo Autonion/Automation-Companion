@@ -76,6 +76,26 @@ internal class TraceOrbView(context: Context) : View(context) {
     private var visible = false
     private var winking = false
     private var pendingSave = false
+    private var glance = 0f
+    private var direction = 1
+    private val gaze = ValueAnimator.ofFloat(0f, 1f, 1f, 0f).apply {
+        duration = 1150
+        addUpdateListener {
+            glance = (it.animatedValue as Float) * direction
+            invalidate()
+        }
+    }
+    private val look = Runnable {
+        if (visible && motionEnabled && !winking) {
+            direction = -direction
+            gaze.start()
+        }
+    }
+    private fun stopGaze() {
+        removeCallbacks(look)
+        gaze.cancel()
+        glance = 0f
+    }
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
         interpolator = PathInterpolator(.32f, 0f, .24f, 1f)
         addUpdateListener {
@@ -84,6 +104,7 @@ internal class TraceOrbView(context: Context) : View(context) {
         }
     }
     private val blink = Runnable {
+        if (!visible || !motionEnabled || winking) return@Runnable
         transition(TraceExpression.BLINK, 125)
         postDelayed(settle, 195)
     }
@@ -95,14 +116,18 @@ internal class TraceOrbView(context: Context) : View(context) {
 
     private fun scheduleBlink() {
         removeCallbacks(blink)
-        if (visible && expression == TraceExpression.READY && motionEnabled)
-            postDelayed(blink, 4800)
+        removeCallbacks(look)
+        if (!visible || winking || !motionEnabled) return
+        // Brief glances between blinks avoid a continuous redraw while the orb is resting.
+        postDelayed(look, if (expression == TraceExpression.SEARCHING) 420 else 850)
+        postDelayed(blink, if (direction < 0) 3050 else 2550)
     }
 
     fun show(next: TraceExpression) {
         if (expression == next) return
         expression = next
         if (winking) return
+        stopGaze()
         removeCallbacks(settle)
         transition(next, 310)
         scheduleBlink()
@@ -112,6 +137,7 @@ internal class TraceOrbView(context: Context) : View(context) {
     fun saved() {
         if (!motionEnabled) return
         if (!visible) { pendingSave = true; return }
+        stopGaze()
         removeCallbacks(blink)
         removeCallbacks(settle)
         winking = true
@@ -126,6 +152,7 @@ internal class TraceOrbView(context: Context) : View(context) {
         super.onVisibilityAggregated(isVisible)
         visible = isVisible
         if (!visible) {
+            stopGaze()
             removeCallbacks(blink)
             removeCallbacks(settle)
             animator.cancel()
@@ -178,16 +205,22 @@ internal class TraceOrbView(context: Context) : View(context) {
         ink.shader = edge
         canvas.drawPath(shell, ink)
         ink.strokeWidth = from.weight + (to.weight - from.weight) * progress
+        canvas.save()
+        canvas.translate(glance * (if (expression == TraceExpression.SEARCHING) 9f else 6f), -kotlin.math.abs(glance) * 2.5f)
         ink.shader = blue
         curve(canvas, from.left, to.left)
         ink.shader = purple
         curve(canvas, from.right, to.right)
+        canvas.restore()
         ink.strokeWidth = 8.1f
         ink.shader = smile
-        curve(canvas, from.mouth, to.mouth)
+        // Blinking changes the eyes only. Preserve the active expression's smile and color.
+        val start = if (from == TraceExpression.BLINK) expression else from
+        val end = if (to == TraceExpression.BLINK) expression else to
+        curve(canvas, start.mouth, end.mouth)
         val mint = when {
-            from.mint == to.mint -> if (to.mint) 1f else 0f
-            to.mint -> progress
+            start.mint == end.mint -> if (end.mint) 1f else 0f
+            end.mint -> progress
             else -> 1f - progress
         }
         if (mint > 0f) {

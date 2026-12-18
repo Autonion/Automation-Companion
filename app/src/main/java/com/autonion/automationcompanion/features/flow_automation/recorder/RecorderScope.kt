@@ -13,6 +13,12 @@ internal object RecorderScope {
         return bulk.containsMatchIn(value) || destructive.containsMatchIn(value)
     }
 
+    // The on-screen shortcut is for navigation only. Keep consequential actions on
+    // the explicit review button, even when a model gives them a benign hint.
+    private val explicitOnly = Regex("""\b(send|submit|confirm|allow|grant|accept|approve|post|share|publish|reply|call|dial|save|pay|buy|purchase|order|subscribe|install|uninstall|remove|delete|clear|erase|transfer|start|stop|sign|log|upload|download|checkout|book|cancel|join|follow|like|dislike|block|report|reset)\b""")
+    fun allowsDirectTap(label: String): Boolean =
+        label.isNotBlank() && !sensitive(label) && !explicitOnly.containsMatchIn(words(label))
+
     fun controls(targets: List<String>, steps: List<GuideStep>) =
         targets + steps.filter { it.action == GuideAction.TAP || it.action == GuideAction.IMAGE }.map { it.value }
 

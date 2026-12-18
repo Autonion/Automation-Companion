@@ -102,6 +102,12 @@ internal class GuidedPlanReview(
     }
 
     val proposedControl get() = chosen
+    val canRescan get() = !complete && !pending && (prerequisite || tapping || selectingField || reading)
+    val isTapProposal get() = !complete && !pending && chosen != null && (prerequisite || tapping)
+    suspend fun tapHighlight(control: RecorderControl) {
+        check(isTapProposal && control === chosen)
+        confirmControl(control, direct = true)
+    }
     val canUseImage get() = !complete && !pending && (prerequisite || tapping || selectingField || step.action == GuideAction.IMAGE)
     val prefersImage get() = canUseImage && !prerequisite && step.action == GuideAction.IMAGE
     val canEditQuery get() = !complete && !pending && step.action == GuideAction.QUERY
@@ -334,7 +340,8 @@ internal class GuidedPlanReview(
         advance(); inspect()
     }
 
-    private suspend fun confirmControl(control: RecorderControl, testInput: Boolean = false, ifMissing: AssistedBranch? = null, saveOnly: Boolean = false) {
+    private suspend fun confirmControl(control: RecorderControl, testInput: Boolean = false, ifMissing: AssistedBranch? = null,
+                                       saveOnly: Boolean = false, direct: Boolean = false) {
         val previous = requireNotNull(scan)
         val selector = control.selector
         val tap = prerequisite || tapping
@@ -350,7 +357,13 @@ internal class GuidedPlanReview(
         val fresh = RecorderWindow.reviewedScan(pkg(), previous.stamp)
         if (node is InputNode) {
             check(fresh.field(selector) != null) { "The selected field changed. Check again." }
-        } else check(fresh.matchingControls(selector).size == 1) { "The selected control changed. Check again." }
+        } else {
+            val live = fresh.matchingControls(selector).singleOrNull()
+            check(live != null && (!direct || live.bounds == control.bounds)) {
+                clearChoices()
+                "The selected control changed. Check again."
+            }
+        }
         // Commit first. A failed write must never dispatch a tap or submit text.
         append(node, ifMissing)
         markSaved(node, fresh.stamp)

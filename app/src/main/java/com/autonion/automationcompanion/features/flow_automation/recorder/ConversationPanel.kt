@@ -20,6 +20,23 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.core.widget.doAfterTextChanged
 
+/** The dock becomes focusable on demand. Android serves its new input connection after
+ * the window gains focus, which can be several frames after the tap. */
+internal fun EditText.showRecorderKeyboard(stillEditing: () -> Boolean) {
+    val keyboard = context.getSystemService(InputMethodManager::class.java)
+    val deadline = android.os.SystemClock.uptimeMillis() + 1500L
+    post {
+        if (!isAttachedToWindow || !stillEditing()) return@post
+        requestFocus()
+        fun showWhenReady() {
+            if (!isAttachedToWindow || !isFocused || !stillEditing()) return
+            if (hasWindowFocus() && keyboard.isActive(this) && keyboard.showSoftInput(this, 0)) return
+            if (android.os.SystemClock.uptimeMillis() < deadline) postDelayed({ showWhenReady() }, 40L)
+        }
+        showWhenReady()
+    }
+}
+
 /** The recording cursor and the pending question belong to the recorder, not a chat backend. */
 internal class ConversationPanel(
     private val context: Context,
@@ -196,12 +213,7 @@ internal class ConversationPanel(
             if (input !== field || !field.isAttachedToWindow) return
             editing = true
             resize()
-            field.post {
-                if (input === field && editing) {
-                    field.requestFocus()
-                    keyboard.showSoftInput(field, 0)
-                }
-            }
+            field.showRecorderKeyboard { input === field && editing }
         }
         field.setOnTouchListener { _, event -> if (event.action == MotionEvent.ACTION_DOWN) edit(); false }
         field.setOnClickListener { edit() }

@@ -14,7 +14,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.File
 
-internal class RecorderReplyFailure(issue: CloudChatIssue) : IllegalStateException(when (issue) {
+internal class RecorderReplyFailure(issue: CloudChatIssue, detail: String? = null) : IllegalStateException(detail ?: when (issue) {
     CloudChatIssue.CREDIT -> "The cloud provider needs more credits (402). Check billing or switch assistants."
     CloudChatIssue.RATE_LIMIT -> "The provider is limiting requests (429). Retry later or switch assistants."
     CloudChatIssue.AUTH -> "The provider rejected access. Check the API key or switch assistants."
@@ -88,8 +88,12 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
                 InferenceMode.LOCAL_SLM -> PredictorCache.getSLMEngine(context, ModelStorageManager(context))
                     ?.generateChatResponse("$system\n\n$input")
                 InferenceMode.SERVER_LLM -> LocalServerLLMEngine.getInstance(context).let { engine ->
-                    if (engine.connectionStatus.value != ServerConnectionStatus.CONNECTED) engine.initialize()
+                    val available = engine.checkModel(endpoint, model)
                     checkSelection()
+                    if (!available) throw RecorderReplyFailure(CloudChatIssue.UNAVAILABLE,
+                        if (engine.connectionStatus.value == ServerConnectionStatus.CONNECTED)
+                            "Ollama doesn’t list $model. Choose an installed model in Assistant settings."
+                        else "Ollama is offline. Start the server and retry, or switch assistants.")
                     engine.chatSimpleJson(system, input, endpoint, model)
                 }
                 // Some providers count reasoning tokens against the completion limit, even for a short JSON answer.
@@ -445,6 +449,14 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         }
         if (!explicitSend) explicitOperations(description, namedApp)?.let { return it }
         if (literalSearch != null) return literalSearch
+        // A literal app and one named control already provide the whole proposal. Keep the
+        // same review and screen verification, without loading a model for this simple case.
+        if (namedApp != null && !needsPlan && !wantsGesture && !explicitSend) {
+            val literalTap = Regex("""(?i)^(?:please\s+)?open\s+${Regex.escape(namedApp)}\s+(?:and|then)\s+(?:tap|click|press)\s+(?:on\s+)?(?:the\s+)?([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+){0,4})[.!]?$""")
+                .matchEntire(description.trim())?.groupValues?.get(1)
+            if (literalTap != null && !Regex("""(?i)\b(and|then|or|if|when|after|before|until|every|twice|times|again|it|this|that|first|last|my|any|one|them|except|not|without)\b""").containsMatchIn(literalTap))
+                return RecorderRequest(namedApp, listOf(literalTap), true)
+        }
         val raw = askModel()
         val answer = try { decode<RecorderRequest>(raw) } catch (e: RecorderReplyFailure) {
             if (!explicitSend || namedApp == null) throw e
