@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Screenshot
 import androidx.activity.compose.BackHandler
 import com.autonion.automationcompanion.core.vision.createAutomationCaptureIntent
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecordWithAssistanceButton
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.NodeDimensions
 import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
@@ -539,7 +540,7 @@ fun FlowEditorScreen(
                 if (activeRun == null) {
                     if (android.os.Build.VERSION.SDK_INT < 34) {
                         Text("Assisted recording requires Android 14", style = MaterialTheme.typography.labelMedium)
-                    } else FilledTonalButton(onClick = { replaceId = null; showRecorder = true }) { Text("Record with assistance") }
+                    } else RecordWithAssistanceButton { replaceId = null; showRecorder = true }
                 }
                 if (activeRun != null && !isExecuting) {
                     FilledTonalButton(onClick = {

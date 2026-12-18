@@ -1,0 +1,201 @@
+package com.autonion.automationcompanion.features.flow_automation.recorder
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.*
+import android.view.View
+import android.view.animation.PathInterpolator
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+
+/** Same 128-unit paths for the editor, the accessibility window and the point picker.
+ * Each eye is two cubics so it can bend into an arc without swapping drawables. */
+internal enum class TraceExpression(val left: FloatArray, val right: FloatArray, val mouth: FloatArray, val weight: Float) {
+    READY(
+        floatArrayOf(39f,60f,39f,57f,39f,55f,39f,52f,39f,49f,39f,47f,39f,44f),
+        floatArrayOf(89f,60f,89f,57f,89f,55f,89f,52f,89f,49f,89f,47f,89f,44f),
+        floatArrayOf(48f,79f,57f,90f,71f,90f,80f,79f), 12f),
+    SEARCHING(
+        floatArrayOf(30f,58f,30f,56f,30f,54f,30f,52f,30f,50f,30f,48f,30f,46f),
+        floatArrayOf(78f,58f,78f,56f,78f,54f,78f,52f,78f,50f,78f,48f,78f,46f),
+        floatArrayOf(43f,80f,51f,82f,59f,82f,67f,80f), 12f),
+    FOUND(
+        floatArrayOf(26f,59f,31f,52f,34f,44f,39f,44f,44f,44f,47f,52f,52f,59f),
+        floatArrayOf(76f,59f,81f,52f,84f,44f,89f,44f,94f,44f,97f,52f,102f,59f),
+        floatArrayOf(46f,78f,56f,94f,72f,94f,82f,78f), 9f),
+    SAVED(READY.left, floatArrayOf(76f,56f,81f,51f,85f,49f,89f,49f,93f,49f,97f,51f,102f,56f),
+        FOUND.mouth, 10.5f),
+    BLINK(
+        floatArrayOf(30f,53f,33f,53f,36f,53f,39f,53f,42f,53f,45f,53f,48f,53f),
+        floatArrayOf(80f,53f,83f,53f,86f,53f,89f,53f,92f,53f,95f,53f,98f,53f),
+        READY.mouth, 7.8f);
+
+    val mint get() = this == FOUND || this == SAVED
+}
+
+@Composable
+internal fun TraceOrb(modifier: Modifier, expression: TraceExpression = TraceExpression.READY) {
+    AndroidView(modifier = modifier, factory = { TraceOrbView(it).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    } }, update = { it.show(expression) })
+}
+
+internal class TraceOrbView(context: Context) : View(context) {
+    private val shell = Path().apply {
+        moveTo(64f, 4f)
+        cubicTo(96f,4f,113f,9f,119f,29f)
+        quadTo(124f,44f,124f,64f)
+        quadTo(124f,95f,115f,108f)
+        cubicTo(107f,121f,91f,124f,64f,124f)
+        cubicTo(34f,124f,21f,121f,12f,108f)
+        quadTo(4f,97f,4f,64f)
+        quadTo(4f,36f,11f,23f)
+        quadTo(20f,4f,64f,4f)
+        close()
+    }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val line = Path()
+    private val body = LinearGradient(26f,0f,100f,128f,
+        intArrayOf(0xff2b2947.toInt(),0xff18172f.toInt(),0xff10101e.toInt()),null,Shader.TileMode.CLAMP)
+    private val edge = LinearGradient(13f,13f,90f,115f,
+        intArrayOf(0xffa5a2ce.toInt(),0xff5e5a8a.toInt(),0xff383555.toInt()),null,Shader.TileMode.CLAMP)
+    private val glow = RadialGradient(63f,59f,56f,0x248274fa,0x007168f9,Shader.TileMode.CLAMP)
+    private val blue = LinearGradient(26f,52f,52f,52f,0xff78e3ff.toInt(),0xff8dbdff.toInt(),Shader.TileMode.CLAMP)
+    private val purple = LinearGradient(76f,52f,102f,52f,0xff9aa7ff.toInt(),0xffbd91ff.toInt(),Shader.TileMode.CLAMP)
+    private val smile = LinearGradient(48f,79f,80f,79f,
+        intArrayOf(0xff92a9ff.toInt(),0xffad96fe.toInt(),0xffc494ff.toInt()),null,Shader.TileMode.CLAMP)
+    private var expression = TraceExpression.READY
+    private var from = expression
+    private var to = expression
+    private var progress = 1f
+    private val motionEnabled get() = android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
+    private var visible = false
+    private var winking = false
+    private var pendingSave = false
+    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        interpolator = PathInterpolator(.32f, 0f, .24f, 1f)
+        addUpdateListener {
+            progress = it.animatedFraction
+            invalidate()
+        }
+    }
+    private val blink = Runnable {
+        transition(TraceExpression.BLINK, 125)
+        postDelayed(settle, 195)
+    }
+    private val settle = Runnable {
+        winking = false
+        transition(expression, if (to == TraceExpression.BLINK) 125 else 300)
+        scheduleBlink()
+    }
+
+    private fun scheduleBlink() {
+        removeCallbacks(blink)
+        if (visible && expression == TraceExpression.READY && motionEnabled)
+            postDelayed(blink, 4800)
+    }
+
+    fun show(next: TraceExpression) {
+        if (expression == next) return
+        expression = next
+        if (winking) return
+        removeCallbacks(settle)
+        transition(next, 310)
+        scheduleBlink()
+    }
+
+    /** A single acknowledgement per successful write, even if another scan starts right away. */
+    fun saved() {
+        if (!motionEnabled) return
+        if (!visible) { pendingSave = true; return }
+        removeCallbacks(blink)
+        removeCallbacks(settle)
+        winking = true
+        transition(TraceExpression.SAVED, 240)
+        postDelayed(settle, 720)
+    }
+
+    override fun getAccessibilityClassName(): CharSequence =
+        if (isClickable) android.widget.ImageButton::class.java.name else super.getAccessibilityClassName()
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        if (!visible) {
+            removeCallbacks(blink)
+            removeCallbacks(settle)
+            animator.cancel()
+            winking = false
+            from = expression
+            to = expression
+            progress = 1f
+        } else if (pendingSave) {
+            pendingSave = false
+            saved()
+        } else scheduleBlink()
+    }
+
+    private fun transition(next: TraceExpression, millis: Long) {
+        animator.cancel()
+        from = if (progress < .5f) from else to
+        to = next
+        if (visible && from != next && motionEnabled) {
+            animator.duration = millis
+            animator.start()
+        } else {
+            progress = 1f
+            invalidate()
+        }
+    }
+
+    private fun curve(canvas: Canvas, a: FloatArray, b: FloatArray) {
+        fun at(i: Int) = a[i] + (b[i] - a[i]) * progress
+        line.rewind()
+        line.moveTo(at(0), at(1))
+        for (i in 2 until a.size step 6)
+            line.cubicTo(at(i), at(i+1), at(i+2), at(i+3), at(i+4), at(i+5))
+        canvas.drawPath(line, ink)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val side = minOf(width - paddingLeft - paddingRight, height - paddingTop - paddingBottom)
+        if (side <= 0) return
+        canvas.save()
+        canvas.translate((width - side) / 2f, (height - side) / 2f)
+        canvas.scale(side / 128f, side / 128f)
+        ink.style = Paint.Style.FILL
+        ink.alpha = 255
+        ink.shader = body
+        canvas.drawPath(shell, ink)
+        ink.shader = glow
+        canvas.drawPath(shell, ink)
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 1.45f
+        ink.shader = edge
+        canvas.drawPath(shell, ink)
+        ink.strokeWidth = from.weight + (to.weight - from.weight) * progress
+        ink.shader = blue
+        curve(canvas, from.left, to.left)
+        ink.shader = purple
+        curve(canvas, from.right, to.right)
+        ink.strokeWidth = 8.1f
+        ink.shader = smile
+        curve(canvas, from.mouth, to.mouth)
+        val mint = when {
+            from.mint == to.mint -> if (to.mint) 1f else 0f
+            to.mint -> progress
+            else -> 1f - progress
+        }
+        if (mint > 0f) {
+            ink.shader = null
+            ink.color = 0xff81ffe2.toInt()
+            ink.alpha = (255 * mint).toInt()
+            canvas.drawPath(line, ink)
+        }
+        canvas.restore()
+    }
+}

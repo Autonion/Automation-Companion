@@ -3,6 +3,17 @@ package com.autonion.automationcompanion.features.flow_automation.recorder
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.actionBackground
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.actionStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.toolStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.copyStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.inputStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.rowParams
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.surface
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.iconTile
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.previewBackground
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.inputBackground
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.endIcon
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -98,7 +109,7 @@ internal class RecorderOverlay(
     private var status = ""
     private val conversation: ConversationPanel? = if (model == null && lesson == null) null else
         ConversationPanel(service, model, { sizePanel(resetScroll = false) }, ::render,
-            { value -> if (lesson == null) respond(value) else screenReply(lesson, value) }, ::finish, ::undoEdit)
+            { value -> if (lesson == null) respond(value) else screenReply(lesson, value) }, ::requestStop, ::undoEdit)
             .also { if (lesson != null) it.prefill(lesson.partial.take(2000)) }
     private val assistant: RecorderAssistant? = conversation?.assistant
     private var primaryAction: Button? = null
@@ -108,6 +119,7 @@ internal class RecorderOverlay(
     private var readingReply: String? = null
     private var confirmSave = false
     private var conditionForTurn: (() -> BranchEditor)? = null
+    private var conditionButton: Button? = null
     private var suggestedReply: RecorderReply? = null
     private var undoCondition = false
     private var undoStep = false
@@ -166,7 +178,7 @@ internal class RecorderOverlay(
     private var browse = false
     private var dismissedControls = emptySet<RecordedSelector>()
     private var cropAfterGrant: Pair<RecordedSelector, Rect>? = null
-    private var atTop = true
+    private var atTop = false
     private var atRight = true
     private var savedBounds: Rect? = null
     private var highlight: View? = null
@@ -175,10 +187,13 @@ internal class RecorderOverlay(
     private var renderVersion = 0
     private val panel = LinearLayout(service).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(8), dp(6), dp(8), dp(6))
-        setBackgroundColor(Color.rgb(32, 39, 47))
+        setPadding(dp(16), dp(10), dp(16), dp(16))
     }
-    private val scroll = ScrollView(service).apply { addView(panel); isVerticalScrollBarEnabled = true; isScrollbarFadingEnabled = false }
+    private val scroll = ScrollView(service).apply {
+        addView(panel)
+        isVerticalScrollBarEnabled = true
+        isScrollbarFadingEnabled = true
+    }
     private val displays = service.getSystemService(DisplayManager::class.java)
     @Suppress("DEPRECATION")
     private fun displayGeometry(): Triple<Int, Int, Int> {
@@ -208,14 +223,11 @@ internal class RecorderOverlay(
     }
 
     private var collapsed = model != null || lesson != null
-    private val orb = TextView(service).apply {
-        text = "✦"
-        gravity = Gravity.CENTER
-        textSize = 24f
-        setTextColor(Color.WHITE)
-        background = android.graphics.drawable.GradientDrawable(
-            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.rgb(91, 103, 226), Color.rgb(58, 52, 127))).apply { shape = 1 }
+    private var welcomed = false
+    private var confirmingEnd = false
+    private var savedSignal = false
+    private var cueTimer: Job? = null
+    private val orb: TraceOrbView = TraceOrbView(service).apply {
         isFocusable = true
         setOnClickListener {
             if (collapsed && lesson != null) {
@@ -223,50 +235,106 @@ internal class RecorderOverlay(
                 getLocationOnScreen(location)
                 lesson.orbY = location[1] + height / 2
             }
+            welcomed = true
             collapsed = !collapsed
             if (collapsed) conversation?.closeKeyboard()
-            if (lesson != null && job == null) render() else sizePanel()
+            if (lesson != null && job == null && !collapsed) render() else sizePanel()
+        }
+        // A screen reader can reposition the recorder without a drag gesture.
+        androidx.core.view.ViewCompat.addAccessibilityAction(this, "Move to opposite corner") { _, _ ->
+            atTop = !atTop
+            atRight = !atRight
+            sizePanel(resetScroll = false)
+            true
         }
         var downX = 0f
         var downY = 0f
+        var startX = 0
+        var startY = 0
         var dragging = false
+        val slop = ViewConfiguration.get(service).scaledTouchSlop
         setOnTouchListener { _, event ->
+            val layout = dock.layoutParams as WindowManager.LayoutParams
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; dragging = false }
-                MotionEvent.ACTION_MOVE -> if (kotlin.math.abs(event.rawX - downX) + kotlin.math.abs(event.rawY - downY) > dp(10)) dragging = true
-                MotionEvent.ACTION_UP -> if (dragging) {
-                    val area = usableDisplay()
-                    atTop = event.rawY < area.centerY()
-                    atRight = event.rawX >= area.centerX()
-                    sizePanel()
-                } else performClick()
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = layout.x
+                    startY = layout.y
+                    dragging = false
+                    animate().scaleX(.92f).scaleY(.92f).setDuration(90).start()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (dx * dx + dy * dy > slop * slop) dragging = true
+                    if (dragging) {
+                        val area = usableDisplay()
+                        layout.x = (startX + dx.toInt()).coerceIn(area.left, maxOf(area.left, area.right - layout.width))
+                        layout.y = (startY + dy.toInt()).coerceIn(area.top, maxOf(area.top, area.bottom - layout.height))
+                        wm.updateViewLayout(dock, layout)
+                        highlight?.invalidate()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    if (event.actionMasked == MotionEvent.ACTION_UP && !dragging) performClick()
+                    else {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            val area = usableDisplay()
+                            atTop = event.rawY < area.centerY()
+                            atRight = event.rawX >= area.centerX()
+                        }
+                        sizePanel(resetScroll = false)
+                    }
+                }
             }
             true
         }
     }
     private val cue = TextView(service).apply {
-        setTextColor(Color.WHITE)
+        setTextColor(RecorderViews.ink)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textSize = 14f
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
-        setPadding(dp(8), 0, dp(6), 0)
+    }
+    private val subCue = TextView(service).apply {
+        textSize = 13f
+        setTextColor(RecorderViews.muted)
+        setPadding(0, dp(3), 0, 0)
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val titles = LinearLayout(service).apply {
+        orientation = LinearLayout.VERTICAL
+        minimumHeight = dp(48)
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(6), 0, dp(4), 0)
+        addView(cue)
+        addView(subCue)
         setOnClickListener { orb.performClick() }
     }
-    private val dock = LinearLayout(service).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Color.rgb(32, 39, 47))
-        addView(LinearLayout(service).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(orb, dp(48), dp(48))
-            addView(cue, LinearLayout.LayoutParams(0, -2, 1f))
-            conversation?.let {
-                addView(it.undoButton)
-                addView(it.more)
-                addView(it.stopButton)
-            }
-        })
-        addView(scroll)
+    private val header = LinearLayout(service).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(orb, dp(56), dp(56))
+        addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        conversation?.let {
+            addView(it.undoButton, dp(48), dp(48))
+            addView(it.more)
+            addView(it.stopButton)
+        }
     }
+    private val divider = View(service).apply { setBackgroundColor(RecorderViews.divider) }
+    private val dock: LinearLayout = LinearLayout(service).apply {
+        orientation = LinearLayout.VERTICAL
+        clipToOutline = true
+        addView(header)
+        addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(16); marginEnd = dp(16) })
+        addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+    private val panelSurface = dock.surface()
+    private val cueSurface = dock.surface(40)
 
     private fun dp(value: Int) = (service.resources.displayMetrics.density * value).toInt()
 
@@ -686,6 +754,17 @@ internal class RecorderOverlay(
         service.stopService(Intent(service, RecorderProjectionService::class.java))
     }
 
+    private fun requestStop() {
+        val unfinished = conversation?.hasDraft == true || branchEditor != null || lesson?.target != null ||
+            lesson?.intent != null || lesson?.route != null || lesson?.returning != null ||
+            selected != null || plan?.hasProposal == true || entry != null || manualStep != null
+        if (!unfinished || job != null) finish()
+        else {
+            confirmingEnd = true
+            render()
+        }
+    }
+
     private fun finish() { close(); onFinish() }
 
     private fun reviewChoices() {
@@ -742,6 +821,7 @@ internal class RecorderOverlay(
             }
         }
         job = task
+        orb.show(TraceExpression.SEARCHING)
         for (i in 0 until panel.childCount) {
             val control = panel.getChildAt(i)
             if (control is Button && control.tag != true) control.isEnabled = false
@@ -751,8 +831,8 @@ internal class RecorderOverlay(
 
     private fun label(value: String): TextView = TextView(service).apply {
         text = value
-        setTextColor(Color.WHITE)
-        textSize = 15f
+        copyStyle(lead = panel.childCount == 0 || value.endsWith("?"), progress = value.startsWith("Step "))
+        if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = panel.childCount == 0
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         panel.addView(this)
     }
@@ -765,11 +845,11 @@ internal class RecorderOverlay(
         val version = renderVersion
         return Button(service).apply {
             text = value
-            isAllCaps = false
+            actionStyle()
             tag = allowWhileBusy
             isEnabled = allowWhileBusy || job?.isActive != true
             setOnClickListener { if (active === this@RecorderOverlay && version == renderVersion && (allowWhileBusy || job?.isActive != true)) press() }
-        }.also { panel.addView(it) }
+        }.also { panel.addView(it, it.rowParams()) }
     }
 
     private suspend fun pickElement(stamp: WindowStamp, options: List<Pair<String, Rect>>): Int? {
@@ -803,23 +883,99 @@ internal class RecorderOverlay(
         }
     }
 
+    private fun targetCard(title: String, description: String, crop: Bitmap? = null) {
+        val row = LinearLayout(service).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = previewBackground()
+            setPadding(dp(10), dp(8), dp(12), dp(8))
+            if (crop != null) addView(ImageView(service).apply {
+                setImageBitmap(crop)
+                contentDescription = "Selected crop"
+            }, dp(42), dp(42))
+            addView(LinearLayout(service).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(6), 0, dp(8), 0)
+                addView(TextView(service).apply {
+                    text = title
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(RecorderViews.ink)
+                })
+                addView(TextView(service).apply {
+                    text = description
+                    textSize = 12f
+                    setTextColor(RecorderViews.muted)
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageView(service).apply {
+                setImageResource(R.drawable.flow_scan)
+                setColorFilter(RecorderViews.mint)
+            }, dp(20), dp(20))
+        }
+        panel.addView(row, row.rowParams().apply { topMargin = dp(3); bottomMargin = dp(9) })
+    }
+
+    private fun formatOption(title: String, explanation: String, icon: Int, press: () -> Unit) {
+        val version = renderVersion
+        val option = LinearLayout(service).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = actionBackground()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            minimumHeight = dp(66)
+            isFocusable = true
+            addView(ImageView(service).apply {
+                val image = icon == R.drawable.flow_image
+                background = iconTile(image)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setImageResource(icon)
+                setColorFilter(if (image) RecorderViews.accent else RecorderViews.mint)
+            }, dp(36), dp(36))
+            addView(LinearLayout(service).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+                addView(TextView(service).apply {
+                    text = title
+                    copyStyle(lead = true)
+                    textSize = 15f
+                    setPadding(0, 0, 0, dp(2))
+                })
+                addView(TextView(service).apply {
+                    text = explanation
+                    textSize = 12f
+                    setTextColor(RecorderViews.muted)
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageView(service).apply {
+                setImageResource(R.drawable.flow_next)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, dp(16), dp(16))
+            setOnClickListener {
+                if (active === this@RecorderOverlay && version == renderVersion && job?.isActive != true) press()
+            }
+            androidx.core.view.ViewCompat.setScreenReaderFocusable(this, true)
+        }
+        panel.addView(option, option.rowParams())
+    }
+
+    private fun formatOptions(image: () -> Unit, element: () -> Unit) {
+        formatOption("Image Match", "Match a crop by appearance.", R.drawable.flow_image, image)
+        formatOption("Screen Understanding", "Use the control’s label or ID.", R.drawable.flow_element, element)
+    }
+
     private fun drawTargetFormats(choice: FormatChoice) {
         label("How should the flow find this target?")
         choice.match?.let { label(it.selector.title.take(120)) }
-        button("Image Match") {
+        formatOptions(image = {
             formatChoice = null
             work {
                 if (plan != null) plan.pickImage(::requestImage)
                 else requestImage(choice.match ?: selected, snapshot?.stamp)
             }
-        }
-        label("Crop the part of the screen to match on replay.")
-        button("Screen Understanding") {
+        }, element = {
             formatChoice = null
             chooseTarget(elementOnly = true, match = choice.match)
-        }
-        label("Choose a UI element by its label or ID.")
-        button(service.getString(R.string.flow_recorder_cancel)) { formatChoice = null; render() }
+        })
+        button(service.getString(R.string.flow_recorder_cancel)) { formatChoice = null; render() }.toolStyle()
     }
 
     private fun chooseOnScreen(asIntermediate: Boolean = false) = work { selectElement(asIntermediate) }
@@ -926,8 +1082,7 @@ internal class RecorderOverlay(
             })
             setSelection(text.length)
             doAfterTextChanged { entryDraft = it?.toString() }
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
+            inputStyle()
         }
         panel.addView(input)
         input.post {
@@ -984,7 +1139,7 @@ internal class RecorderOverlay(
 
     private fun attachPanel() {
         if (dock.parent != null) return
-        val layout = params(minOf(dp(318), service.resources.displayMetrics.widthPixels), -2)
+        val layout = params(minOf(dp(336), service.resources.displayMetrics.widthPixels), -2)
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             layout.flags = layout.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             layout.setFitInsetsTypes(0)
@@ -1002,6 +1157,7 @@ internal class RecorderOverlay(
         conversation?.closeKeyboard()
         val previous = screen.target
         hidePanel()
+        RecorderWindow.awaitAppFocus()
         val current = RecorderWindow.foregroundPackage()
         if (previous != null && previous.pkg != current) {
             screen.forgetTarget()
@@ -1153,6 +1309,7 @@ internal class RecorderOverlay(
         val step = screen.makeStep(fresh, request, prepared, after)
         RecorderWindow.verify(fresh.pkg, fresh.stamp)
         screen.save(step, fresh.stamp)
+        savedSignal = true
         approvalCount++
         undoStep = true
         undoCondition = false
@@ -1168,10 +1325,12 @@ internal class RecorderOverlay(
         val request = screen.intent
         val pending = screen.returning ?: screen.route
         val modelWords = screen.modelQuestion
-        if (collapsed) {
-            label(if (screen.count == 0 && target == null) "Open an app, then tap me" else "Tap to resume · ${screen.count} saved")
-            return
+        val conditionTarget = screen.lastStep?.takeIf {
+            it.conditionTarget != null && it.targetWatch == null && !recoveryAdded && target == null &&
+                request == null && pending == null && modelWords == null
         }
+        var finishButton: Button? = null
+        if (collapsed) return
         if (status.isNotBlank()) label(status)
         if (screen.closedPath) {
             if (screen.endingWatch) {
@@ -1181,13 +1340,15 @@ internal class RecorderOverlay(
                 return
             }
             label("This watch ends when you stop the flow.")
-            button("Review flow") { finish() }
+            button("Review flow") { finish() }.actionStyle(primary = true)
             button("Set a limit and add a step") { screen.endingWatch = true; status = ""; render() }
             button("Undo step") { undoEdit() }
             return
         }
         if (target != null) {
-            label(target.name.ifEmpty { "Image area" } + " · " + appName(target.pkg))
+            if (!screen.routeQuestion && (request == null || request.askLimit || target.name.isEmpty())) {
+                targetCard(target.name.ifEmpty { "Image area" }, appName(target.pkg))
+            }
             (target.control?.bounds ?: target.text?.bounds)?.let(::highlight)
         }
         if (request?.askLimit == true) {
@@ -1199,14 +1360,14 @@ internal class RecorderOverlay(
             return
         } else if (target != null && request != null && target.control != null && !target.elementApproved &&
             request.action !in setOf(ShownAction.TYPE, ShownAction.PASTE)) {
+            label(target.name + "   /   " + appName(target.pkg)).copyStyle(progress = true)
             label("How should the flow find this target?")
-            button("Image Match") { work { inspectShown(screen, crop = true) } }
-            button("Screen Understanding") {
+            formatOptions(image = { work { inspectShown(screen, crop = true) } }, element = {
                 screen.target = target.copy(elementApproved = true)
                 status = ""
                 render()
-            }
-            button("Wrong target · Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
+            })
+            button("Wrong target · Point again") { screen.forgetTarget(); work { inspectShown(screen) } }.toolStyle()
             return
         } else if (target != null && request != null && screen.routeQuestion) {
             label("How should replay reach this screen?")
@@ -1218,18 +1379,16 @@ internal class RecorderOverlay(
                 status = "Go to the first screen. Point to each navigation step, then return to the saved target."
                 render()
             }
-            button("Back") { screen.routeQuestion = false; render() }
+            button("Back") { screen.routeQuestion = false; render() }.toolStyle()
             return
         } else if (target != null && request != null) {
+            label("Step " + (screen.count + 1).toString().padStart(2, '0') + "   /   " + appName(target.pkg))
+            label(request.description).copyStyle(lead = true)
             if (target.image != null) {
                 val preset = kotlinx.serialization.json.Json.decodeFromString<com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(target.image.visionPresetJson)
                 val preview = BitmapFactory.decodeFile(preset.regions.single().templatePath, BitmapFactory.Options().apply { inSampleSize = 2 })
-                if (preview != null) panel.addView(ImageView(service).apply {
-                    setImageBitmap(preview)
-                    contentDescription = "Selected crop"
-                }, -1, dp(52))
-            }
-            label(request.description)
+                targetCard(target.name, "Image Match · " + appName(target.pkg), preview)
+            } else targetCard(target.name, "Screen Understanding")
             if (request.watch?.mode == TargetWatch.Mode.EACH) label("While this flow runs, wait for it to disappear before another tap.")
             if (!screen.askStart && screen.currentApp() != target.pkg)
                 label("This adds an app launch for " + appName(target.pkg) + ".")
@@ -1245,8 +1404,11 @@ internal class RecorderOverlay(
         } else {
             if (request != null) label(request.description + " · Show me the target.")
             else if (pending != null) label("Pending · " + pending.intent.description)
-            else if (screen.count == 0) label("What should happen on this screen?")
-            else label("What next? Show me another step or finish.")
+            else if (screen.count == 0 && status.isBlank()) {
+                label("What should I do here?")
+                label("Describe one step or point to a control.")
+            }
+            else if (screen.count > 0) label("What’s next?")
             if (pending != null && screen.count > 0 && request == null) {
                 primary("Return to " + pending.target.name) {
                     work {
@@ -1264,7 +1426,13 @@ internal class RecorderOverlay(
             } else primary(if (request?.action == ShownAction.READ) "Choose text on screen" else "Point on screen") {
                 work { inspectShown(screen) }
             }
-            if (screen.count > 0 && pending == null) button("Finish and review flow") { finish() }
+            if (conditionTarget != null) primary("Add condition") {
+                branchEditor = shownCondition(conditionTarget)
+                status = ""
+                render()
+            }
+            if (screen.count > 0 && pending == null && request == null && modelWords == null)
+                finishButton = button("Finish and review flow") { finish() }
         }
         if (modelWords != null && assistant != null) {
             label("Ask sends just this reply to " + chat.model.name + ".")
@@ -1279,7 +1447,18 @@ internal class RecorderOverlay(
                 }
             }
         }
-        chat.arrange(panel, primaryAction, undoStep || undoCondition, if (request?.askLimit == true) "Number of taps" else "Describe or correct this step…") {
+        chat.arrange(panel, primaryAction, undoStep || undoCondition, when {
+            request?.askLimit == true -> "Number of taps"
+            target == null -> "Describe a step…"
+            request == null -> "Or describe the action…"
+            else -> "Correct this step…"
+        }, secondary = finishButton, icon = when {
+            modelWords != null || conditionTarget != null || request?.askLimit == true -> null
+            target != null && request != null -> R.drawable.flow_check
+            target != null -> R.drawable.flow_point
+            pending == null -> R.drawable.flow_scan
+            else -> null
+        }) {
             if (pending != null) button("Discard the deferred step") {
                 if (screen.returning != null) screen.returning = null else screen.route = null
                 status = "Removed the pending step."
@@ -1298,9 +1477,6 @@ internal class RecorderOverlay(
                     status = "Tried the saved step once."
                 } }
             }
-            screen.lastStep?.takeIf { it.conditionTarget != null && it.targetWatch == null && !recoveryAdded && target == null }?.let { node ->
-                button("Add condition") { branchEditor = shownCondition(node); status = ""; render() }
-            }
             if (target != null || request != null || modelWords != null) button("Discard pending step") {
                 screen.clearStep(); status = ""; chat.prefill(""); render()
             }
@@ -1310,7 +1486,9 @@ internal class RecorderOverlay(
     }
 
     private fun appName(name: String): String = runCatching {
-        service.packageManager.getApplicationLabel(service.packageManager.getApplicationInfo(name, 0)).toString()
+        val pm = service.packageManager
+        pm.getLaunchIntentForPackage(name)?.resolveActivityInfo(pm, 0)?.loadLabel(pm)?.toString()
+            ?: pm.getApplicationLabel(pm.getApplicationInfo(name, 0)).toString()
     }.getOrDefault(name)
 
     private fun render() {
@@ -1318,11 +1496,20 @@ internal class RecorderOverlay(
         attachPanel()
         conversation?.resetHeader()
         primaryAction = null
+        conditionButton = null
         if (readingRequest == null) conditionForTurn = null
         saveOnly = null
         renderVersion++
         panel.removeAllViews()
         removeHighlight()
+        if (confirmingEnd) {
+            label("Leave this step unfinished?")
+            label("Only approved steps will appear in your flow.")
+            button("Keep recording") { confirmingEnd = false; render() }.actionStyle(primary = true)
+            button(service.getString(R.string.flow_recorder_return_to_flow_builder)) { finish() }.toolStyle()
+            sizePanel()
+            return
+        }
         if (!launchVerified) {
             label(status.ifBlank { "Opening the selected app…" })
             if (job == null && launchCommit != null) button(service.getString(R.string.flow_recorder_check_app_again)) { verifyLaunch() }
@@ -1567,7 +1754,10 @@ internal class RecorderOverlay(
             }
             chosen != null && scan != null -> {
                 highlight(chosen.bounds)
-                label(detail(chosen, scan.stamp))
+                // A result title can contain the entire video description. Say it just once.
+                val title = if (choosingRecipient) chosen.rowName ?: chosen.selector.title else chosen.selector.title
+                if (title in status) label(detail(chosen, scan.stamp, includeName = false))
+                else targetCard(title, detail(chosen, scan.stamp, includeName = false))
                 if (assistant != null && (searchField || typing)) {
                     label(if (searchField) "Enter “${search?.query}” and submit?" else "Enter “$messageText” here?")
                 }
@@ -1724,7 +1914,7 @@ internal class RecorderOverlay(
             choosingRecipient && recipient.isBlank() -> "Which chat?"
             conditionForTurn != null && complete -> "If it’s missing…"
             else -> "Reply or correct this step…"
-        }) {
+        }, secondary = conditionButton?.takeIf { complete && proposal == null && !confirmSave }) {
             label("Using ${ui.model.name}")
             button("Switch assistant") { ui.startSwitch() }
             button("What can I say?") { respond("help") }
@@ -2016,36 +2206,109 @@ internal class RecorderOverlay(
         return area
     }
 
+    private fun updateHeader(compact: Boolean) {
+        val target = lesson?.target?.name ?: plan?.proposedControl?.selector?.title ?: selected?.selector?.title
+        val searchingNow = searching || readingRequest != null || job?.isActive == true
+        val matched = !target.isNullOrBlank() && !rejecting && !refreshOnReturn && !confirmingEnd
+        orb.show(when {
+            searchingNow -> TraceExpression.SEARCHING
+            matched -> TraceExpression.FOUND
+            else -> TraceExpression.READY
+        })
+        if (savedSignal && dock.visibility == View.VISIBLE) {
+            savedSignal = false
+            orb.saved()
+        }
+        titles.visibility = if (compact) View.GONE else View.VISIBLE
+        subCue.visibility = if (collapsed && !compact) View.VISIBLE else View.GONE
+        if (collapsed && !compact) {
+            cue.text = when {
+                searchingNow -> if (launchVerified) "Looking for a match…" else "Opening the app…"
+                matched -> "I found $target"
+                lesson != null -> "Ready when you are"
+                else -> "Review the next step"
+            }
+            subCue.text = when {
+                searchingNow -> "Tap to see progress."
+                matched -> "Tap to check the match."
+                lesson != null -> "Open an app and tap to show me."
+                else -> "Tap to open the assistant."
+            }
+            if (!searchingNow && cueTimer == null) {
+                val accessibility = service.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+                val timeout = accessibility.getRecommendedTimeoutMillis(5500,
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT or
+                        android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS)
+                cueTimer = scope.launch {
+                    delay(timeout.toLong())
+                    if (collapsed && dock.isAttachedToWindow) {
+                        welcomed = true
+                        sizePanel(resetScroll = false)
+                    }
+                }
+            }
+        } else {
+            cueTimer?.cancel()
+            cueTimer = null
+            cue.text = when {
+                confirmingEnd -> "End recording?"
+                conversation?.switching == true -> "Switch assistant"
+                conversation?.showingTools == true -> "More actions"
+                branchEditor != null -> "Condition"
+                lesson?.routeQuestion == true -> "Review start"
+                else -> service.getString(R.string.flow_recorder_flow_assistant)
+            }
+        }
+        orb.contentDescription = if (collapsed) service.getString(R.string.flow_recorder_show_assistant_controls)
+            else service.getString(R.string.flow_recorder_minimize_assistant)
+        val inset = if (compact) 0 else if (collapsed) dp(9) else dp(6)
+        header.setPadding(inset, if (collapsed) inset else dp(2), inset, if (collapsed) inset else dp(2))
+        val iconInset = if (collapsed) 0 else dp(8)
+        orb.setPadding(iconInset, iconInset, iconInset, iconInset)
+        dock.background = when {
+            compact -> null
+            collapsed -> cueSurface
+            else -> panelSurface
+        }
+        conversation?.let { controls ->
+            val showTools = !collapsed && controls.hasTools && !confirmingEnd
+            controls.stopButton.visibility = if (collapsed || confirmingEnd) View.GONE else View.VISIBLE
+            controls.more.visibility = if (showTools) View.VISIBLE else View.GONE
+            controls.undoButton.visibility = if (showTools && branchEditor == null && (undoStep || undoCondition))
+                View.VISIBLE else View.GONE
+        }
+    }
+
     private fun sizePanel(resetScroll: Boolean = true) {
         val size = dock.layoutParams as WindowManager.LayoutParams
         val area = usableDisplay()
         if (area.isEmpty) return
         val before = WindowManager.LayoutParams().also { it.copyFrom(size) }
-        size.width = minOf(dp(if (collapsed) 220 else 318), area.width())
+        if (area.width() > dp(280) && area.height() > dp(150)) area.inset(dp(12), dp(12))
+        val compact = collapsed && welcomed
+        size.width = minOf(dp(when { compact -> 56; collapsed -> 286; else -> 376 }), area.width())
         scroll.visibility = if (collapsed) View.GONE else View.VISIBLE
-        cue.text = if (collapsed) ((0 until panel.childCount).map { panel.getChildAt(it) }
-            .filterIsInstance<TextView>().firstOrNull { it !is Button && !it.text.startsWith("Step ") }?.text
-            ?: hint.ifBlank { service.getString(R.string.flow_recorder_review_step) }) else service.getString(R.string.flow_recorder_flow_assistant)
-        orb.contentDescription = if (collapsed) service.getString(R.string.flow_recorder_show_assistant_controls) else service.getString(R.string.flow_recorder_minimize_assistant)
-        conversation?.let { controls ->
-            controls.stopButton.visibility = if (collapsed) View.GONE else View.VISIBLE
-            if (collapsed) {
-                controls.more.visibility = View.GONE
-                controls.undoButton.visibility = View.GONE
-            } else if (controls.hasTools) {
-                controls.more.visibility = View.VISIBLE
-                controls.undoButton.visibility = if (branchEditor == null && (undoStep || undoCondition)) View.VISIBLE else View.GONE
-            }
-        }
-        val wantsInput = entry != null || conversation?.editing == true || branchEditor?.writing == true || branchEditor?.pickingLimit == true
+        divider.visibility = if (collapsed) View.GONE else View.VISIBLE
+        updateHeader(compact)
+        val wantsInput = !confirmingEnd && (entry != null || conversation?.editing == true || branchEditor?.writing == true || branchEditor?.pickingLimit == true)
         size.flags = if (wantsInput && !collapsed && conversation?.switching != true) size.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             else size.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        panel.measure(View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
-        size.height = minOf(area.height(), dp(48) + if (collapsed) 0 else minOf(panel.measuredHeight, dp(360), area.height() / 2))
+        val measureWidth = View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY)
+        header.measure(measureWidth, View.MeasureSpec.UNSPECIFIED)
+        panel.measure(measureWidth, View.MeasureSpec.UNSPECIFIED)
+        val headerHeight = header.measuredHeight + if (collapsed) 0 else dp(1)
+        val bodyRoom = if (wantsInput) area.height() - headerHeight else
+            minOf(dp(396), maxOf(area.height() / 2, dp(172)))
+        size.height = minOf(area.height(), headerHeight +
+            if (collapsed) 0 else minOf(panel.measuredHeight, bodyRoom.coerceAtLeast(0)))
         val target = (lesson?.target?.control?.bounds ?: lesson?.target?.text?.bounds ?: plan?.proposedBounds ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
         var placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
         if (collapsed && target != null && Rect.intersects(placement, target)) {
-            size.width = minOf(dp(48), area.width())
+            size.width = minOf(dp(56), area.width())
+            size.height = minOf(dp(56), area.height())
+            titles.visibility = View.GONE
+            header.setPadding(0, 0, 0, 0)
+            dock.background = null
             placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
         }
         atTop = placement.top == area.top
@@ -2085,7 +2348,7 @@ internal class RecorderOverlay(
     private fun offerCondition(title: String, suggested: MissingTargetAction = MissingTargetAction.SWIPE_UP,
                                sourceId: String? = null, save: suspend (AssistedBranch) -> Unit) {
         conditionForTurn = { BranchEditor(title, sourceId, suggested, save) }
-        button(service.getString(R.string.flow_recorder_add_condition)) { editCondition(title, suggested, sourceId, save) }
+        conditionButton = button(service.getString(R.string.flow_recorder_add_condition)) { editCondition(title, suggested, sourceId, save) }
     }
 
     private suspend fun interpretCondition(editor: BranchEditor, value: String, direct: Boolean = false) {
@@ -2121,9 +2384,10 @@ internal class RecorderOverlay(
         val proposed = requireNotNull(editor.proposed)
         if (proposed is LaunchAppNode) RecorderWindow.requireEligible(proposed.appPackageName)
         editor.save(request.toBranch(proposed, editor.nextStep))
+        savedSignal = true
         undoCondition = editor.sourceId != null
         branchEditor = null
-        status = request.describe(proposed)
+        status = service.getString(R.string.flow_recorder_condition_saved) + " " + request.describe(proposed)
     }
 
     private fun editCondition(title: String, suggested: MissingTargetAction = MissingTargetAction.SWIPE_UP,
@@ -2172,6 +2436,7 @@ internal class RecorderOverlay(
         val proposed = editor.proposed
         var submit: Button? = null
         var shortcut: Button? = null
+        var back: Button? = null
         when {
             editor.direction != null -> {
                 val missing = requireNotNull(editor.direction)
@@ -2188,24 +2453,41 @@ internal class RecorderOverlay(
                 button("Edit condition") { editor.direction = null; render() }
             }
             request != null && editor.pickingLimit -> {
-                label(if (request.needsRetryCount) request.describe(requireNotNull(proposed)) else "How many times should I retry?")
+                if (request.whenResult == BranchWhen.MISSING) {
+                    val name = editor.title.takeIf { it.length in 1..32 } ?: "the target"
+                    label("If $name is missing").apply {
+                        copyStyle(progress = true)
+                        isAllCaps = true
+                    }
+                }
+                label("How many times should I retry?")
+                if (request.needsRetryCount) {
+                    val seconds = requireNotNull(request.intervalSeconds)
+                    val interval = if (seconds == 1) "every second" else "every $seconds seconds"
+                    label(if (request.action == "SWIPE") "I’ll swipe ${request.argument} $interval and check after each swipe."
+                        else "I’ll check again $interval.")
+                }
                 val input = EditText(service).apply {
                     setSingleLine()
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                    hint = "Count, unlimited, or every 5 seconds"
+                    hint = "Enter a number"
                     setText(editor.limit)
                     setSelection(text.length)
                     doAfterTextChanged { editor.limit = it?.toString().orEmpty() }
-                    setTextColor(Color.WHITE)
-                    setHintTextColor(Color.LTGRAY)
+                    inputStyle()
                 }
-                val answerRow = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
+                input.background = null
+                val answerRow = LinearLayout(service).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setAddStatesFromChildren(true)
+                    background = inputBackground()
+                }
                 answerRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-                panel.addView(answerRow)
+                panel.addView(answerRow, answerRow.rowParams())
                 val retryError = label("Enter a positive number or choose unlimited retries.").apply {
                     visibility = View.GONE
-                    setTextColor(Color.rgb(255, 172, 168))
+                    setTextColor(RecorderViews.coral)
                 }
                 input.doAfterTextChanged {
                     if (retryError.visibility == View.VISIBLE) {
@@ -2270,18 +2552,15 @@ internal class RecorderOverlay(
                     else "Review") { answer() }
                 panel.removeView(apply)
                 answerRow.addView(apply, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
                 submit = apply
                 if (request.needsRetryCount) {
-                    shortcut = button("Until found or stopped") { applyRetries(null) }.apply {
-                        setTextColor(Color.rgb(211, 205, 255))
-                        setBackgroundColor(Color.TRANSPARENT)
-                    }
+                    shortcut = button("Until found or stopped") { applyRetries(null) }.apply { endIcon(R.drawable.flow_infinity) }
                 }
                 input.setOnEditorActionListener { _, action, _ ->
                     action == android.view.inputmethod.EditorInfo.IME_ACTION_SEND && apply.performClick()
                 }
-                button(service.getString(R.string.flow_recorder_back)) {
+                back = button(if (request.needsRetryCount) "Edit condition" else service.getString(R.string.flow_recorder_back)) {
                     if (request.needsRetryCount) {
                         editor.request = null
                         editor.proposed = null
@@ -2291,7 +2570,7 @@ internal class RecorderOverlay(
                     editor.pickingLimit = false
                     keyboard.hideSoftInputFromWindow(input.windowToken, 0)
                     render()
-                }
+                }.apply { toolStyle() }
             }
             proposed != null && request != null -> {
                 label(request.describe(proposed))
@@ -2345,12 +2624,13 @@ internal class RecorderOverlay(
                     hint = service.getString(R.string.flow_recorder_if_the_image_is_missing_open)
                     setText(editor.description)
                     setSelection(text.length)
-                    setTextColor(Color.WHITE)
-                    setHintTextColor(Color.LTGRAY)
+                    inputStyle()
+                    minLines = 2
+                    maxLines = 4
                 }
                 panel.addView(input)
                 val feedback = label(status).apply {
-                    setTextColor(Color.rgb(255, 172, 168))
+                    setTextColor(RecorderViews.coral)
                     visibility = if (status.isBlank()) View.GONE else View.VISIBLE
                 }
                 input.doAfterTextChanged {
@@ -2373,7 +2653,8 @@ internal class RecorderOverlay(
                         work { interpretCondition(editor, value) }
                     }
                 }
-                button("Examples and nodes") { editor.writing = false; editor.examples = true; render() }
+                shortcut = button("Examples and nodes") { editor.writing = false; editor.examples = true; render() }
+                    .apply { toolStyle() }
             }
             else -> {
                 label("What should happen if “${editor.title}” is missing?")
@@ -2395,7 +2676,7 @@ internal class RecorderOverlay(
             if (editor.retryReview) shortcut = switch
         }
         button(service.getString(R.string.flow_recorder_cancel)) { branchEditor = null; status = ""; render() }
-        if (!editor.alternatives) submit?.let { conversation?.arrangeEditor(panel, it, shortcut) }
+        if (!editor.alternatives) submit?.let { conversation?.arrangeEditor(panel, it, shortcut, back) }
     }
 
     private fun location(control: RecorderControl, stamp: WindowStamp): String {
@@ -2405,9 +2686,9 @@ internal class RecorderOverlay(
         }
     }
 
-    private fun detail(control: RecorderControl, stamp: WindowStamp): String {
+    private fun detail(control: RecorderControl, stamp: WindowStamp, includeName: Boolean = true): String {
         val name = if (choosingRecipient) control.rowName ?: control.selector.title else control.selector.title
-        return listOfNotNull(name, control.selector.role.substringAfterLast('.'), location(control, stamp),
+        return listOfNotNull(name.takeIf { includeName }, control.selector.role.substringAfterLast('.'), location(control, stamp),
             control.selector.parentId?.substringAfterLast('/')).joinToString(" · ")
     }
 
@@ -2427,7 +2708,7 @@ internal class RecorderOverlay(
             sending -> "Save Send for “$messageText” in the chat with $recipient. The flow sends it when you press Run."
             else -> "Tap one UI element in $pkg"
         })
-        label(s.title)
+        targetCard(s.title, "Screen Understanding · " + appName(pkg))
         if (needsField && assistant != null) editTextButton()
         if (assistant != null && !choosingRecipient && !searchResult && !intermediate && s.identifiable && (browse || userIdentified)) {
             val targetName = hint
@@ -2531,6 +2812,7 @@ internal class RecorderOverlay(
 
     private fun appendReviewed(node: FlowNode, recovery: AssistedBranch? = null) {
         val stored = onAdd(node, recovery)
+        savedSignal = true
         beforeStep = stepIndex
         undoCondition = false
         undoStep = true
@@ -2785,11 +3067,28 @@ internal class RecorderOverlay(
 
     private fun removeHighlight() { highlight?.let { wm.removeViewImmediate(it) }; highlight = null }
     private fun highlight(bounds: Rect) {
-        val border = android.graphics.drawable.GradientDrawable().apply {
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(3), Color.CYAN)
-        }
         val marker = object : View(service) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+            }
+            private val corners = Path()
+
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                val inset = dp(3).toFloat()
+                val length = minOf(dp(19).toFloat(), (minOf(w, h) - 2 * inset) * .34f)
+                val bend = minOf(dp(9).toFloat(), length * .6f)
+                corners.rewind()
+                if (length <= 0f) return
+                for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) {
+                    val x = if (sx > 0) inset else w - inset
+                    val y = if (sy > 0) inset else h - inset
+                    corners.moveTo(x + sx * length, y)
+                    corners.lineTo(x + sx * bend, y)
+                    corners.quadTo(x, y, x, y + sy * bend)
+                    corners.lineTo(x, y + sy * length)
+                }
+            }
             override fun onDraw(canvas: Canvas) {
                 // This window sits above the assistant. Keep the stroke off its text and controls.
                 val box = dock.layoutParams as? WindowManager.LayoutParams
@@ -2798,8 +3097,12 @@ internal class RecorderOverlay(
                     val top = box.y - bounds.top
                     canvas.clipOutRect(left, top, left + box.width, top + box.height)
                 }
-                border.setBounds(0, 0, width, height)
-                border.draw(canvas)
+                paint.color = 0x990D1225.toInt()
+                paint.strokeWidth = dp(5).toFloat()
+                canvas.drawPath(corners, paint)
+                paint.color = RecorderViews.mint
+                paint.strokeWidth = dp(3).toFloat()
+                canvas.drawPath(corners, paint)
             }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val layout = params(bounds.width(), bounds.height()).apply {

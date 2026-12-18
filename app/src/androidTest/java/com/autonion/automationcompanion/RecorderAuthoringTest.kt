@@ -12,8 +12,14 @@ import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaPro
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderModel
+import com.autonion.automationcompanion.features.flow_automation.recorder.GuideAction
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderAssistant
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderHints
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.installedLaunchApps
 import com.autonion.automationcompanion.features.flow_automation.recorder.ConversationPanel
 import com.autonion.automationcompanion.features.flow_automation.recorder.ScreenLesson
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceExpression
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrbView
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderReplyFailure
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorViewModel
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
@@ -140,7 +146,7 @@ class RecorderAuthoringTest {
                 if (targetPackage == context.packageName) {
                     val controls = visible.filter { it.packageName == context.packageName }
                     val expand = controls.firstOrNull { it.contentDescription == "Show assistant controls" }
-                        ?: controls.firstOrNull { it.text?.toString() == "More" && controls.any { n -> n.contentDescription == "Minimize assistant" } }
+                        ?: controls.firstOrNull { it.contentDescription == "More" && controls.any { n -> n.contentDescription == "Minimize assistant" } }
                     expand?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }
                 return@await false
@@ -252,9 +258,9 @@ class RecorderAuthoringTest {
 
     private fun chooseManualSetup(expected: String) {
         await("Manual recording setup did not appear") {
-            nodes().any { it.text?.toString() in listOf("Choose manually", expected) }
+            nodes().any { it.text?.toString() in listOf("Choose an app manually", expected) }
         }
-        if (nodes().any { it.text?.toString() == "Choose manually" }) press("Choose manually")
+        if (nodes().any { it.text?.toString() == "Choose an app manually" }) press("Choose an app manually")
     }
 
     private fun recordInEditor(image: Boolean, youtube: Boolean, app: String, hint: String,
@@ -562,6 +568,175 @@ class RecorderAuthoringTest {
         assertTrue("No usable action from either direct Gemini model", outcomes.any { it == "TAP" })
     }
 
+    /** Exercise the same two requests through the comparison model without writing a phone setting. */
+    @Test fun phoneTraceFlashLiteComparison() {
+        assumeTrue(phoneDemo && RecorderFreeComparison.googleOnly && RecorderFreeComparison.enabled)
+        val initial = RecorderModel.selected(context)
+        val configured = requireNotNull(RecorderModel.configured(context, InferenceMode.CLOUD_API))
+        val trace = org.json.JSONObject()
+        val assistant = RecorderAssistant { system, input ->
+            RecorderFreeComparison.reply(configured, system, input, trace)
+        }
+        fun measure(name: String, checkAnswer: suspend () -> Boolean): Boolean {
+            val start = SystemClock.elapsedRealtime()
+            val answer = runCatching { kotlinx.coroutines.runBlocking { checkAnswer() } }
+            evidence("TRACE comparison ${RecorderFreeComparison.flashLite} $name passed=${answer.getOrNull()} " +
+                "ms=${SystemClock.elapsedRealtime() - start} error=${answer.exceptionOrNull()?.javaClass?.simpleName} $trace")
+            check(RecorderModel.selected(context) == initial && RecorderModel.configured(context, configured.mode) == configured)
+            return answer.getOrNull() == true
+        }
+        val prompt = "Open Recorder fixture and tap Bookmarks."
+        val apps = installedLaunchApps(context, assisted = true).map { it.appName to it.packageName }
+        val namedPackage = RecorderHints.packageFor(prompt, apps)
+        check(namedPackage == inst.context.packageName)
+        val namedApp = apps.first { it.second == namedPackage }.first
+        val review = measure("review") {
+            val request = assistant.interpret(prompt, namedApp)
+            // RecorderSetup binds a shortened model label to the app explicitly named in the prompt.
+            val resolvedPackage = namedPackage?.takeIf { request.app.isNotBlank() && namedApp.contains(request.app, true) }
+            // Flow Builder accepts both a direct control and an explicit TAP in a reviewed plan.
+            val plain = request.steps.isEmpty() && request.targets.singleOrNull().equals("Bookmarks", true)
+            val plan = request.targets.isEmpty() && request.steps.singleOrNull()?.let {
+                it.action == GuideAction.TAP && it.value.equals("Bookmarks", true)
+            } == true
+            evidence("TRACE comparison app=${request.app.take(60)} fixtureResolved=${resolvedPackage == inst.context.packageName} intent=${request.intent} " +
+                "targets=${request.targets} steps=${request.steps.map { it.description }}")
+            request.supported && resolvedPackage == inst.context.packageName && (plain || plan)
+        }
+        val action = measure("action") {
+            assistant.shownAction("Give the chosen button a single ordinary touch.", "target") == "TAP"
+        }
+        assertTrue("Missing Google comparison review or action", review && action)
+    }
+
+    @Test fun phoneTraceOnDevice() = phoneTrace(InferenceMode.LOCAL_SLM)
+    @Test fun phoneTraceOllama() = phoneTrace(InferenceMode.SERVER_LLM)
+    @Test fun phoneTraceCloud() = phoneTrace(InferenceMode.CLOUD_API)
+
+    /** Only synthetic prompts and the companion app. Never change the phone's default provider. */
+    private fun phoneTrace(mode: InferenceMode) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(phoneDemo && args.getString("synthetic") == "true")
+        prepareDemo()
+        val initial = requireNotNull(RecorderModel.selected(context))
+        val model = requireNotNull(RecorderModel.configured(context, mode))
+        if (mode == InferenceMode.CLOUD_API) check(args.getString("reviewCloud") == "true" &&
+            android.net.Uri.parse(model.endpoint).host == "generativelanguage.googleapis.com")
+        fun display(m: RecorderModel) = if (m.mode == InferenceMode.LOCAL_SLM)
+            java.io.File(m.model).nameWithoutExtension else m.model
+        fun sheet(prompt: String, test: (FlowEditorViewModel) -> Unit) {
+            openFixture()
+            val intent = Intent(context, SemanticAutomationActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("command", prompt)
+            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use { activity ->
+                lateinit var editor: FlowEditorViewModel
+                activity.onActivity { editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java] }
+                // The canvas button has the same name as the sheet. Wait for the editable prompt
+                // and the end of the sheet's entrance animation before changing its content.
+                fun awaitSheet(expected: RecorderModel) {
+                    var last = android.graphics.Rect()
+                    var stable = 0
+                    await("Missing or unstable Trace sheet for $mode", 20000) {
+                        val tree = nodes().filter { it.packageName == context.packageName && it.isVisibleToUser }
+                        val chip = tree.firstOrNull { it.text?.startsWith(display(expected) + " · ") == true }
+                        val bounds = android.graphics.Rect().also { chip?.getBoundsInScreen(it) }
+                        val ready = !bounds.isEmpty && tree.any { it.isEditable &&
+                            (prompt.isEmpty() || it.text?.toString() == prompt) }
+                        stable = if (ready && last == bounds) stable + 1 else 0
+                        last = bounds
+                        stable >= 3
+                    }
+                }
+                awaitSheet(initial)
+                val id = editor.state.value.graph.id
+                check(!repo.exists(id) && repo.draft(id) == null)
+                try {
+                    press(display(initial) + " · ", prefix = true)
+                    press(display(model), prefix = true)
+                    if (initial != model) press("Use for this recording")
+                    awaitSheet(model)
+                    check(RecorderModel.selected(context) == initial)
+                    test(editor)
+                } finally {
+                    activity.onActivity { editor.recorder?.close() }
+                    repo.clearDraft(id)
+                    check(RecorderModel.selected(context) == initial)
+                }
+            }
+        }
+
+        evidence("TRACE $mode model=${model.name} starting")
+        sheet("") { editor ->
+            val id = editor.state.value.graph.id
+            press("Show me on screen")
+            openFixture()
+            ui.waitForIdle(500, 3500)
+            press("Show assistant controls")
+            val recorder = requireNotNull(editor.recorder)
+            val panel = recorder.javaClass.getDeclaredField("conversation").apply { isAccessible = true }
+                .get(recorder) as ConversationPanel
+            check(panel.model == model)
+            val words = "Tap Bookmarks"
+            enterReply(words)
+            press("More")
+            press("Less")
+            press("Minimize assistant")
+            press("Show assistant controls")
+            await("Draft missing after minimizing $mode") {
+                nodes().any { it.isEditable && it.text?.toString() == words }
+            }
+            press("Reply")
+            assertTargetFormats()
+            press("Screen Understanding")
+            press("Review start")
+            press("I’ll open it · Save step")
+            await("Expected a single saved target") { repo.draft(id)?.nodes?.size == 2 }
+            press("Add condition")
+            enterReply("If image is missing, swipe down every 3 seconds")
+            press("Review condition")
+            await("Retry choices missing for $mode") {
+                val tree = nodes()
+                tree.any { it.text?.toString() == "How many times should I retry?" } &&
+                    tree.any { it.text?.toString() == "Until found or stopped" }
+            }
+            if (mode == InferenceMode.SERVER_LLM) press("Until found or stopped") else {
+                enterReply("3")
+                press("Apply")
+            }
+            await("Retry not applied for $mode") {
+                repo.draft(id)?.nodes?.filterIsInstance<RepeatNode>()?.singleOrNull()?.let {
+                    it.repeatCount == (if (mode == InferenceMode.SERVER_LLM) 0 else 3) &&
+                        it.delayBetweenMs == 3000L
+                } == true
+            }
+            val graph = requireNotNull(repo.draft(id))
+            check(graph.nodes.filterIsInstance<ScreenMLNode>().single().recordedSelector?.packageName == inst.context.packageName)
+            check(graph.nodes.filterIsInstance<GestureNode>().single().recordedSwipe?.direction == "down")
+            check(nodes().any { it.packageName == inst.context.packageName && it.text?.toString() == "Taps 0" })
+            press("Stop")
+            evidence("TRACE $mode setup, model, draft, minimize, formats, save, retry graph, zero taps passed")
+        }
+        fun ask() = sheet("Open Recorder fixture and tap Bookmarks.") { editor ->
+            val start = SystemClock.elapsedRealtime()
+            evidence("TRACE $mode Ask starting")
+            press("Ask assistant")
+            await("No answer for $mode", 140000) {
+                nodes().any { it.packageName == context.packageName && it.isVisibleToUser &&
+                    (it.text?.startsWith("Yes, open") == true || it.text?.toString() in
+                        listOf("Retry", "Your answer", "Choose an installed app")) }
+            }
+            val messages = nodes().filter { it.packageName == context.packageName }.mapNotNull { it.text?.toString() }
+            val reviewed = messages.any { it.startsWith("Yes, open Recorder fixture and find Bookmarks", true) }
+            evidence("TRACE $mode Ask review=$reviewed ms=${SystemClock.elapsedRealtime() - start} " +
+                messages.filter { it.startsWith("I couldn’t") || it.contains("limit", true) ||
+                    it.startsWith("The assistant") || it.startsWith("Yes, open") }.take(2).joinToString().take(160))
+            check(editor.recorder == null && editor.state.value.graph.nodes.size == 1)
+            assertTrue("Missing Bookmarks proposal for $mode", reviewed)
+        }
+        ask()
+        if (mode == InferenceMode.SERVER_LLM && args.getString("repeatReview") == "true") ask()
+    }
+
     @Test fun demonstratedModelHandoffs() {
         assumeTrue(phoneDemo && InstrumentationRegistry.getArguments().getString("synthetic") == "true")
         prepareDemo()
@@ -634,6 +809,84 @@ class RecorderAuthoringTest {
             press("Stop")
             evidence("final graph retained target and limit 7, default unchanged")
             assertTrue("Action classification failed for $missed", missed.isEmpty())
+        }
+    }
+
+    @Test fun traceSmileIsContinuousAtRecorderSizes() {
+        inst.runOnMainSync {
+            val face = TraceOrbView(context)
+            for (size in listOf(24, 40, 56)) {
+                face.layout(0, 0, size, size)
+                val pixels = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = android.graphics.Canvas(pixels)
+                    for (state in TraceExpression.entries) {
+                        face.show(state)
+                        face.draw(canvas)
+                        // Sample both ends and the middle. A dot or a cutout at either end is a regression.
+                        val mouth = state.mouth
+                        val middleX = (mouth[0] + mouth[6]) / 2
+                        val middleY = (mouth[1] + 3 * mouth[3] + 3 * mouth[5] + mouth[7]) / 8
+                        for ((x, y) in listOf(mouth[0] to mouth[1], middleX to middleY, mouth[6] to mouth[7])) {
+                            val color = pixels.getPixel((x * size / 128).toInt(), (y * size / 128).toInt())
+                            val blue = android.graphics.Color.blue(color)
+                            val green = android.graphics.Color.green(color)
+                            assertTrue("Smile missing in $state at $size", blue > 95)
+                            assertEquals("$state smile at $size", state == TraceExpression.FOUND ||
+                                state == TraceExpression.SAVED, green > blue)
+                        }
+                    }
+                } finally { pixels.recycle() }
+            }
+        }
+    }
+
+    @Test fun orbKeepsTypedReplyAcrossToolsAndMinimize() {
+        assumeTrue(Build.MODEL.contains("sdk", true) || phoneDemo)
+        prepareDemo()
+        demoEditor { _, id ->
+            openFixture()
+            press("Show assistant controls")
+            val words = "Tap Bookmarks whenever it appears"
+            fun editReply() {
+                await("Could not focus the reply field") {
+                    nodes().firstOrNull { it.packageName == context.packageName && it.isEditable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                await("The overlay did not take keyboard focus") {
+                    nodes().any { it.packageName == context.packageName && it.isEditable && it.isFocused }
+                }
+            }
+            editReply()
+            enterReply(words)
+            press("More")
+            press("Less")
+            press("Minimize assistant")
+            await("The collapsed orb should leave the app visible") {
+                val handle = nodes().firstOrNull { it.contentDescription == "Show assistant controls" }
+                    ?: return@await false
+                val bounds = android.graphics.Rect().also(handle::getBoundsInScreen)
+                val density = context.resources.displayMetrics.density
+                bounds.width() / density in 55f..57f && bounds.height() / density in 55f..57f &&
+                    nodes().none { it.contentDescription == "Reply" && it.isVisibleToUser }
+            }
+            press("Show assistant controls")
+            editReply()
+            await("Reply lost after minimizing") { nodes().any { it.isEditable && it.text?.toString() == words } }
+            ui.waitForIdle(500, 4000)
+            press("Reply")
+            assertTargetFormats()
+            press("Screen Understanding")
+            await("The proposed step did not survive keyboard dismissal") {
+                nodes().any { it.text?.toString() == "Review start" && it.isVisibleToUser }
+            }
+            assertNull(repo.draft(id))
+            assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            press("Stop")
+            press("Keep recording")
+            await("Lost the unapproved step") { nodes().any { it.text?.toString() == "Review start" } }
+            press("Stop")
+            press("Return to Flow Builder")
         }
     }
 
@@ -1209,6 +1462,41 @@ class RecorderAuthoringTest {
         }
     }
 
+    @Test fun tracePickerPreservesPromptAndDefault() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("guidedBackend") == "ollama" && Build.MODEL.contains("sdk", true))
+        val original = requireNotNull(RecorderModel.selected(context))
+        val cloudName = "preview-model"
+        val restore = configureCloudLoopback(cloudName)
+        val description = "Open Recorder fixture and tap Bookmarks"
+        try {
+            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(
+                Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("command", description)).use {
+                fun checkPrompt() = await("Lost the request or the assistant changed globally") {
+                    RecorderModel.selected(context) == original &&
+                        nodes().any { it.isEditable && it.text?.toString() == description }
+                }
+                checkPrompt()
+                press("${original.model} · Ollama")
+                press(cloudName, prefix = true)
+                press("Keep current assistant")
+                press("Cancel")
+                checkPrompt()
+                press("${original.model} · Ollama")
+                press(cloudName, prefix = true)
+                press("Use for this recording")
+                checkPrompt()
+                press("$cloudName · Cloud")
+                press("Cancel")
+                press("Choose an app manually")
+                press("Back to assistant")
+                checkPrompt()
+                assertTrue(nodes().any { it.text?.toString() == "$cloudName · Cloud" })
+            }
+        } finally { restore() }
+    }
+
     @Test fun switchingAssistantPreservesRetryQuestionAndAppDefault() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("guidedBackend") == "ollama")
@@ -1287,7 +1575,7 @@ class RecorderAuthoringTest {
             await("Missing initial draft") { repo.listDrafts().any { it.id !in existing } }
             id = repo.listDrafts().single { it.id !in existing }.id
             press("Show assistant controls")
-            await("Missing compact reply field") { nodes().any { it.text?.toString() == "Reply" } }
+            await("Missing compact reply field") { nodes().any { it.contentDescription == "Reply" } }
             assertFalse(nodes().any { it.text?.toString() == "Choose a Flow Builder node" })
             replyToRecorder("Let me select")
             assertTargetFormats()
@@ -1298,7 +1586,9 @@ class RecorderAuthoringTest {
             enterReply(prompt)
             press("Reply")
             await("Expected a question about the retry limit") {
-                nodes().any { it.text?.contains("swipe down every 3 seconds. How many times") == true }
+                val tree = nodes()
+                tree.any { it.text?.toString() == "How many times should I retry?" } &&
+                    tree.any { it.text?.contains("swipe down every 3 seconds") == true }
             }
             assertFalse(nodes().any { it.text?.toString() == "Yes, save condition" })
             fun checkShortcut() {
@@ -1374,9 +1664,13 @@ class RecorderAuthoringTest {
             val shot = ui.takeScreenshot() ?: return false
             try {
                 return (rect.top..rect.top + 12).any { y ->
-                    val pixel = shot.getPixel(rect.centerX(), y)
-                    android.graphics.Color.red(pixel) < 50 && android.graphics.Color.green(pixel) > 210 &&
-                        android.graphics.Color.blue(pixel) > 210
+                    // Trace outlines only the corners, leaving the middle of each edge clear.
+                    val offset = minOf(rect.width() / 4, (15 * context.resources.displayMetrics.density).toInt())
+                    val pixel = shot.getPixel(rect.left + offset, y)
+                    val stroke = com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.mint
+                    kotlin.math.abs(android.graphics.Color.red(pixel) - android.graphics.Color.red(stroke)) < 12 &&
+                        kotlin.math.abs(android.graphics.Color.green(pixel) - android.graphics.Color.green(stroke)) < 12 &&
+                        kotlin.math.abs(android.graphics.Color.blue(pixel) - android.graphics.Color.blue(stroke)) < 12
                 }
             } finally { shot.recycle() }
         }

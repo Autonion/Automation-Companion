@@ -1,0 +1,259 @@
+package com.autonion.automationcompanion.features.flow_automation.recorder
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
+
+private val paper = Color(0xFF141420)
+private val ink = Color(0xFFF7F7FF)
+private val muted = Color(0xFFB4B6CA)
+private val accent = Color(0xFFC4B6FF)
+private val mint = Color(0xFF79EAD5)
+private val tile = Color(0xFF27283D)
+private val line = Color(0xFF393A52)
+private val palette = darkColorScheme(
+    primary = accent, onPrimary = paper, primaryContainer = Color(0xFF332F50),
+    onPrimaryContainer = ink, surface = paper, onSurface = ink, onSurfaceVariant = muted,
+    surfaceContainerHigh = tile, outlineVariant = line, outline = Color(0xFF74718F)
+)
+
+@Composable
+internal fun RecordWithAssistanceButton(onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick, colors = ButtonDefaults.filledTonalButtonColors(containerColor = tile, contentColor = ink),
+        contentPadding = PaddingValues(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        border = BorderStroke(1.dp, line)
+    ) {
+        TraceOrb(Modifier.size(32.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(stringResource(R.string.flow_recorder_record_with_assistance))
+    }
+}
+
+@Composable
+private fun Eyebrow(text: String) {
+    Text(text, color = accent, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, lineHeight = 16.sp,
+        letterSpacing = 1.3.sp)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RecorderSheet(
+    dismiss: () -> Unit,
+    reviewing: Boolean,
+    manual: Boolean,
+    busy: Boolean,
+    pickingModel: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+    confirm: @Composable () -> Unit,
+    alternatives: @Composable ColumnScope.() -> Unit
+) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(reviewing, manual, pickingModel) { scroll.scrollTo(0) }
+    MaterialTheme(colorScheme = palette) {
+        ModalBottomSheet(
+            onDismissRequest = dismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = paper, shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            dragHandle = null
+        ) {
+            Column(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF222237), paper, paper)))
+                    .verticalScroll(scroll).padding(start = 18.dp, end = 18.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp).size(42.dp, 4.dp)
+                    .background(Color(0xFF63617E), CircleShape))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TraceOrb(Modifier.size(46.dp), when {
+                        busy -> TraceExpression.SEARCHING
+                        reviewing -> TraceExpression.FOUND
+                        else -> TraceExpression.READY
+                    })
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f).semantics { heading() }) {
+                        Eyebrow(when {
+                            pickingModel -> "THIS RECORDING"
+                            manual -> "MANUAL RECORDING"
+                            else -> "FLOW BUILDER"
+                        })
+                        Text(when {
+                            pickingModel -> "Choose an assistant"
+                            reviewing -> "Review your flow"
+                            busy -> "Reviewing your request"
+                            manual -> "Choose an app"
+                            else -> stringResource(R.string.flow_recorder_record_with_assistance)
+                        }, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = dismiss) {
+                        Icon(painterResource(R.drawable.flow_close), stringResource(R.string.flow_recorder_return_to_flow_builder),
+                            Modifier.size(21.dp), tint = muted)
+                    }
+                }
+                content()
+                confirm()
+                alternatives()
+            }
+        }
+    }
+}
+
+private val RecorderModel.location get() = when (mode) {
+    InferenceMode.LOCAL_SLM -> "On device"
+    InferenceMode.SERVER_LLM -> "Ollama"
+    InferenceMode.CLOUD_API -> "Cloud"
+}
+private val RecorderModel.displayName get() = if (mode == InferenceMode.LOCAL_SLM)
+    java.io.File(model).nameWithoutExtension else model
+
+@Composable
+internal fun RecorderPrompt(value: String, enabled: Boolean, model: RecorderModel?, choose: (() -> Unit)?, onChange: (String) -> Unit) {
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.flow_recorder_describe_your_flow)
+    val shape = RoundedCornerShape(20.dp)
+    Column(Modifier.fillMaxWidth().background(Color(0xFF10111C), shape)
+        .border(1.dp, if (focused) accent else Color(0xFF5E577E), shape).padding(12.dp)) {
+        Box(Modifier.padding(horizontal = 4.dp)) { Eyebrow(title.uppercase()) }
+        BasicTextField(
+            value = value, onValueChange = onChange, enabled = enabled,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }
+                .padding(horizontal = 4.dp, vertical = 10.dp).semantics { contentDescription = title },
+            minLines = 2, maxLines = 6, cursorBrush = SolidColor(accent),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = ink),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) Text("Open YouTube and search for One Piece", color = muted)
+                    inner()
+                }
+            }
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (choose != null) {
+                Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = enabled,
+                    onClickLabel = "Choose an assistant", onClick = choose), contentAlignment = Alignment.CenterStart) {
+                    Row(Modifier.background(tile, RoundedCornerShape(12.dp)).padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).background(mint, CircleShape))
+                        Spacer(Modifier.width(7.dp))
+                        Text(model?.let { it.displayName + " · " + it.location } ?: "Connect assistant",
+                            Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium)
+                        Icon(painterResource(R.drawable.flow_down), null, Modifier.padding(start = 6.dp).size(16.dp), tint = muted)
+                    }
+                }
+            } else Spacer(Modifier.weight(1f))
+            IconButton(onClick = { focus.requestFocus() }, enabled = enabled) {
+                Icon(painterResource(R.drawable.flow_pen), "Edit request", Modifier.size(19.dp), tint = muted)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecorderModels(current: RecorderModel?, options: List<RecorderModel>, settings: () -> Unit,
+                            select: (RecorderModel) -> Unit, cancel: () -> Unit) {
+    var selected by remember { mutableStateOf<RecorderModel?>(null) }
+    val next = selected
+    if (next == null) {
+        RecorderNote("Choose a model for this recording. Your default assistant won’t change.")
+        options.forEach { model ->
+            Surface(onClick = { if (model == current) cancel() else selected = model },
+                color = tile, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, line)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(model.displayName, fontWeight = FontWeight.Medium)
+                        RecorderNote(model.location + (android.net.Uri.parse(model.endpoint).host?.let { " · $it" } ?: ""))
+                    }
+                    if (model == current) Icon(painterResource(R.drawable.flow_check), "Current assistant", tint = mint)
+                }
+            }
+        }
+        TextButton(onClick = settings) { Text(stringResource(R.string.flow_recorder_assistant_settings)) }
+        TextButton(onClick = cancel) { Text("Cancel") }
+    } else {
+        Text("Switch to ${next.displayName}?", style = MaterialTheme.typography.titleLarge)
+        RecorderPrivacy(if (next.endpoint.isBlank()) "Future requests will run on this device."
+            else "Future requests may send your words, current step, visible labels, roles, positions and IDs to " +
+                "${android.net.Uri.parse(next.endpoint).host ?: next.name}. These may contain personal data. Images and chat history stay on this device.")
+        RecorderAction("Use for this recording", true) { select(next) }
+        TextButton(onClick = { selected = null }) { Text("Keep current assistant") }
+    }
+}
+
+@Composable
+internal fun RecorderAction(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(15.dp)
+    val brush = Brush.horizontalGradient(listOf(accent, Color(0xFFAAA3FF)))
+    Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .then(if (enabled) Modifier.background(brush, shape) else Modifier),
+        shape = shape, colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = paper),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+        Spacer(Modifier.size(20.dp))
+        Text(label, Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
+        Icon(painterResource(R.drawable.flow_arrow), null, Modifier.size(20.dp))
+    }
+}
+
+@Composable
+internal fun RecorderPrivacy(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(painterResource(R.drawable.flow_shield), null, Modifier.size(17.dp), tint = mint)
+        RecorderNote(text)
+    }
+}
+
+@Composable
+internal fun RecorderDivider() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        HorizontalDivider(Modifier.weight(1f))
+        RecorderNote("or")
+        HorizontalDivider(Modifier.weight(1f))
+    }
+}
+
+@Composable
+internal fun ShowOnScreenOption(connected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp),
+        color = tile, border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(36.dp).background(Color(0xFF1F4343), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.flow_scan), null, Modifier.size(20.dp), tint = mint)
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Show me on screen", style = MaterialTheme.typography.titleSmall)
+                RecorderNote(if (connected) "Point to a target in any app."
+                    else "Enable Accessibility to point to a target in an app.")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecorderNote(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = muted)
+}

@@ -93,9 +93,9 @@ class RecorderDeviceTurns {
         val items get() = panel.descendants().filter { it.visibility == View.VISIBLE }
         val field get() = items.filterIsInstance<EditText>().single()
         val search get() = recorder.read("search") as SearchRecording?
-        fun button(label: String): Button? = items.filterIsInstance<Button>().firstOrNull { it.text.toString() == label }
+        fun button(label: String): Button? = items.filterIsInstance<Button>().firstOrNull { it.text.toString() == label || it.contentDescription == label }
         fun click(label: String) {
-            if (button(label) == null && menu.more.visibility == View.VISIBLE && menu.more.text == "More") menu.more.performClick()
+            if (button(label) == null && menu.more.visibility == View.VISIBLE && menu.more.contentDescription == "More") menu.more.performClick()
             val item = requireNotNull(button(label)) { "Missing button $label" }
             check(item.isEnabled && item.performClick()) { "Disabled button $label" }
         }

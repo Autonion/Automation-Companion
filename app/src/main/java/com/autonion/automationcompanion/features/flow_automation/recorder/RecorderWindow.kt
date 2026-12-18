@@ -126,6 +126,17 @@ internal object RecorderWindow {
         }
     }
 
+    /** Wait only for focus to return from the recorder IME. Stop at the first app,
+     * including a protected one, then apply the same foreground checks as usual. */
+    suspend fun awaitAppFocus() {
+        val service = service()
+        val deadline = SystemClock.uptimeMillis() + 1_200L
+        while (SystemClock.uptimeMillis() < deadline && service.windows.none {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused &&
+                it.displayId == android.view.Display.DEFAULT_DISPLAY
+        }) delay(50)
+    }
+
     /** Discover an app only after the user asks to inspect the screen. */
     fun foregroundPackage(): String {
         val service = service()

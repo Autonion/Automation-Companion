@@ -257,12 +257,12 @@ private fun CompactHomeLayout(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // List Cards: Flow Builder & Semantic
+        // Assisted and manual recording share the Flow Builder entry.
         item {
             StaggeredEntry(index = 5) {
                 ListCard(
                     title = "Flow Builder",
-                    description = "Build visual automation flows with a node-based graph editor.",
+                    description = "Describe a task, show it on screen, or connect nodes by hand.",
                     icon = Icons.Default.AccountTree,
                     iconColor = Color.White,
                     iconContainerColor = AccentPurple,
@@ -271,22 +271,9 @@ private fun CompactHomeLayout(
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
-        item {
-            StaggeredEntry(index = 6) {
-                ListCard(
-                    title = "Semantic Automation",
-                    description = "Describe a flow and record the taps you choose.",
-                    icon = Icons.Default.AutoAwesome,
-                    iconColor = Color.White,
-                    iconContainerColor = AccentOrange,
-                    onClick = { onOpen(AutomationRoutes.SEMANTIC_AUTOMATION) }
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
         // Grid Row: System Context & Debugger
         item {
-            StaggeredEntry(index = 7) {
+            StaggeredEntry(index = 6) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -321,7 +308,7 @@ private fun CompactHomeLayout(
 
         // Banner: Cross-Device
         item {
-            StaggeredEntry(index = 8) {
+            StaggeredEntry(index = 7) {
                 BannerCard(
                     title = "Cross-Device Sync",
                     description = "Coordinate automations across ecosystem.",
@@ -453,7 +440,7 @@ private fun MediumHomeLayout(
             StaggeredEntry(index = 3) {
                 GridCard(
                     title = "Flow Builder",
-                    description = "Build visual automation flows with a node-based graph editor.",
+                    description = "Describe a task, show it on screen, or connect nodes by hand.",
                     icon = Icons.Default.AccountTree,
                     iconColor = Color.White,
                     iconContainerColor = AccentPurple,
@@ -466,21 +453,6 @@ private fun MediumHomeLayout(
         }
         item {
             StaggeredEntry(index = 4) {
-                GridCard(
-                    title = "Semantic Automation",
-                    description = "Describe a flow and record the taps you choose.",
-                    icon = Icons.Default.AutoAwesome,
-                    iconColor = Color.White,
-                    iconContainerColor = AccentOrange,
-                    onClick = { onOpen(AutomationRoutes.SEMANTIC_AUTOMATION) },
-                    modifier = Modifier.fillMaxSize(),
-                    titleFontSize = 20.sp,
-                    descFontSize = 15.sp
-                )
-            }
-        }
-        item {
-            StaggeredEntry(index = 5) {
                 GridCard(
                     title = "System Context",
                     description = "Location, time, battery-based automation triggers.",
@@ -495,7 +467,7 @@ private fun MediumHomeLayout(
             }
         }
         item {
-            StaggeredEntry(index = 6) {
+            StaggeredEntry(index = 5) {
                 GridCard(
                     title = "Debugger",
                     description = "Step through and inspect automation runs.",
@@ -513,7 +485,7 @@ private fun MediumHomeLayout(
         // Banner
         item(span = { GridItemSpan(2) }) {
             Spacer(modifier = Modifier.height(8.dp))
-            StaggeredEntry(index = 7) {
+            StaggeredEntry(index = 6) {
                 BannerCard(
                     title = "Cross-Device Sync",
                     description = "Coordinate automations across ecosystem.",
@@ -653,7 +625,7 @@ private fun ExpandedHomeLayout(
                 StaggeredEntry(index = 3) {
                     GridCard(
                         title = "Flow Builder",
-                        description = "Build visual flows with a node-based graph editor.",
+                        description = "Describe a task, show it on screen, or connect nodes by hand.",
                         icon = Icons.Default.AccountTree,
                         iconColor = Color.White,
                         iconContainerColor = AccentPurple,
@@ -666,21 +638,6 @@ private fun ExpandedHomeLayout(
             }
             item {
                 StaggeredEntry(index = 4) {
-                    GridCard(
-                        title = "Semantic Automation",
-                        description = "Describe a flow and record the taps you choose.",
-                        icon = Icons.Default.AutoAwesome,
-                        iconColor = Color.White,
-                        iconContainerColor = AccentOrange,
-                        onClick = { onOpen(AutomationRoutes.SEMANTIC_AUTOMATION) },
-                        modifier = Modifier.fillMaxSize(),
-                        titleFontSize = 20.sp,
-                        descFontSize = 15.sp
-                    )
-                }
-            }
-            item {
-                StaggeredEntry(index = 5) {
                     GridCard(
                         title = "System Context",
                         description = "Location, time, battery-based automation triggers.",
@@ -695,7 +652,7 @@ private fun ExpandedHomeLayout(
                 }
             }
             item {
-                StaggeredEntry(index = 6) {
+                StaggeredEntry(index = 5) {
                     GridCard(
                         title = "Debugger",
                         description = "Step through and inspect automation runs.",

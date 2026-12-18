@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="flow_edge_success">On success</string>
+    <string name="flow_edge_found">If target found</string>
+    <string name="flow_edge_missing">If target missing</string>
+    <string name="flow_edge_wait">Wait before continuing</string>
+    <string name="flow_edge_contains">If text contains</string>
+    <string name="flow_edge_not_contains">If text doesn’t contain</string>
+    <string name="flow_edge_equal">If context equals</string>
+    <string name="flow_edge_not_equal">If context differs</string>
+    <string name="flow_edge_retry">Retry on failure</string>
+    <string name="flow_edge_else">Else (fallback)</string>
+    <string name="flow_edge_stop">Stop execution</string>
+    <string name="flow_edge_failure">On failure</string>
+    <string name="flow_edge_title">Edge condition</string>
+    <string name="flow_edge_done">Done</string>
+    <string name="flow_edge_delete">Delete Edge</string>
+    <string name="flow_edge_use_missing">Use the node’s missing-target branch to retry a recorded step.</string>
+    <string name="flow_edge_positive_wait">Enter a positive wait time.</string>
+    <string name="flow_edge_positive_count">Enter a positive retry count and a nonnegative delay.</string>
+    <string name="flow_edge_enter_key">Enter the output key.</string>
+    <string name="flow_edge_enter_text">Enter the text to compare.</string>
+    <string name="flow_edge_recovery">This path rechecks the missing target. Edit the connected steps to change the retry behavior.</string>
+    <string name="flow_edge_missing_explainer">A failed scan or denied permission stops the flow. Only a verified miss takes this path.</string>
+    <string name="flow_edge_key">Output key</string>
+    <string name="flow_edge_text">Text to compare</string>
+    <string name="flow_edge_seconds">Seconds</string>
+    <string name="flow_edge_retries">Maximum retries</string>
+    <string name="flow_edge_retry_delay">Delay between retries (ms)</string>
+    <string name="flow_branch_wait_once">Perform once without rechecking</string>
+    <string name="flow_branch_retry_once">Retry once</string>
+    <string name="flow_branch_retry_limited">Retry a set number of times</string>
+    <string name="flow_branch_retry_unlimited">Retry until found or stopped (∞)</string>
+    <string name="flow_branch_clipboard_empty">If the clipboard text is empty</string>
+    <string name="flow_branch_target_missing">If the target is missing</string>
+    <string name="flow_branch_wait">Wait 1 second</string>
+    <string name="flow_branch_swipe">Swipe up</string>
+    <string name="flow_branch_retry_warning">While the target is missing, the flow repeats this action without a limit. Use Stop to end it.</string>
+    <string name="flow_branch_add">Add branch</string>
+    <string name="flow_branch_add_missing">Add missing-target branch</string>
+    <string name="flow_branch_reselect">Select target again</string>
+    <string name="flow_launch_wait">The flow waits for this app’s window to be ready. Add a Delay node for an extra pause.</string>
+    <string name="flow_image_preset_help">Edit the search area and matching threshold for each region in the image editor.</string>
+    <string name="flow_image_wait">Wait for image · %1$d s</string>
+    <string name="flow_image_threshold">Threshold · %1$.2f</string>
+</resources>

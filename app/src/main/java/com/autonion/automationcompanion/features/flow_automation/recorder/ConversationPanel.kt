@@ -1,7 +1,16 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import android.content.Context
-import android.graphics.Color
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.actionStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.inputStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.px
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.rowParams
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.toolStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.sendStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.stopStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.inputBackground
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.endIcon
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -45,7 +54,6 @@ internal class ConversationPanel(
         retry = true
     }
     private var input: EditText? = null
-    private var secondary = emptyList<View>()
     private var open = false
     private var onToggle: (() -> Unit)? = null
     val hasTools get() = onToggle != null
@@ -53,25 +61,34 @@ internal class ConversationPanel(
 
     private fun textButton(title: String, action: () -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
         text = title
-        setTextColor(Color.rgb(211, 205, 255))
-        textSize = 14f
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        val padding = (8 * resources.displayMetrics.density).toInt()
-        setPadding(padding, 0, padding, 0)
+        toolStyle()
         setOnClickListener { action() }
     }
-    val more = textButton("More") { toggle() }
-    val undoButton = textButton("Undo", undo)
-    val stopButton = textButton("Stop", stop).apply { contentDescription = "Stop and review recording" }
+    val more = textButton("") { toggle() }.apply {
+        contentDescription = "More"
+        setTextColor(RecorderViews.muted)
+        setPadding(px(13), 0, px(13), 0)
+    }
+    val showingTools get() = open
+    val hasDraft get() = draft.isNotBlank()
+    val undoButton = ImageButton(context, null, android.R.attr.borderlessButtonStyle).apply {
+        setImageResource(R.drawable.flow_undo)
+        contentDescription = "Undo"
+        minimumWidth = px(48)
+        minimumHeight = px(48)
+        setPadding(px(12), px(12), px(12), px(12))
+        setOnClickListener { undo() }
+    }
+    val stopButton = textButton("Stop", stop).apply {
+        stopStyle()
+        contentDescription = "Stop and review recording"
+    }
 
     fun resetHeader() {
         closeKeyboard()
         more.visibility = View.GONE
         undoButton.visibility = View.GONE
         open = false
-        secondary = emptyList()
         onToggle = null
         input = null
     }
@@ -86,10 +103,16 @@ internal class ConversationPanel(
     fun toggle() {
         if (more.visibility != View.VISIBLE) return
         open = !open
-        more.text = if (open) "Less" else "More"
-        secondary.forEach { it.visibility = if (open) View.VISIBLE else View.GONE }
+        updateMore()
+        if (open) closeKeyboard()
         onToggle?.invoke()
         resize()
+    }
+
+    private fun updateMore() {
+        more.contentDescription = if (open) "Less" else "More"
+        more.text = if (open) "Back" else ""
+        more.setCompoundDrawablesRelativeWithIntrinsicBounds(if (open) 0 else R.drawable.flow_more, 0, 0, 0)
     }
 
     fun startSwitch() {
@@ -127,39 +150,46 @@ internal class ConversationPanel(
     }
 
     /** Condition editors have their own input, but use the same compact action layout. */
-    fun arrangeEditor(panel: LinearLayout, primary: Button, shortcut: Button? = null) {
-        emphasize(primary)
+    fun arrangeEditor(panel: LinearLayout, primary: Button, shortcut: Button? = null, back: Button? = null) {
+        if (primary.parent === panel) primary.actionStyle(primary = true) else primary.sendStyle()
         val tools = (0 until panel.childCount).map(panel::getChildAt)
-            .filter { it is Button && it !== primary && it !== shortcut }
-        hideTools(panel, shortcut ?: primary, tools)
+            .filter { it is Button && it !== primary && it !== shortcut && it !== back }
+        hideTools(panel, tools)
     }
 
-    private fun emphasize(primary: Button) {
-        primary.setTextColor(Color.WHITE)
-        primary.background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(Color.rgb(90, 74, 181))
-            cornerRadius = 14 * context.resources.displayMetrics.density
-        }
-    }
 
     /** Keep the same callbacks for compact and expanded views, including the recorder's version checks. */
-    fun arrange(panel: LinearLayout, primary: Button?, canUndo: Boolean, prompt: String, showTools: () -> Unit) {
+    fun arrange(panel: LinearLayout, primary: Button?, canUndo: Boolean, prompt: String,
+                secondary: Button? = null, icon: Int? = null, showTools: () -> Unit) {
         val extras = (0 until panel.childCount).map(panel::getChildAt)
-            .filter { it is Button && it !== primary }
+            .filter { it is Button && it !== primary && it !== secondary }
         extras.forEach(panel::removeView)
-        primary?.let(::emphasize)
-        val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        primary?.actionStyle(primary = true)
+        if (icon != null) primary?.endIcon(icon)
+        secondary?.toolStyle()
+        val row = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setAddStatesFromChildren(true)
+            background = inputBackground()
+        }
         val field = EditText(context).apply {
-            setSingleLine()
             hint = prompt
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
-            textSize = 15f
+            inputStyle()
+            background = null
+            textSize = 13f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            // Wrap long instructions without changing the keyboard's Send action.
+            setHorizontallyScrolling(false)
+            maxLines = 3
             imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setText(draft)
             setSelection(text.length)
-            doAfterTextChanged { if (input === this) draft = it.toString() }
+            doAfterTextChanged {
+                if (input === this) {
+                    draft = it.toString()
+                    if (editing) post { if (input === this && isAttachedToWindow) resize() }
+                }
+            }
         }
         input = field
         fun edit() {
@@ -190,24 +220,34 @@ internal class ConversationPanel(
             if (id != EditorInfo.IME_ACTION_SEND) false else { send(); true }
         }
         row.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(textButton(if (retry) "Retry" else "Reply", ::send))
-        panel.addView(row)
+        row.addView(textButton(if (retry) "Retry" else "Reply", ::send).apply {
+            if (retry) toolStyle(filled = true) else sendStyle()
+        }, LinearLayout.LayoutParams(-2, -2))
+        panel.addView(row, row.rowParams())
         if (retry && session != null) panel.addView(textButton("Switch assistant", ::startSwitch))
         val start = panel.childCount
         showTools()
         extras.forEach { panel.addView(it) }
         undoButton.visibility = if (canUndo) View.VISIBLE else View.GONE
-        hideTools(panel, row, (start until panel.childCount).map(panel::getChildAt))
+        hideTools(panel, (start until panel.childCount).map(panel::getChildAt))
     }
 
-    private fun hideTools(panel: LinearLayout, row: View, tools: List<View>) {
-        secondary = tools
-        secondary.forEach { it.visibility = View.GONE }
-        more.text = "More"
-        more.visibility = View.VISIBLE
+    private fun hideTools(panel: LinearLayout, tools: List<View>) {
+        // Keep the same views (and any partially typed answer) while showing tools.
+        val front = (0 until panel.childCount).map(panel::getChildAt).filter { it !in tools }
+        var visibility = emptyList<Int>()
+        tools.forEach { it.visibility = View.GONE }
+        updateMore()
+        more.visibility = if (tools.isEmpty()) View.GONE else View.VISIBLE
+        if (tools.isEmpty()) return
         onToggle = {
-            if (open) panel.post { if (open) (panel.parent as? ScrollView)?.smoothScrollTo(0, row.bottom) }
-            else (panel.parent as? ScrollView)?.scrollTo(0, 0)
+            if (open) {
+                visibility = front.map { it.visibility }
+                front.forEach { it.visibility = View.GONE }
+                keyboard.hideSoftInputFromWindow(panel.windowToken, 0)
+            } else front.forEachIndexed { index, view -> view.visibility = visibility[index] }
+            tools.forEach { it.visibility = if (open) View.VISIBLE else View.GONE }
+            (panel.parent as? ScrollView)?.scrollTo(0, 0)
         }
     }
 }

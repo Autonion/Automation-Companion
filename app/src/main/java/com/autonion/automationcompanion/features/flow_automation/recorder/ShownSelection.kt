@@ -7,8 +7,13 @@ import android.graphics.Point
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Button
 import android.widget.FrameLayout
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.surface
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.toolStyle
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.px
 import kotlinx.coroutines.CompletableDeferred
 
 /** The entire touch sequence belongs to the picker. Never dispatch it into the demonstrated app. */
@@ -22,9 +27,34 @@ internal suspend fun pickScreenPoint(context: Context, wm: WindowManager): Point
             true
         }
         // Leave the bottom navigation reachable. A long press moves the banner away from a target.
-        addView(Button(context).apply {
-            text = "Point to a target · Cancel"
-            isAllCaps = false
+        addView(LinearLayout(context).apply {
+            background = surface()
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(12), px(12), px(12), px(12))
+            addView(TraceOrbView(context).apply { show(TraceExpression.SEARCHING) }, px(46), px(46))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(px(10), 0, px(4), 0)
+                addView(TextView(context).apply {
+                    text = "Point to a target"
+                    setTextColor(RecorderViews.ink)
+                    textSize = 15f
+                })
+                addView(TextView(context).apply {
+                    text = "This won’t tap the app."
+                    setTextColor(RecorderViews.muted)
+                    textSize = 12f
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Button(context).apply {
+                text = "Cancel"
+                toolStyle()
+                setOnClickListener { result.complete(null) }
+            })
+            elevation = px(6).toFloat()
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(this,
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK,
+                "Move picker to the opposite edge") { _, _ -> performLongClick() }
             setOnLongClickListener {
                 val params = layoutParams as FrameLayout.LayoutParams
                 params.gravity = Gravity.CENTER_HORIZONTAL or
@@ -32,9 +62,10 @@ internal suspend fun pickScreenPoint(context: Context, wm: WindowManager): Point
                 layoutParams = params
                 true
             }
-            setOnClickListener { result.complete(null) }
-        }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply {
-            bottomMargin = (64 * context.resources.displayMetrics.density).toInt()
+        }, FrameLayout.LayoutParams(minOf(px(336), resources.displayMetrics.widthPixels - px(24)), -2,
+            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply {
+            topMargin = px(12)
+            bottomMargin = px(48)
         })
     }
     val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,

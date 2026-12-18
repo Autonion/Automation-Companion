@@ -6,8 +6,9 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -117,31 +118,54 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
             confirmButton = { TextButton(onClick = dismiss) { Text(activity.getString(R.string.flow_recorder_return_to_flow_builder)) } })
         return
     }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(activity.getString(R.string.flow_recorder_record_with_assistance)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!reviewed || editProposal) OutlinedTextField(prompt, {
+    val noModelIntro = model == null && !manual && replaceId == null
+    val showOption: @Composable () -> Unit = {
+        ShowOnScreenOption(connected, !busy && anchor != null) {
+            if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            else try {
+                val partial = listOf(prompt, answer).filter(String::isNotBlank).joinToString(" · ")
+                editor.beginRecording(activity, null, partial, requireNotNull(anchor), false, model)
+                dismiss()
+            } catch (e: Exception) { error = e.message ?: "Could not start the orb." }
+        }
+    }
+    RecorderSheet(
+        dismiss = dismiss,
+        reviewing = reviewed,
+        manual = manual,
+        busy = busy,
+        pickingModel = switchMenu,
+        content = content@{
+            if (switchMenu) {
+                val options = remember(modelRevision) { RecorderModel.available(activity) }
+                RecorderModels(model, options,
+                    settings = { switchMenu = false; openModelSetup() },
+                    select = { next ->
+                        switchMenu = false
+                        if (RecorderModel.configured(activity, next.mode) == next) {
+                            chosenModel = next
+                            error = ""
+                        } else error = "Assistant settings changed. Choose the destination again."
+                    },
+                    cancel = { switchMenu = false })
+                return@content
+            }
+            if (noModelIntro) {
+                if (prompt.isNotBlank()) RecorderNote(prompt)
+                RecorderAction("Connect assistant", true) { switchMenu = true }
+                RecorderDivider()
+                showOption()
+                RecorderNote(activity.getString(R.string.flow_recorder_connect_an_assistant_for_suggestions_or))
+            } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (guided && (!reviewed || editProposal)) RecorderPrompt(prompt, !busy, model,
+                    if (!reviewed) ({ switchMenu = true }) else null) {
                     prompt = it
                     reviewed = false
                     error = ""
-                }, enabled = !busy, label = { Text(activity.getString(R.string.flow_recorder_describe_your_flow)) })
-                if (replaceId == null && (!reviewed || editProposal)) {
-                    Text("Not sure how to describe it?")
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && anchor != null, onClick = {
-                        if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        else try {
-                            val partial = listOf(prompt, answer).filter(String::isNotBlank).joinToString(" · ")
-                            editor.beginRecording(activity, null, partial, requireNotNull(anchor), false, model)
-                            dismiss()
-                        } catch (e: Exception) { error = e.message ?: "Could not start the orb." }
-                    }) { Text(if (connected) "Show me on screen" else "Enable Accessibility to show me") }
                 }
                 if (guided) {
-                    Text(if (reviewed) "Assistant connected · ${model.name}" else "Selected assistant · ${model.name}")
                     if (!reviewed) {
-                        Text(if (model.endpoint.isEmpty()) "Your description will be interpreted on this device."
+                        RecorderPrivacy(if (model.endpoint.isEmpty()) "Your description stays on this device."
                             else "If needed, Ask sends your description to ${android.net.Uri.parse(model.endpoint).host ?: model.name}.")
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -158,23 +182,19 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                                 label = { Text("Your answer") })
                             Text("This answer is handled on this device.")
                         } else if (error.isNotEmpty()) {
-                            TextButton(onClick = { switchMenu = !switchMenu }) { Text("Switch assistant") }
-                            if (switchMenu) {
-                                Text("For this recording only. Review the destination before retrying.")
-                                RecorderModel.available(activity).filter { it != model }.forEach { next ->
-                                    TextButton(onClick = {
-                                        chosenModel = next
-                                        switchMenu = false
-                                    }) { Text(next.name) }
-                                }
-                            }
+                            TextButton(onClick = { switchMenu = true }) { Text("Switch assistant") }
                         }
                     } else Text(if (pkg.isEmpty()) "Which installed app did you mean?" else if (graph.nodes.size > 1) "Open $name and continue from the selected step?" else "Open $name and set it as the Start of this flow?")
-                } else if (model == null) Text(activity.getString(R.string.flow_recorder_connect_an_assistant_for_suggestions_or))
-                if (replaceId == null && !reviewed) TextButton(onClick = openModelSetup, enabled = !busy) { Text(activity.getString(R.string.flow_recorder_assistant_settings)) }
+                }
                 if (guided && reviewed && steps.isNotEmpty()) {
                     steps.forEachIndexed { index, step ->
-                        Text("${index + 1}. ${step.description}")
+                        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text((index + 1).toString(), color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text(step.description, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                         if (editProposal) {
                             val numeric = step.action == GuideAction.WAIT || step.action == GuideAction.REPEAT
                             if (numeric || step.value.isNotEmpty() || step.action == GuideAction.INPUT_TEXT) {
@@ -238,7 +258,19 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         else if (searchIntent == "select") "I’ll submit the search and ask which result to open."
                         else "I’ll find the search field and help you submit this query.")
                     if (resultRule != ResultRule.ANY) Text(resultRule.instruction)
-                } else if (guided && reviewed && targets.isNotEmpty()) Text(targets.joinToString(" → "))
+                } else if (guided && reviewed && targets.isNotEmpty() && !editProposal) {
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(painterResource(R.drawable.flow_element), null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(if (targets.size == 1) "Control to find" else "Find in order",
+                                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(targets.joinToString(" → "), style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                }
                 if (guided && reviewed && reviewNote.isNotBlank()) Text(reviewNote)
                 if (guided && reviewed && draftRecipient.isNotBlank()) Text("Confirm the chat with $draftRecipient before entering the draft.")
                 if (sensitive.isNotEmpty()) {
@@ -249,14 +281,6 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         Text("Include these controls in $name after review · " + sensitive.joinToString(" → "))
                     }
                 }
-                if (choosing) {
-                    Text(activity.getString(R.string.flow_recorder_accessibility_reads_visible_labels_ids_and))
-                    if (guided && messaging) Text(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
-                    if (guided) {
-                        Text(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."
-                            else "Searches can send target names, control labels, roles, positions and view IDs (including parent IDs) to ${model.name} at ${android.net.Uri.parse(model.endpoint).host}. These can include personal information. Conditions and unclear replies may send your words and the current step type. Screenshots and crops stay on this device.")
-                    }
-                }
                 if (choosing && pkg.isNotEmpty() && RecorderCorrections.has(activity, pkg)) TextButton(onClick = {
                     RecorderCorrections.clear(activity, pkg)
                     error = "Remembered controls cleared for $name."
@@ -264,12 +288,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 if (guided && reviewed) TextButton(onClick = { editProposal = !editProposal; picking = false }) {
                     Text(if (editProposal) activity.getString(R.string.flow_recorder_done_editing) else activity.getString(R.string.flow_recorder_edit_proposed_steps))
                 }
-                if (replaceId == null && !busy && model != null && !reviewed) TextButton(onClick = {
-                    manual = !manual
-                    reviewed = false
-                    error = ""
-                }) { Text(if (manual) "Use ${model.name}" else "Choose manually") }
-                if (!guided && replaceId == null) TextButton(onClick = {
+                if (!guided && replaceId == null && prompt.isNotBlank()) TextButton(onClick = {
                     pkg = RecorderHints.packageFor(prompt, labels).orEmpty()
                     hint = RecorderHints.control(prompt)
                     picking = pkg.isEmpty()
@@ -287,23 +306,38 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     OutlinedTextField(targetLines, { targetLines = it }, label = { Text(activity.getString(R.string.flow_recorder_controls_to_find_in_order)) })
                     if (targets.isEmpty()) Text(activity.getString(R.string.flow_recorder_ill_record_the_app_launch))
                 } else if (!guided) OutlinedTextField(hint, { hint = it }, label = { Text(activity.getString(R.string.flow_recorder_control_to_find)) }, singleLine = true)
-                if (choosing && replaceId != null) Text("Replace ${graph.nodeById(replaceId)?.label}")
-                else if (choosing && ends.size == 1) Text("Add after ${ends.single().label}")
-                else if (choosing || ends.size != 1) {
-                    Text(if (ends.isEmpty()) "Add a reachable endpoint in Flow Builder before recording." else "Add steps after")
-                    ends.forEach { end ->
-                        TextButton(onClick = { anchor = end.id }) { Text((if (anchor == end.id) "✓ " else "") + end.label) }
-                    }
-                }
                 if (choosing && pkg.isNotEmpty() && start.appPackageName != null && start.appPackageName != pkg) {
                     Text(if (graph.nodes.size > 1) "The flow will open $name at the selected endpoint."
                         else "Opening this app replaces the current Start app (${start.appPackageName}).")
                 }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
+            if (choosing && replaceId != null) Text("Replace ${graph.nodeById(replaceId)?.label}")
+            else if (choosing && !noModelIntro && ends.size == 1 && graph.nodes.size > 1)
+                Text("Add after ${ends.single().label}")
+            else if (ends.size != 1) {
+                Text(if (ends.isEmpty()) "Add a reachable endpoint in Flow Builder before recording." else "Add steps after")
+                ends.forEach { end ->
+                    TextButton(onClick = { anchor = end.id }) { Text((if (anchor == end.id) "✓ " else "") + end.label) }
+                }
+            }
+            if (choosing && !noModelIntro && !picking && pickDestination == null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                RecorderNote(activity.getString(R.string.flow_recorder_accessibility_reads_visible_labels_ids_and))
+                if (guided && messaging) RecorderNote(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
+                if (guided) {
+                    RecorderNote(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."
+                        else "${model.name} at ${android.net.Uri.parse(model.endpoint).host} may receive target names, labels, roles, positions, view and parent IDs, your words and the step type. These can include personal data. Images stay on this device.")
+                }
+            }
+            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         },
-        confirmButton = {
-            if (guided && !reviewed) TextButton(enabled = available && !busy && prompt.isNotBlank(), onClick = {
+        confirm = {
+            if (switchMenu || busy) return@RecorderSheet
+            if (guided && !reviewed) RecorderAction(when {
+                question != null -> "Review answer"
+                error.isNotEmpty() -> "Retry"
+                else -> activity.getString(R.string.flow_recorder_ask_assistant)
+            }, enabled = prompt.isNotBlank() && (question == null || answer.isNotBlank())) {
                 busy = true
                 error = ""
                 switchMenu = false
@@ -363,14 +397,18 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     }
                 }
                 reading?.start()
-            }) {
-                Text(when {
-                    question != null -> "Review answer"
-                    error.isNotEmpty() -> "Retry"
-                    else -> activity.getString(R.string.flow_recorder_ask_assistant)
-                })
             }
-            else TextButton(enabled = available && anchor != null && pkg.isNotEmpty() && !picking &&
+            else if (!noModelIntro) RecorderAction(when {
+                !connected -> activity.getString(R.string.flow_recorder_enable_accessibility)
+                pkg.isBlank() -> "Choose an installed app"
+                guided && (messaging || chatOnly) -> "Yes, open $name and choose a chat"
+                guided && steps.isNotEmpty() -> "Yes, open $name and review steps"
+                guided && searchIntent.isNotEmpty() -> "Yes, open $name and find Search"
+                guided && targets.isNotEmpty() -> "Yes, open $name and find ${targets.first()}"
+                guided -> "Yes, open $name"
+                graph.nodes.size > 1 -> "Open $name and continue"
+                else -> "Allow · open $name and set as Start"
+            }, enabled = anchor != null && pkg.isNotEmpty() && !picking &&
                 (sensitive.isEmpty() || confirmed) &&
                 (!guided || (steps.filter { it.action == GuideAction.OPEN_APP }.all { it.value in destinations } &&
                     pickDestination == null && targets.size <= 12 && targets.all { it.length <= 120 } && (!messaging || validMessage) &&
@@ -392,20 +430,22 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                         if (guided) steps else emptyList(), destinations.toMap())
                     dismiss()
                 } catch (e: Exception) { error = e.message ?: "Could not open the selected app." }
-            }) {
-                Text(when {
-                    !connected -> activity.getString(R.string.flow_recorder_enable_accessibility)
-                    guided && pkg.isBlank() -> "Choose an installed app"
-                    guided && (messaging || chatOnly) -> "Yes, open $name and choose a chat"
-                    guided && steps.isNotEmpty() -> "Yes, open $name and review steps"
-                    guided && searchIntent.isNotEmpty() -> "Yes, open $name and find Search"
-                    guided && targets.isNotEmpty() -> "Yes, open $name and find ${targets.first()}"
-                    guided -> "Yes, open $name"
-                    graph.nodes.size > 1 -> "Open $name and continue"
-                    else -> "Allow · open $name and set as Start"
-                })
-            }
+            })
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text(if (guided && reviewed) activity.getString(R.string.flow_recorder_no_return_to_editor) else "Flow Builder") } }
+        alternatives = {
+            if (switchMenu) return@RecorderSheet
+            if (replaceId == null && (!reviewed || editProposal) && !noModelIntro && !busy) {
+                RecorderDivider()
+                showOption()
+            }
+            if (replaceId == null && !busy && !reviewed && (model != null || noModelIntro || manual)) {
+                TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), onClick = {
+                    manual = !manual
+                    picking = manual && pkg.isBlank()
+                    search = ""
+                    error = ""
+                }) { Text(if (manual) "Back to assistant" else "Choose an app manually") }
+            }
+        }
     )
 }
