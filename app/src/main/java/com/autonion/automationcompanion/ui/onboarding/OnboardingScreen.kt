@@ -225,7 +225,7 @@ private fun AIOverviewPage() {
             }
             InfoRow(Icons.Default.Code, "Cloud API", "Send prompts to a provider like Groq.")
             RowDivider()
-            InfoRow(Icons.Default.Computer, "Ollama server", "Run a model on your computer.")
+            InfoRow(Icons.Default.Computer, "Ollama server", "Send requests to a server you choose.")
             RowDivider()
             InfoRow(Icons.Default.Smartphone, "On-device model", "Run a small model on your phone.")
         }
@@ -249,7 +249,7 @@ private fun ChatBubble(text: String, modifier: Modifier, background: Color, cont
 @Composable
 private fun QuickStartPage(onPick: (String) -> Unit) {
     val dark = isSystemInDarkTheme()
-    ToolPage("Pick your first tool", "Open a tool to try it out. You can find all four on the home screen.") {
+    ToolPage("Pick your first tool", "Start here or open Flow Builder on Home to create a flow.") {
         OnboardingPanel {
             FeatureRow(Icons.Default.TouchApp, "Gesture Recording", "Record and replay taps and swipes.", if (dark) Color(0xFFA7CCFF) else KeyBlue) {
                 onPick(AutomationRoutes.GESTURE)
@@ -259,7 +259,7 @@ private fun QuickStartPage(onPick: (String) -> Unit) {
                 onPick(AutomationRoutes.FLOW_BUILDER)
             }
             RowDivider()
-            FeatureRow(Icons.Default.AutoAwesome, "Semantic Automation", "Describe a task in your own words.", if (dark) Color(0xFFFFC382) else Color(0xFF875208)) {
+            FeatureRow(Icons.Default.AutoAwesome, "Record with assistance", "Review steps in Flow Builder on Android 14 or later.", if (dark) Color(0xFFFFC382) else Color(0xFF875208)) {
                 onPick(AutomationRoutes.SEMANTIC_AUTOMATION)
             }
             RowDivider()

@@ -25,7 +25,7 @@ object FeatureMatcher {
         ),
         "semantic_automation" to listOf(
             "semantic", "semantic automation", "semantic ai",
-            "smart automation", "ai automation"
+            "smart automation", "ai automation", "record with assistance", "show me on screen", "trace orb"
         ),
         "cross_device" to listOf(
             "cross device", "cross-device", "desktop agent", "desktop automation",

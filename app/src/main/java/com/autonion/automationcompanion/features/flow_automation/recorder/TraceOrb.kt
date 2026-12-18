@@ -35,14 +35,18 @@ internal enum class TraceExpression(val left: FloatArray, val right: FloatArray,
 }
 
 @Composable
-internal fun TraceOrb(modifier: Modifier, expression: TraceExpression = TraceExpression.READY) {
-    AndroidView(modifier = modifier, factory = { TraceOrbView(it).apply {
+internal fun TraceOrb(modifier: Modifier, expression: TraceExpression = TraceExpression.READY, circular: Boolean = false) {
+    AndroidView(modifier = modifier, factory = { TraceOrbView(it, circular).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     } }, update = { it.show(expression) })
 }
 
-internal class TraceOrbView(context: Context) : View(context) {
+internal class TraceOrbView(context: Context, circular: Boolean = false) : View(context) {
     private val shell = Path().apply {
+        if (circular) {
+            addCircle(64f, 64f, 63f, Path.Direction.CW)
+            return@apply
+        }
         moveTo(64f, 4f)
         cubicTo(96f,4f,113f,9f,119f,29f)
         quadTo(124f,44f,124f,64f)

@@ -458,7 +458,7 @@ class RecorderAuthoringTest {
             assertEquals(before, repo.draft(before.id))
             assertFalse(nodes().any { it.text?.toString() == "Save UI element" || it.text?.toString() == "Test this tap" })
             press("Finish · review graph")
-            await("Flow editor did not return") { nodes().any { it.text?.toString() == "Record with assistance" } }
+            await("Flow editor did not return") { nodes().any { it.contentDescription == "Record with assistance" } }
             lateinit var previous: SemanticAutomationActivity
             inst.runOnMainSync {
                 previous = requireNotNull(resumedEditor())

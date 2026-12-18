@@ -760,7 +760,7 @@ private fun InferenceModeSelector(
                 Text("Inference Engine", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Choose which AI engine powers Semantic Automation",
+                    "Choose an assistant for Flow Builder and Omni-Chat",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

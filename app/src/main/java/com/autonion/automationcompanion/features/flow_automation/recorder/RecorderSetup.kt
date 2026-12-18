@@ -166,7 +166,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 if (guided) {
                     if (!reviewed) {
                         RecorderPrivacy(if (model.endpoint.isEmpty()) "Your description stays on this device."
-                            else "If needed, Ask sends your description to ${android.net.Uri.parse(model.endpoint).host ?: model.name}.")
+                            else "Ask may send your description and answers to ${android.net.Uri.parse(model.endpoint).host ?: model.name} to suggest steps. Leave out private information.")
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             Text(activity.getString(R.string.flow_recorder_im_reading_your_request))

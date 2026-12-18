@@ -50,16 +50,23 @@ private val palette = darkColorScheme(
     surfaceContainerHigh = tile, outlineVariant = line, outline = Color(0xFF74718F)
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RecordWithAssistanceButton(onClick: () -> Unit) {
-    FilledTonalButton(
-        onClick = onClick, colors = ButtonDefaults.filledTonalButtonColors(containerColor = tile, contentColor = ink),
-        contentPadding = PaddingValues(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-        border = BorderStroke(1.dp, line)
+    val label = stringResource(R.string.flow_recorder_record_with_assistance)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Start),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState()
     ) {
-        TraceOrb(Modifier.size(32.dp))
-        Spacer(Modifier.width(9.dp))
-        Text(stringResource(R.string.flow_recorder_record_with_assistance))
+        FloatingActionButton(
+            onClick = onClick,
+            modifier = Modifier.semantics { contentDescription = label },
+            shape = CircleShape,
+            containerColor = paper
+        ) {
+            TraceOrb(Modifier.size(56.dp), circular = true)
+        }
     }
 }
 
@@ -316,8 +323,8 @@ internal fun ShowOnScreenOption(connected: Boolean, enabled: Boolean, onClick: (
             }
             Column(Modifier.weight(1f)) {
                 Text("Show me on screen", style = MaterialTheme.typography.titleSmall)
-                RecorderNote(if (connected) "Point to a target in any app."
-                    else "Enable Accessibility to point to a target in an app.")
+                RecorderNote(if (connected) "Point to a control in a supported app, then review the step."
+                    else stringResource(R.string.flow_recorder_accessibility_notice))
             }
         }
     }

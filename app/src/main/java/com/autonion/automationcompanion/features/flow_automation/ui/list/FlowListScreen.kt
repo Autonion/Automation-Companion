@@ -74,6 +74,11 @@ fun FlowListScreen(
     val startWalkthrough = LocalStartWalkthrough.current
     val tablet = isTablet()
     val windowWidthSize = rememberWindowWidthSize()
+    val horizontalPad = when (windowWidthSize) {
+        WindowWidthSize.Expanded -> 32.dp
+        WindowWidthSize.Medium -> 24.dp
+        else -> 16.dp
+    }
 
     // Disclosure dialog state
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
@@ -200,13 +205,12 @@ fun FlowListScreen(
                         com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, running.flowId)
                     }) { Text("Stop running flow") }
                 }
-                if (drafts.isNotEmpty()) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 144.dp)) {
-                        items(drafts, key = { it.id }) { recovered ->
-                            TextButton(onClick = { onEditFlow(recovered.id) }) { Text("Resume draft · ${recovered.name}") }
-                        }
-                    }
-                }
+                FlowDrafts(
+                    drafts = drafts,
+                    onResume = onEditFlow,
+                    onDiscard = viewModel::discardDraft,
+                    modifier = Modifier.padding(horizontal = horizontalPad).padding(top = 8.dp)
+                )
                 if (flows.isEmpty()) {
                     EmptyFlowState(
                         isDark = isDark,
@@ -221,12 +225,6 @@ fun FlowListScreen(
                         onImport = { importLauncher.launch(arrayOf("application/json", "application/zip")) }
                     )
                 } else {
-                    val horizontalPad = when (windowWidthSize) {
-                        WindowWidthSize.Expanded -> 32.dp
-                        WindowWidthSize.Medium -> 24.dp
-                        else -> 16.dp
-                    }
-
                     if (tablet) {
                         LazyVerticalGrid(
                             state = gridState,
@@ -263,7 +261,7 @@ fun FlowListScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 88.dp),
+                            contentPadding = PaddingValues(start = horizontalPad, top = 12.dp, end = horizontalPad, bottom = 88.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(flows, key = { it.id }) { flow ->
@@ -297,7 +295,7 @@ fun FlowListScreen(
         PermissionDisclosureDialog(
             showDialog = showAccessibilityDisclosure,
             title = "Accessibility Service Required",
-            description = "Autonion needs Accessibility Service to execute automation flows. It uses this permission to simulate taps, swipes, and other gestures on your behalf. Please enable it in the next screen.",
+            description = context.getString(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice),
             icon = Icons.Default.Accessibility,
             onDismiss = { showAccessibilityDisclosure = false },
             onContinue = {
@@ -371,7 +369,7 @@ private fun EmptyFlowState(
 
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                "No flows yet",
+                "No saved flows yet",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface

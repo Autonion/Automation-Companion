@@ -603,7 +603,7 @@ fun FlowEditorScreen(
     PermissionDisclosureDialog(
         showDialog = showAccessibilityDisclosure,
         title = "Accessibility Service Required",
-        description = "Autonion needs Accessibility Service to execute automation flows. It uses this permission to simulate taps, swipes, and other gestures on your behalf. Please enable it in the next screen.",
+        description = context.getString(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice),
         icon = Icons.Default.Accessibility,
         onDismiss = { showAccessibilityDisclosure = false },
         onContinue = {

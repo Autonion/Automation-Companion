@@ -91,9 +91,9 @@ fun CloudApiDisclaimerDialog(
                         Text(
                             buildAnnotatedString {
                                 withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)) {
-                                    append("Important: ")
+                                    append("Cloud processing. ")
                                 }
-                                append("When using Cloud API, your data will be sent to third-party servers operated by the API provider you choose (e.g., OpenAI, Google, Groq).")
+                                append("Autonion sends requests to the cloud endpoint you configure. The provider uses them to answer questions or suggest steps and controls. Requests can include personal information.")
                             },
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
@@ -103,33 +103,32 @@ fun CloudApiDisclaimerDialog(
                 }
 
                 // ── What is shared ──
-                Text("What data is sent to the cloud:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("What the provider may receive", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Column(
                     modifier = Modifier.padding(start = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    BulletPoint("Your automation prompts and commands")
-                    BulletPoint("Screen element descriptions (accessibility tree text)")
-                    BulletPoint("Chat messages sent in Omni-Chat")
-                    BulletPoint("Goal parsing requests in Semantic Automation")
+                    BulletPoint("Flow Builder requests, clarifications, step details and conditions")
+                    BulletPoint("Target names and visible control labels, roles, positions and IDs from Accessibility during assisted searches")
+                    BulletPoint("Omni-Chat messages, recent conversation context and relevant help excerpts")
+                    BulletPoint("Your API key for authentication when testing or using the endpoint")
                 }
 
                 // ── Responsibility ──
-                Text("Your responsibility:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Before you continue", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Column(
                     modifier = Modifier.padding(start = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    BulletPoint("API key usage and billing are entirely your responsibility")
-                    BulletPoint("Autonion does NOT collect, store, or forward any of your data")
-                    BulletPoint("Data goes directly from your device to the API provider")
-                    BulletPoint("Review your chosen provider's privacy policy")
+                    BulletPoint("Check the provider, HTTPS address, retention policy and fees.")
+                    BulletPoint("Flow Builder processes images locally. Drafts and saved flows can contain text and images.")
+                    BulletPoint("Keep credentials and private messages out of prompts and recording targets.")
                 }
 
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
 
                 // ── Comparison Table ──
-                Text("Local SLM vs Cloud LLM:", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Inference options", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 ComparisonTable()
 
                 // ── Recommendation ──
@@ -151,7 +150,7 @@ fun CloudApiDisclaimerDialog(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            "💡 Recommendation: Use Local SLM or Local Server LLM for sensitive workflows. Reserve Cloud API for tasks requiring higher intelligence.",
+                            "Manual recording and on-device inference keep recording requests on this phone. Ollama sends them to a separate server. HTTP connections are unencrypted.",
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -178,7 +177,7 @@ fun CloudApiDisclaimerDialog(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Stay Offline")
+                Text("Decline")
             }
         }
     )
@@ -209,12 +208,9 @@ private fun ComparisonTable() {
             }
             Divider(modifier = Modifier.padding(vertical = 6.dp))
 
-            ComparisonRow("Privacy", "✅ 100% on-device", "⚠️ Data sent to cloud")
-            ComparisonRow("Speed", "Moderate", "⚡ Fast")
-            ComparisonRow("Quality", "Limited (2-7B)", "🧠 High (100B+)")
-            ComparisonRow("Cost", "Free", "💰 Pay-per-token")
-            ComparisonRow("Internet", "Not required", "📶 Required")
-            ComparisonRow("Models", "Gemma 4, Phi-3.5, etc.", "GPT-4o, Gemini, etc.")
+            ComparisonRow("Processing", "On this phone", "At the provider")
+            ComparisonRow("Model", "Installed locally", "Hosted remotely")
+            ComparisonRow("Network", "Offline after setup", "Required")
         }
     }
 }

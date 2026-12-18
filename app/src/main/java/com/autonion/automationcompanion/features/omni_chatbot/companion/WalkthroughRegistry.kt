@@ -55,8 +55,8 @@ object WalkthroughRegistry {
                     stepType = StepType.NAVIGATE
                 ),
                 WalkthroughStep(
-                    instruction = "Welcome to the Flow Builder! Here you can see all your saved flows. " +
-                            "You can tap any flow card to edit it, or use the ▶ button to run it.",
+                    instruction = "Tap a saved flow to edit it. Open Drafts to resume an unfinished recording. " +
+                            "Use Run only when you are ready to perform the saved actions.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
@@ -66,8 +66,8 @@ object WalkthroughRegistry {
                     highlightHint = "Create Flow / + FAB"
                 ),
                 WalkthroughStep(
-                    instruction = "You're now in the Flow Editor — an infinite canvas where you design your automation. " +
-                            "You can pinch to zoom and drag to pan around the canvas.",
+                    instruction = "Start is already on the canvas. On Android 14 or later, the round Trace face " +
+                            "above Run opens Record with assistance. The following steps cover the manual editor.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
@@ -77,15 +77,13 @@ object WalkthroughRegistry {
                     highlightHint = "+ (Add Node) FAB"
                 ),
                 WalkthroughStep(
-                    instruction = "Choose a node type: Gesture (tap/swipe), Launch App, Visual Trigger (image match), " +
-                            "Screen ML (AI-based), Delay, or Condition. Tap one to add it to the canvas.",
+                    instruction = "Choose a node such as Gesture, Launch App, Image Match, Screen Understanding or Delay. " +
+                            "You can set a condition on a connection.",
                     stepType = StepType.ACTION,
                     highlightHint = "Node Palette"
                 ),
                 WalkthroughStep(
-                    instruction = "Tap a node on the canvas to configure it. " +
-                            "You can connect nodes by tapping the output port (right side) of one node, " +
-                            "then tapping the target node to create an edge.",
+                    instruction = "Tap a node to configure it. Drag from its output port to the next node to connect them.",
                     stepType = StepType.ACTION,
                     highlightHint = "Node output port"
                 ),
@@ -120,7 +118,7 @@ object WalkthroughRegistry {
                 WalkthroughStep(
                     instruction = "This is UI Recognition AI — it uses YOLO object detection " +
                             "and OCR to understand what's on your screen in real time. " +
-                            "It can identify buttons, text fields, icons, and read text from any app.",
+                            "It can help identify buttons, fields and text on supported screens.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
@@ -137,9 +135,8 @@ object WalkthroughRegistry {
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
-                    instruction = "UI Recognition AI works with any app — it doesn't rely on " +
-                            "the accessibility tree, so it's perfect for apps that block " +
-                            "standard automation. It's also available as a node in Flow Builder! 🧠",
+                    instruction = "In Flow Builder, choose Screen Understanding to match supported controls or text. " +
+                            "Respect protected screens and app restrictions.",
                     stepType = StepType.OBSERVE
                 )
             )
@@ -165,19 +162,19 @@ object WalkthroughRegistry {
                 ),
                 WalkthroughStep(
                     instruction = "Tap \"+ New Preset\" to create a new gesture recording. " +
-                            "Give it a descriptive name like \"Scroll Instagram\" or \"Like Posts\".",
+                            "Give it a descriptive name such as \"Scroll reading list\".",
                     stepType = StepType.ACTION,
                     highlightHint = "New Preset button"
                 ),
                 WalkthroughStep(
-                    instruction = "After naming your preset, a floating overlay will appear on your screen. " +
-                            "Use the overlay controls to start recording — every tap and swipe you make will be captured!",
+                    instruction = "Use the floating editor to place the taps and swipes you want to replay. " +
+                            "Check each position and delay before saving.",
                     stepType = StepType.ACTION,
                     highlightHint = "Overlay Record button"
                 ),
                 WalkthroughStep(
-                    instruction = "When you're done recording, tap the stop button on the overlay. " +
-                            "Your gesture sequence is saved automatically. To play it back, just tap ▶ on the preset card.",
+                    instruction = "Save the preset. Open the intended screen before replaying the gestures. " +
+                            "Use Stop to end playback.",
                     stepType = StepType.ACTION,
                     highlightHint = "Play button"
                 ),
@@ -194,24 +191,24 @@ object WalkthroughRegistry {
         // ───────────────────────────────────────────────
         "semantic_automation" to WalkthroughScript(
             featureId = "semantic_automation",
-            featureName = "Semantic Automation",
-            description = "Approve steps in Flow Builder, then replay the saved flow on your device.",
+            featureName = "Record with assistance",
+            description = "Semantic Automation has moved into Flow Builder. Review each step before saving.",
             steps = listOf(
                 WalkthroughStep(
-                    instruction = "Open Record with assistance in Flow Builder. Recording requires Android 14 or later.",
+                    instruction = "This opens the Flow Builder recorder. On Android 14 or later, you can also open it by tapping the Trace face above Run.",
                     targetRoute = AutomationRoutes.SEMANTIC_AUTOMATION,
                     stepType = StepType.NAVIGATE
                 ),
                 WalkthroughStep(
-                    instruction = "Connect a model in Assistant settings or record manually. To try guided recording, describe the flow, choose Ask assistant and confirm the app launch.",
+                    instruction = "Describe a task and choose Ask assistant, or tap Show me on screen without a prompt. A remote assistant may receive your words and visible control details. Check the destination before continuing.",
                     stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "Review the highlighted control. Choose UI element · preview or Image · Visual Trigger. If the highlight is wrong, choose No · change this step to rescan or show the target.",
+                    instruction = "Point on screen selects without tapping. In guided review, tapping a highlight that offers to save and tap performs a real action. Use Retry search if the match is wrong. Choose Screen Understanding or Image Match when offered.",
                     stepType = StepType.ACTION
                 ),
                 WalkthroughStep(
-                    instruction = "Choose Save only or approve an action to try it now. Add a condition if needed. Choose Finish · review graph to inspect the connections, then save the flow. Run replays your saved steps.",
+                    instruction = "After saving in Show me on screen, choose Add next step or describe the next action. Use Add condition when available. Finish and review flow returns to the canvas. Check the graph before saving or running it.",
                     stepType = StepType.ACTION
                 )
             )
@@ -292,8 +289,8 @@ object WalkthroughRegistry {
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
-                    instruction = "Clipboard sync is automatic — any text you copy on one device " +
-                            "appears on the other! Only text is synced over your local WiFi. 📋",
+                    instruction = "Clipboard sync is optional. When enabled, copied text can go to the paired device. " +
+                            "Turn it off before copying sensitive information.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
@@ -412,7 +409,7 @@ object WalkthroughRegistry {
                 ),
                 WalkthroughStep(
                     instruction = "The Debugger shows logs from all your automation modules — " +
-                            "Gesture, Visual Trigger, Flow Builder, Semantic Automation, and more.",
+                            "Gesture, Visual Trigger, Flow Builder and other features.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(

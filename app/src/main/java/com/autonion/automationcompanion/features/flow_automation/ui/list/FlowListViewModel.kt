@@ -34,6 +34,11 @@ class FlowListViewModel(application: Application) : AndroidViewModel(application
         refresh()
     }
 
+    fun discardDraft(flowId: String) {
+        repository.clearDraft(flowId)
+        refresh()
+    }
+
     fun renameFlow(flowId: String, newName: String) {
         repository.rename(flowId, newName)
         refresh()
