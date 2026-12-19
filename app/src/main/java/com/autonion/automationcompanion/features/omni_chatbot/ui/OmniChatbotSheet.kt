@@ -2,6 +2,8 @@ package com.autonion.automationcompanion.features.omni_chatbot.ui
 
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
+import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaAgentPicker
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -63,7 +65,7 @@ import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApi
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine
 import com.autonion.automationcompanion.features.semantic_automation.ui.rememberModelSetupLauncher
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
-import com.autonion.automationcompanion.features.semantic_automation.consent.CloudApiConsentManager
+import com.autonion.automationcompanion.features.semantic_automation.ui.CloudModelLookup
 import com.autonion.automationcompanion.features.semantic_automation.ui.CloudApiDisclaimerDialog
 import com.autonion.automationcompanion.ui.components.ChatHistoryPanel
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
@@ -309,7 +311,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                     connectionStatus = viewModel.llmConnectionStatus.collectAsState().value,
                     cloudConnectionStatus = viewModel.cloudConnectionStatus.collectAsState().value,
                     inferenceMode = viewModel.inferenceMode.collectAsState().value,
-                    slmReady = viewModel.isAIReady.collectAsState().value,
+                    assistantReady = viewModel.isAIReady.collectAsState().value,
                     showSettings = showSettings,
                     isDragging = dragOffsetY > 0f
                 )
@@ -325,7 +327,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
             }
 
             // ── Main Content Area ──
-            val isAIReady by viewModel.isAIReady.collectAsState()
+            val isAIReady by viewModel.canAskAssistant.collectAsState()
             val slmLoadState by viewModel.slmLoadState.collectAsState()
             val currentInferenceMode by viewModel.inferenceMode.collectAsState()
             if (currentInferenceMode == InferenceMode.LOCAL_SLM && !isAIReady) {
@@ -368,7 +370,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                                         viewModel.onFAQSelected(faq)
                                         selectedTab = 1 // Switch to Chat only when LLM available
                                     }
-                                    // When !isAIReady, answer is shown inline (handled inside FAQBrowserUI)
+                                    // Opening an FAQ only expands its local text. Asking the model is explicit.
                                 }
                             )
                         }
@@ -542,7 +544,7 @@ private fun ChatSheetHeader(
     connectionStatus: ServerConnectionStatus,
     cloudConnectionStatus: CloudApiConnectionStatus = CloudApiConnectionStatus.DISCONNECTED,
     inferenceMode: InferenceMode = InferenceMode.SERVER_LLM,
-    slmReady: Boolean = false,
+    assistantReady: Boolean = false,
     showSettings: Boolean,
     isDragging: Boolean = false
 ) {
@@ -612,15 +614,16 @@ private fun ChatSheetHeader(
             val statusColor = when (inferenceMode) {
                 InferenceMode.CLOUD_API -> when (cloudConnectionStatus) {
                     CloudApiConnectionStatus.CONNECTED -> AccentGreen
+                    CloudApiConnectionStatus.CONFIGURED -> AccentBlue
                     CloudApiConnectionStatus.CONNECTING -> AccentOrange
                     else -> AccentRed
                 }
                 InferenceMode.SERVER_LLM -> when (connectionStatus) {
-                    ServerConnectionStatus.CONNECTED -> AccentGreen
+                    ServerConnectionStatus.CONNECTED -> if (assistantReady) AccentGreen else AccentOrange
                     ServerConnectionStatus.CONNECTING -> AccentOrange
                     ServerConnectionStatus.DISCONNECTED -> AccentRed
                 }
-                InferenceMode.LOCAL_SLM -> if (slmReady) AccentPurple else AccentOrange
+                InferenceMode.LOCAL_SLM -> if (assistantReady) AccentPurple else AccentOrange
             }
 
             // New Chat button
@@ -680,6 +683,72 @@ private fun ChatSheetHeader(
 // ─── LLM Settings Panel ─────────────────────────────────
 
 @Composable
+internal fun CloudConnectionBanner(
+    cloudStatus: CloudApiConnectionStatus,
+    cloudError: String?,
+    textColor: Color,
+    isDark: Boolean
+) {
+    val cloudStatusConfig = when (cloudStatus) {
+        CloudApiConnectionStatus.CONNECTED -> Triple(
+            "Cloud API Connected", AccentGreen, Icons.Default.Cloud
+        )
+        CloudApiConnectionStatus.CONFIGURED -> Triple(
+            "Cloud settings saved", AccentBlue, Icons.Default.Cloud
+        )
+        CloudApiConnectionStatus.CONNECTING -> Triple(
+            "Connecting…", AccentOrange, Icons.Default.Wifi
+        )
+        CloudApiConnectionStatus.ERROR -> Triple(
+            "Cloud request failed", AccentRed, Icons.Default.CloudOff
+        )
+        CloudApiConnectionStatus.DISCONNECTED -> Triple(
+            "Not connected", AccentRed, Icons.Default.CloudOff
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cloudStatusConfig.second.copy(alpha = 0.12f))
+            .then(
+                if (!isDark) Modifier.border(BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f)), RoundedCornerShape(12.dp))
+                else Modifier
+            )
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            cloudStatusConfig.third,
+            contentDescription = null,
+            tint = cloudStatusConfig.second,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                cloudStatusConfig.first,
+                color = textColor,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+            Text(
+                when (cloudStatus) {
+                    CloudApiConnectionStatus.CONFIGURED -> "Your first request will check the connection."
+                    CloudApiConnectionStatus.CONNECTED -> "Using your configured cloud provider."
+                    CloudApiConnectionStatus.CONNECTING -> "Checking your saved model…"
+                    CloudApiConnectionStatus.ERROR -> cloudError ?: "Try again."
+                    CloudApiConnectionStatus.DISCONNECTED -> "Save your provider and model to connect."
+                },
+                color = textColor.copy(alpha = 0.5f),
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
     val openModelSetup = rememberModelSetupLauncher(viewModel::refreshInferenceMode)
     val isDark = isSystemInDarkTheme()
@@ -695,35 +764,29 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
     val availableModels by viewModel.llmAvailableModels.collectAsState()
     val inferenceMode by viewModel.inferenceMode.collectAsState()
 
-    // Local IP input state — pre-fill from saved URL
-    var ipInput by remember(serverUrl) {
-        mutableStateOf(
-            serverUrl
-                .removePrefix("http://")
-                .removePrefix("https://")
-                .removeSuffix("/")
-                .removeSuffix(":11434")
-                .ifBlank { "" }
-        )
-    }
+    var ipInput by remember(serverUrl) { mutableStateOf(OllamaEndpoint.manualInput(serverUrl)) }
     var showModelDropdown by remember { mutableStateOf(false) }
 
     val isSLM = inferenceMode == InferenceMode.LOCAL_SLM
     val isLLM = inferenceMode == InferenceMode.SERVER_LLM
     val isCloud = inferenceMode == InferenceMode.CLOUD_API
 
-    val cloudStatus by viewModel.cloudConnectionStatus.collectAsState()
-    val cloudSelectedProvider by viewModel.cloudSelectedProvider.collectAsState()
+    val savedCloudStatus by viewModel.cloudConnectionStatus.collectAsState()
+    var cloudSelectedProvider by remember { mutableStateOf(viewModel.cloudSelectedProvider.value) }
     var cloudApiKeyInput by remember(viewModel.cloudApiKey) { mutableStateOf(viewModel.cloudApiKey) }
     var cloudBaseUrlInput by remember(viewModel.cloudBaseUrl) { mutableStateOf(viewModel.cloudBaseUrl) }
     var cloudModelInput by remember(viewModel.cloudModelName) { mutableStateOf(viewModel.cloudModelName) }
+    val cloudStatus = if (savedCloudStatus != CloudApiConnectionStatus.CONNECTING &&
+        (cloudBaseUrlInput != viewModel.cloudBaseUrl || cloudModelInput != viewModel.cloudModelName ||
+            cloudApiKeyInput != viewModel.cloudApiKey || cloudSelectedProvider != viewModel.cloudSelectedProvider.value)
+    ) CloudApiConnectionStatus.DISCONNECTED else savedCloudStatus
     var showCloudProviderDropdown by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val showCloudConsentDialog by viewModel.requestCloudConsent.collectAsState()
     val cloudApiEngine = remember { CloudApiLLMEngine.getInstance(context) }
-    var fetchedCloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var isFetchingCloudModels by remember { mutableStateOf(false) }
+    var fetchedCloudModels by remember(cloudBaseUrlInput, cloudApiKeyInput) { mutableStateOf(emptyList<String>()) }
+    val cloudError by cloudApiEngine.errorMessage.collectAsState()
     var showCloudModelDropdown by remember { mutableStateOf(false) }
 
     if (showCloudConsentDialog) {
@@ -731,30 +794,6 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             onAccept = { viewModel.finishCloudConsent(true) },
             onDecline = { viewModel.finishCloudConsent(false) }
         )
-    }
-
-    LaunchedEffect(isCloud, cloudStatus, cloudSelectedProvider, cloudBaseUrlInput, cloudApiKeyInput) {
-        if (!isCloud || !CloudApiConsentManager.hasConsent(context)) {
-            isFetchingCloudModels = false
-            return@LaunchedEffect
-        }
-        val isOllamaProvider = cloudSelectedProvider.id == "ollama"
-        val isOllamaCustom = cloudSelectedProvider.id == "custom" && cloudBaseUrlInput.contains("ollama.com", ignoreCase = true)
-        val isOllamaUrl = cloudSelectedProvider.baseUrl.contains("ollama.com", ignoreCase = true)
-
-        if ((isOllamaProvider || isOllamaCustom || isOllamaUrl) && cloudApiKeyInput.isNotBlank()) {
-            isFetchingCloudModels = true
-            fetchedCloudModels = cloudApiEngine.getAvailableModels() ?: emptyList()
-            isFetchingCloudModels = false
-        } else if (cloudStatus == CloudApiConnectionStatus.CONNECTED &&
-            (isOllamaCustom || isOllamaUrl)
-        ) {
-            isFetchingCloudModels = true
-            fetchedCloudModels = cloudApiEngine.getAvailableModels() ?: emptyList()
-            isFetchingCloudModels = false
-        } else {
-            fetchedCloudModels = emptyList()
-        }
     }
 
     Column(
@@ -973,16 +1012,20 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
-                        if (connectionStatus == ServerConnectionStatus.CONNECTED && selectedModel.isNotBlank()) {
+                        if (connectionStatus == ServerConnectionStatus.CONNECTED) {
                             Text(
-                                "Model: $selectedModel",
+                                when {
+                                    availableModels.isEmpty() -> "No models found. Install a model on your PC."
+                                    selectedModel !in availableModels -> "Choose an available model."
+                                    else -> "Model: $selectedModel"
+                                },
                                 color = textColor.copy(alpha = 0.6f),
                                 fontSize = 11.sp
                             )
                         }
                         if (connectionStatus == ServerConnectionStatus.DISCONNECTED) {
                             Text(
-                                "Enter your Ollama server IP to connect",
+                                "Choose an Agent or HTTPS server",
                                 color = textColor.copy(alpha = 0.5f),
                                 fontSize = 11.sp
                             )
@@ -998,7 +1041,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
 
-                // Server IP Input
+                OllamaAgentPicker(serverUrl, textColor, viewModel::connectToServer)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1008,7 +1051,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         value = ipInput,
                         onValueChange = { ipInput = it },
                         placeholder = {
-                            Text("192.168.1.x", color = textColor.copy(alpha = 0.3f))
+                            Text("https://…", color = textColor.copy(alpha = 0.3f))
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -1040,7 +1083,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
 
                     Button(
                         onClick = { viewModel.connectToServer(ipInput) },
-                        enabled = ipInput.isNotBlank() && connectionStatus != ServerConnectionStatus.CONNECTING,
+                        enabled = OllamaEndpoint.allowedManual(ipInput.trim()) && connectionStatus != ServerConnectionStatus.CONNECTING,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AccentPurple,
@@ -1093,8 +1136,8 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = selectedModel.ifBlank { "Select a model…" },
-                                        color = if (selectedModel.isNotBlank()) textColor
+                                        text = if (selectedModel in availableModels) selectedModel else "Select a model…",
+                                        color = if (selectedModel in availableModels) textColor
                                                 else textColor.copy(alpha = 0.4f),
                                         fontSize = 13.sp,
                                         modifier = Modifier.weight(1f),
@@ -1149,7 +1192,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                 // Help hint
                 if (connectionStatus == ServerConnectionStatus.DISCONNECTED) {
                     Text(
-                        "💡 Run Ollama on your PC and enter its LAN IP above. Both devices must be on the same WiFi network.",
+                        "Keep your PC and phone on the same Wi-Fi when using Autonion Agent.",
                         color = textColor.copy(alpha = 0.45f),
                         fontSize = 11.sp,
                         lineHeight = 15.sp
@@ -1165,58 +1208,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             exit = shrinkVertically(tween(150)) + fadeOut()
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Status Banner
-                val cloudStatusConfig = when (cloudStatus) {
-                    CloudApiConnectionStatus.CONNECTED -> Triple(
-                        "Cloud API Connected", AccentGreen, Icons.Default.Cloud
-                    )
-                    CloudApiConnectionStatus.CONNECTING -> Triple(
-                        "Connecting…", AccentOrange, Icons.Default.Wifi
-                    )
-                    CloudApiConnectionStatus.ERROR -> Triple(
-                        "Connection Error", AccentRed, Icons.Default.CloudOff
-                    )
-                    CloudApiConnectionStatus.DISCONNECTED -> Triple(
-                        "Not Configured", AccentRed, Icons.Default.CloudOff
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(cloudStatusConfig.second.copy(alpha = 0.12f))
-                        .then(
-                            if (!isDark) Modifier.border(BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f)), RoundedCornerShape(12.dp))
-                            else Modifier
-                        )
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        cloudStatusConfig.third,
-                        contentDescription = null,
-                        tint = cloudStatusConfig.second,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            cloudStatusConfig.first,
-                            color = textColor,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            if (cloudStatus == CloudApiConnectionStatus.CONNECTED)
-                                "Using your configured Cloud API provider."
-                            else
-                                "Ready to connect to cloud models.",
-                            color = textColor.copy(alpha = 0.5f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+                CloudConnectionBanner(cloudStatus, cloudError, textColor, isDark)
 
                 // Provider Dropdown
                 Box {
@@ -1283,9 +1275,12 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                                     }
                                 },
                                 onClick = {
-                                    viewModel.setCloudProvider(provider)
-                                    cloudBaseUrlInput = provider.baseUrl
-                                    cloudModelInput = provider.defaultModel
+                                    if (cloudSelectedProvider != provider) {
+                                        cloudApiKeyInput = ""
+                                        cloudSelectedProvider = provider
+                                        cloudBaseUrlInput = provider.baseUrl
+                                        cloudModelInput = provider.defaultModel
+                                    }
                                     showCloudProviderDropdown = false
                                 }
                             )
@@ -1297,7 +1292,10 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                 if (cloudSelectedProvider.id == "custom") {
                     OutlinedTextField(
                         value = cloudBaseUrlInput,
-                        onValueChange = { cloudBaseUrlInput = it },
+                        onValueChange = {
+                            if (cloudBaseUrlInput != it) cloudApiKeyInput = ""
+                            cloudBaseUrlInput = it
+                        },
                         placeholder = { Text("Custom Base URL", color = textColor.copy(alpha = 0.3f), fontSize = 13.sp) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -1342,13 +1340,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
 
                     // Model Name Input
-                    if (isFetchingCloudModels) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.6f)) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentBlue)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Fetching models...", fontSize = 13.sp, color = textColor.copy(alpha=0.7f))
-                        }
-                    } else if (fetchedCloudModels.isNotEmpty() || cloudSelectedProvider.suggestedModels.isNotEmpty()) {
+                    if (fetchedCloudModels.isNotEmpty() || cloudSelectedProvider.suggestedModels.isNotEmpty()) {
                         val modelsToShow = if (fetchedCloudModels.isNotEmpty()) fetchedCloudModels else cloudSelectedProvider.suggestedModels
                         Box(modifier = Modifier.weight(0.6f)) {
                             Surface(
@@ -1425,8 +1417,12 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
 
+                CloudModelLookup(cloudBaseUrlInput, cloudApiKeyInput) { fetchedCloudModels = it }
+                if (cloudStatus != CloudApiConnectionStatus.ERROR) {
+                    cloudError?.let { Text(it, color = AccentRed, fontSize = 13.sp) }
+                }
                 Button(
-                    onClick = { viewModel.saveAndConnectCloudApi(cloudApiKeyInput, cloudBaseUrlInput, cloudModelInput) },
+                    onClick = { viewModel.saveAndConnectCloudApi(cloudSelectedProvider, cloudApiKeyInput, cloudBaseUrlInput, cloudModelInput) },
                     enabled = cloudApiKeyInput.isNotBlank() && cloudStatus != CloudApiConnectionStatus.CONNECTING,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1550,7 +1546,7 @@ private fun SmartWelcomeState(
         if (isAIReady) {
             // ── AI Connected: Standard prompt ──
             Text(
-                "Ask me anything",
+                "Ask about Autonion",
                 color = textPromptColor,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
@@ -1858,7 +1854,9 @@ private fun ChatBubble(
             ) {
                 Column {
                     val annotatedText = buildAnnotatedString {
-                        val matcher = Patterns.WEB_URL.matcher(message.text)
+                        val generated = message.mode == ResponseMode.ON_DEVICE_AI ||
+                            message.mode == ResponseMode.OLLAMA_AI || message.mode == ResponseMode.CLOUD_AI
+                        val matcher = Patterns.WEB_URL.matcher(if (generated) "" else message.text)
                         var lastIndex = 0
                         while (matcher.find()) {
                             val start = matcher.start()
@@ -1906,6 +1904,23 @@ private fun ChatBubble(
                     message.actionWidget?.let { widget ->
                         Spacer(Modifier.height(8.dp))
                         when (widget) {
+                            is ActionWidget.ProviderHelp -> {
+                                val context = LocalContext.current
+                                TextButton(
+                                    onClick = {
+                                        try {
+                                            uriHandler.openUri(widget.provider.url)
+                                        } catch (_: IllegalArgumentException) {
+                                            android.widget.Toast.makeText(context, "Unable to open provider support.", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    Text(widget.provider.label, fontSize = 12.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.Default.OpenInNew, "Open external site", modifier = Modifier.size(16.dp))
+                                }
+                            }
                             is ActionWidget.StopButton -> {
                                 Button(
                                     onClick = { onStopTask(widget.taskId) },
@@ -2074,7 +2089,7 @@ private fun ChatInputBar(
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text(
-                        if (isAIReady) "Ask anything..." else "/android Open YouTube…",
+                        if (isAIReady) "Ask about Autonion…" else "/android Open YouTube…",
                         color = secondaryTextColor
                     )
                 },
@@ -2137,6 +2152,7 @@ private fun getModeColor(mode: ResponseMode): Color = when (mode) {
     ResponseMode.DESKTOP -> AccentBlue
     ResponseMode.FAQ -> Color(0xFF5DADE2)
     ResponseMode.KNOWLEDGE -> AccentOrange
+    ResponseMode.ON_DEVICE_AI, ResponseMode.OLLAMA_AI, ResponseMode.CLOUD_AI,
     ResponseMode.CHAT -> Color(0xFFAF7AC5)
     ResponseMode.SCHEDULED -> AccentOrange
     ResponseMode.COMPANION -> Color(0xFF00BFA5)
@@ -2332,6 +2348,11 @@ private fun FAQBrowserUI(
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp
                                 )
+                                if (isAIReady) {
+                                    TextButton(onClick = { onFAQSelected(faq) }) {
+                                        Text("Ask my assistant in chat")
+                                    }
+                                }
                             }
                         }
                     }

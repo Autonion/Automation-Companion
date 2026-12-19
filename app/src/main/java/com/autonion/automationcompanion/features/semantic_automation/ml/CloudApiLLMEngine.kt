@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import com.autonion.automationcompanion.features.semantic_automation.security.CloudTransport
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -94,7 +95,7 @@ val CLOUD_API_PROVIDERS = listOf(
         baseUrl = "https://ollama.com/v1/chat/completions",
         defaultModel = "",
         suggestedModels = emptyList(),
-        description = "Ollama Cloud — your personal cloud LLM. Models fetched automatically."
+        description = "Ollama Cloud — your personal cloud LLM. Choose Load models after entering your key."
     ),
     CloudApiProvider(
         id = "custom",
@@ -111,6 +112,7 @@ val CLOUD_API_PROVIDERS = listOf(
  */
 enum class CloudApiConnectionStatus {
     DISCONNECTED,
+    CONFIGURED, // Saved locally, no request result yet in this process.
     CONNECTING,
     CONNECTED,
     ERROR
@@ -119,6 +121,17 @@ enum class CloudApiConnectionStatus {
 /** Per-request metadata only. A failed call never exposes the provider's response body. */
 enum class CloudChatIssue {
     CREDIT, RATE_LIMIT, AUTH, TIMEOUT, EMPTY, MALFORMED, BUSY, UNAVAILABLE;
+
+    fun description(): String = when (this) {
+        CREDIT -> "The provider requires more credits. Check your balance or switch providers."
+        RATE_LIMIT -> "The provider’s request limit was reached. Try again later."
+        AUTH -> "The provider denied access. Check your API key and model access."
+        TIMEOUT -> "The cloud request timed out. Try again."
+        EMPTY -> "The provider returned an empty answer. Try again."
+        MALFORMED -> "The provider returned an unreadable answer. Try again."
+        BUSY -> "The cloud provider is temporarily unavailable (503). Try again later."
+        UNAVAILABLE -> "The cloud request failed. Check your connection and try again."
+    }
 
     companion object {
         fun fromStatus(code: Int) = when (code) {
@@ -143,9 +156,24 @@ enum class CloudChatIssue {
  *
  * API keys are stored using EncryptedSharedPreferences (AES-256-GCM).
  */
-class CloudApiLLMEngine private constructor(
-    private val context: Context
+class CloudApiLLMEngine internal constructor(
+    private val context: Context,
+    private val configuration: () -> SecurePrefsHelper.Configuration,
+    private val httpClient: OkHttpClient
 ) : GenerativeUIEngine {
+
+    private constructor(context: Context) : this(
+        context,
+        { SecurePrefsHelper.configuration(context) },
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(CloudTransport)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    )
 
     companion object {
         private const val TAG = "CloudApiLLM"
@@ -160,68 +188,71 @@ class CloudApiLLMEngine private constructor(
         }
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     // ── State ────────────────────────────────────────────────
 
-    private val _connectionStatus = MutableStateFlow(CloudApiConnectionStatus.DISCONNECTED)
+    private fun idleStatus() = if (isConfigured) CloudApiConnectionStatus.CONFIGURED
+        else CloudApiConnectionStatus.DISCONNECTED
+
+    private val _connectionStatus = MutableStateFlow(idleStatus())
     val connectionStatus: StateFlow<CloudApiConnectionStatus> = _connectionStatus.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    private val _selectedProvider = MutableStateFlow(
-        CLOUD_API_PROVIDERS.firstOrNull { it.id == SecurePrefsHelper.getProviderId(context) }
-            ?: CLOUD_API_PROVIDERS.last()
-    )
-    val selectedProvider: StateFlow<CloudApiProvider> = _selectedProvider.asStateFlow()
+    private val _selectedProvider by lazy {
+        val provider = SecurePrefsHelper.getProviderId(context)
+        val url = baseUrl
+        MutableStateFlow(CLOUD_API_PROVIDERS.firstOrNull { it.id == provider && it.baseUrl == url }
+            ?: CLOUD_API_PROVIDERS.first { it.id == "custom" })
+    }
+    val selectedProvider: StateFlow<CloudApiProvider> by lazy { _selectedProvider.asStateFlow() }
 
     // ── Configuration ────────────────────────────────────────
 
-    val apiKey: String get() = SecurePrefsHelper.getApiKey(context)
-    val baseUrl: String get() = SecurePrefsHelper.getBaseUrl(context)
-    val modelName: String get() = SecurePrefsHelper.getModelName(context)
+    val apiKey: String get() = configuration().apiKey
+    val baseUrl: String get() = configuration().baseUrl
+    val modelName: String get() = configuration().modelName
 
-    val isConfigured: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank() && modelName.isNotBlank()
+    val isConfigured: Boolean get() = configuration().let {
+        it.apiKey.isNotBlank() && CloudTransport.allowed(it.baseUrl) && it.modelName.isNotBlank()
+    }
 
-    fun setProvider(provider: CloudApiProvider) {
-        _selectedProvider.value = provider
-        SecurePrefsHelper.saveProviderId(context, provider.id)
-        if (provider.baseUrl.isNotBlank()) {
-            SecurePrefsHelper.saveBaseUrl(context, provider.baseUrl)
+    /** Save one complete configuration. Selecting a provider in a form never moves a key. */
+    suspend fun saveAndConnect(provider: CloudApiProvider, url: String, model: String, key: String) =
+        withContext(Dispatchers.IO) {
+            val destination = provider.baseUrl.ifBlank { url.trim() }
+            val error = when {
+                !CloudTransport.allowed(destination) -> CloudTransport.REQUIRE_HTTPS
+                key.isBlank() || model.isBlank() -> "Enter an API key and a model."
+                !SecurePrefsHelper.saveConfiguration(context, provider.id, destination, model.trim(), key.trim()) ->
+                    "Secure storage is unavailable. Unlock the device and try again. No request was sent."
+                else -> null
+            }
+            if (error != null) {
+                _errorMessage.value = error
+                _connectionStatus.value = CloudApiConnectionStatus.ERROR
+                return@withContext
+            }
+            _selectedProvider.value = provider
+            initialize()
         }
-        if (provider.defaultModel.isNotBlank()) {
-            SecurePrefsHelper.saveModelName(context, provider.defaultModel)
-        }
-        _connectionStatus.value = CloudApiConnectionStatus.DISCONNECTED
-    }
-
-    fun setApiKey(key: String) {
-        SecurePrefsHelper.saveApiKey(context, key)
-        _connectionStatus.value = CloudApiConnectionStatus.DISCONNECTED
-    }
-
-    fun setBaseUrl(url: String) {
-        SecurePrefsHelper.saveBaseUrl(context, url)
-        _connectionStatus.value = CloudApiConnectionStatus.DISCONNECTED
-    }
-
-    fun setModelName(model: String) {
-        SecurePrefsHelper.saveModelName(context, model)
-    }
 
     // ── Connection Test ──────────────────────────────────────
 
     override suspend fun initialize() = withContext(Dispatchers.IO) {
-        if (!isConfigured) {
+        val config = configuration()
+        val baseUrl = config.baseUrl
+        val apiKey = config.apiKey
+        val modelName = config.modelName
+        if (baseUrl.isBlank() || apiKey.isBlank() || modelName.isBlank() || !CloudTransport.allowed(baseUrl)) {
             _connectionStatus.value = CloudApiConnectionStatus.DISCONNECTED
-            _errorMessage.value = "API key, URL, or model not configured"
+            _errorMessage.value = when {
+                !SecurePrefsHelper.available(context) -> "Secure storage unavailable. Unlock the device and retry."
+                baseUrl.isNotBlank() && !CloudTransport.allowed(baseUrl) -> CloudTransport.REQUIRE_HTTPS
+                else -> "API key, URL, or model not configured"
+            }
             return@withContext
         }
 
@@ -249,29 +280,13 @@ class CloudApiLLMEngine private constructor(
                 .post(testBody.toString().toRequestBody(jsonMediaType))
                 .build()
 
-            val response = httpClient.newCall(request).execute()
-            val responseBody = response.body?.string() ?: ""
-
-            if (response.isSuccessful) {
-                _connectionStatus.value = CloudApiConnectionStatus.CONNECTED
-                _errorMessage.value = null
-                Log.d(TAG, "Connection test successful for ${_selectedProvider.value.displayName}")
-            } else {
-                _connectionStatus.value = CloudApiConnectionStatus.ERROR
-                val errMsg = try {
-                    val errJson = JSONObject(responseBody)
-                    errJson.optJSONObject("error")?.optString("message")
-                        ?: "HTTP ${response.code}"
-                } catch (_: Exception) {
-                    "HTTP ${response.code}: ${responseBody.take(200)}"
-                }
-                _errorMessage.value = errMsg
-                Log.e(TAG, "Connection test failed: $errMsg")
+            httpClient.newCall(request).execute().use { response ->
+                recordResult(config, if (response.isSuccessful) null else httpFailure(response.code))
             }
         } catch (e: Exception) {
-            _connectionStatus.value = CloudApiConnectionStatus.ERROR
-            _errorMessage.value = "Connection failed: ${e.message}"
-            Log.e(TAG, "Connection test error", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            recordResult(config, exceptionIssue(e).description())
+            Log.e(TAG, "Connection test failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -279,10 +294,10 @@ class CloudApiLLMEngine private constructor(
      * Fetches available models dynamically using the standard OpenAI /v1/models endpoint.
      */
     suspend fun getAvailableModels(
-        currentApiKey: String = this.apiKey,
-        currentBaseUrl: String = this.baseUrl
+        currentApiKey: String,
+        currentBaseUrl: String
     ): List<String>? = withContext(Dispatchers.IO) {
-        if (currentBaseUrl.isBlank()) return@withContext null
+        if (!CloudTransport.allowed(currentBaseUrl)) return@withContext null
 
         try {
             val modelsUrl = currentBaseUrl.replace("/chat/completions", "/models")
@@ -309,7 +324,7 @@ class CloudApiLLMEngine private constructor(
                 Log.d(TAG, "Fetched ${models.size} models dynamically")
                 return@withContext models
             } else {
-                Log.e(TAG, "Failed to fetch models: HTTP ${response.code} $responseBody")
+                Log.e(TAG, "Failed to fetch models: HTTP ${response.code}")
                 return@withContext null
             }
         } catch (e: Exception) {
@@ -405,75 +420,61 @@ class CloudApiLLMEngine private constructor(
      * Each entry in [messages] should be a Map with "role" and "content" keys.
      */
     suspend fun chatForQAWithHistory(
-        messages: List<Map<String, String>>
+        messages: List<Map<String, String>>,
+        expectedUrl: String? = null,
+        expectedModel: String? = null,
+        onIssue: ((CloudChatIssue) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
-        if (!isConfigured) {
+        val config = configuration()
+        if ((expectedUrl != null && expectedUrl != config.baseUrl) ||
+            (expectedModel != null && expectedModel != config.modelName)) return@withContext null
+        val baseUrl = config.baseUrl
+        val apiKey = config.apiKey
+        val modelName = config.modelName
+        if (!CloudTransport.allowed(baseUrl) || apiKey.isBlank() || modelName.isBlank()) {
             Log.w(TAG, "Cloud API not configured")
             return@withContext null
         }
 
-        try {
-            val startTime = System.currentTimeMillis()
-
-            val messagesArray = JSONArray()
-            messages.forEach { msg ->
-                messagesArray.put(JSONObject().apply {
-                    put("role", msg["role"] ?: "user")
-                    put("content", msg["content"] ?: "")
-                })
-            }
-
-            val body = JSONObject().apply {
-                put("model", modelName)
-                put("messages", messagesArray)
-                put("max_tokens", 1024)
-                put("temperature", 0.3)
-            }
-
-            val request = Request.Builder()
-                .url(baseUrl)
-                .addHeader("Authorization", "Bearer $apiKey")
-                .addHeader("Content-Type", "application/json")
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            val response = httpClient.newCall(request).execute()
-            val responseBody = response.body?.string() ?: ""
-            val elapsed = System.currentTimeMillis() - startTime
-
-            if (!response.isSuccessful) {
-                val errMsg = try {
-                    JSONObject(responseBody).optJSONObject("error")?.optString("message")
-                        ?: "HTTP ${response.code}"
-                } catch (_: Exception) { "HTTP ${response.code}" }
-                Log.e(TAG, "Chat API error in ${elapsed}ms: $errMsg")
-
-                if (response.code == 401 || response.code == 403) {
-                    _connectionStatus.value = CloudApiConnectionStatus.ERROR
-                    _errorMessage.value = "Authentication failed — check your API key"
+        val body = JSONObject().apply {
+            put("model", modelName)
+            put("messages", JSONArray().apply {
+                messages.forEach { msg ->
+                    put(JSONObject().apply {
+                        put("role", msg["role"] ?: "user")
+                        put("content", msg["content"] ?: "")
+                    })
                 }
-                return@withContext null
-            }
-
-            val json = JSONObject(responseBody)
-            val content = json.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content", "")
-                ?.trim() ?: ""
-
-            val usage = json.optJSONObject("usage")
-            Log.d(TAG, "Chat response in ${elapsed}ms (prompt=${usage?.optInt("prompt_tokens", 0)}, completion=${usage?.optInt("completion_tokens", 0)})")
-
-            if (content.isBlank()) null else content
-        } catch (e: Exception) {
-            Log.e(TAG, "Chat with history failed: ${e.javaClass.simpleName}", e)
-            null
+            })
+            put("max_tokens", 1024)
+            put("temperature", 0.3)
         }
+        executeChat(config, body) { issue, _ -> onIssue?.invoke(issue) }
+    }
+
+    // A response from a previous model, key or host must not relabel the active provider.
+    private fun recordResult(sent: SecurePrefsHelper.Configuration, error: String?) {
+        val current = configuration()
+        if (current.baseUrl != sent.baseUrl || current.modelName != sent.modelName || current.apiKey != sent.apiKey) return
+        _errorMessage.value = error
+        _connectionStatus.value = if (error == null) CloudApiConnectionStatus.CONNECTED else CloudApiConnectionStatus.ERROR
+    }
+
+    private fun httpFailure(code: Int): String = when (code) {
+        404 -> "The provider couldn’t find that endpoint or model (404). Check your settings."
+        in 500..599 -> if (code == 504 || code == 503) CloudChatIssue.fromStatus(code).description()
+            else "The cloud provider returned HTTP $code. Try again later."
+        else -> CloudChatIssue.fromStatus(code).description()
+    }
+
+    private fun exceptionIssue(e: Exception) = when (e) {
+        is java.net.SocketTimeoutException -> CloudChatIssue.TIMEOUT
+        is org.json.JSONException -> CloudChatIssue.MALFORMED
+        else -> CloudChatIssue.UNAVAILABLE
     }
 
     override fun close() {
-        _connectionStatus.value = CloudApiConnectionStatus.DISCONNECTED
+        _connectionStatus.value = idleStatus()
         _errorMessage.value = null
         Log.d(TAG, "CloudApiLLMEngine closed")
     }
@@ -490,95 +491,79 @@ class CloudApiLLMEngine private constructor(
         destination: String = baseUrl,
         selectedModel: String = modelName
     ): String? = withContext(Dispatchers.IO) {
-        val key = apiKey
-        if (key.isBlank() || destination.isBlank() || selectedModel.isBlank() ||
-            baseUrl != destination || modelName != selectedModel) {
+        val config = configuration()
+        val key = config.apiKey
+        if (key.isBlank() || !CloudTransport.allowed(destination) || selectedModel.isBlank() ||
+            config.baseUrl != destination || config.modelName != selectedModel) {
             Log.w(TAG, "Cloud API not configured")
             return@withContext null
         }
 
-        try {
-            val startTime = System.currentTimeMillis()
+        val messagesArray = JSONArray()
+        if (systemPrompt.isNotBlank()) {
+            messagesArray.put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemPrompt)
+            })
+        }
+        messagesArray.put(JSONObject().apply {
+            put("role", "user")
+            put("content", userPrompt)
+        })
 
-            val messagesArray = JSONArray()
-            if (systemPrompt.isNotBlank()) {
-                messagesArray.put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", systemPrompt)
+        val body = JSONObject().apply {
+            put("model", selectedModel)
+            put("messages", messagesArray)
+            put("max_tokens", maxTokens)
+            put("temperature", temperature)
+            if (jsonMode) {
+                put("response_format", JSONObject().apply {
+                    put("type", "json_object")
                 })
             }
-            messagesArray.put(JSONObject().apply {
-                put("role", "user")
-                put("content", userPrompt)
-            })
+        }
+        executeChat(config, body, onIssue)
+    }
 
-            val body = JSONObject().apply {
-                put("model", selectedModel)
-                put("messages", messagesArray)
-                put("max_tokens", maxTokens)
-                put("temperature", temperature)
-                if (jsonMode) {
-                    put("response_format", JSONObject().apply {
-                        put("type", "json_object")
-                    })
-                }
-            }
+    private fun executeChat(
+        config: SecurePrefsHelper.Configuration,
+        body: JSONObject,
+        onIssue: ((CloudChatIssue, String?) -> Unit)?
+    ): String? {
+        fun fail(issue: CloudChatIssue, retryAfter: String? = null, message: String = issue.description()): String? {
+            recordResult(config, message)
+            onIssue?.invoke(issue, retryAfter)
+            return null
+        }
 
+        return try {
+            val startTime = System.currentTimeMillis()
             val request = Request.Builder()
-                .url(destination)
-                .addHeader("Authorization", "Bearer $key")
-                .addHeader("Content-Type", "application/json")
+                .url(config.baseUrl)
+                .addHeader("Authorization", "Bearer ${config.apiKey}")
                 .post(body.toString().toRequestBody(jsonMediaType))
                 .build()
-
-            val response = httpClient.newCall(request).execute()
-            val responseBody = response.body?.string() ?: ""
-            val elapsed = System.currentTimeMillis() - startTime
-
-            if (!response.isSuccessful) {
-                Log.e(TAG, "API error in ${elapsed}ms: HTTP ${response.code}")
-
-                onIssue?.invoke(CloudChatIssue.fromStatus(response.code), response.header("Retry-After"))
-                if (response.code == 401 || response.code == 403) {
-                    _connectionStatus.value = CloudApiConnectionStatus.ERROR
-                    _errorMessage.value = "Authentication failed — check your API key"
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.e(TAG, "Cloud API error: HTTP ${response.code}")
+                    return fail(CloudChatIssue.fromStatus(response.code), response.header("Retry-After"),
+                        httpFailure(response.code))
                 }
-                return@withContext null
+                val json = JSONObject(response.body?.string().orEmpty())
+                val content = json.optJSONArray("choices")?.optJSONObject(0)
+                    ?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
+                if (content.isBlank() || content == "null") return fail(CloudChatIssue.EMPTY)
+
+                val usage = json.optJSONObject("usage")
+                val elapsed = System.currentTimeMillis() - startTime
+                Log.d(TAG, "Chat response in ${elapsed}ms (prompt=${usage?.optInt("prompt_tokens", 0)}, completion=${usage?.optInt("completion_tokens", 0)})")
+                recordResult(config, null)
+                content
             }
-
-            val json = JSONObject(responseBody)
-            val choices = json.optJSONArray("choices")
-            val content = choices
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content", "")
-                ?.trim() ?: ""
-
-            val usage = json.optJSONObject("usage")
-            val promptTokens = usage?.optInt("prompt_tokens", 0) ?: 0
-            val completionTokens = usage?.optInt("completion_tokens", 0) ?: 0
-
-            Log.d(TAG, "Cloud API response in ${elapsed}ms (prompt=$promptTokens, completion=$completionTokens)")
-
-            if (content.isBlank() || content == "null") {
-                onIssue?.invoke(CloudChatIssue.EMPTY, null)
-                null
-            } else content
-        } catch (e: java.net.ConnectException) {
-            Log.e(TAG, "Cloud API unreachable", e)
-            _connectionStatus.value = CloudApiConnectionStatus.ERROR
-            _errorMessage.value = "Cannot reach API server"
-            null
-        } catch (e: java.net.SocketTimeoutException) {
-            onIssue?.invoke(CloudChatIssue.TIMEOUT, null)
-            Log.e(TAG, "Cloud API timeout", e)
-            _errorMessage.value = "Request timed out"
-            null
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            if (e is org.json.JSONException) onIssue?.invoke(CloudChatIssue.MALFORMED, null)
             Log.e(TAG, "Cloud API request failed: ${e.javaClass.simpleName}")
-            null
+            fail(exceptionIssue(e))
         }
     }
 
@@ -593,7 +578,7 @@ class CloudApiLLMEngine private constructor(
             val objEnd = jsonString.lastIndexOf('}')
 
             if (objStart == -1 || objEnd <= objStart) {
-                Log.w(TAG, "No JSON object in response: ${jsonString.take(200)}")
+                Log.w(TAG, "No JSON object in response")
                 return null
             }
 
@@ -615,13 +600,13 @@ class CloudApiLLMEngine private constructor(
                 "SCROLL_UP" -> ActionType.SCROLL_UP
                 "FINISH" -> ActionType.FINISH
                 else -> {
-                    Log.w(TAG, "Unknown action: $actionStr")
+                    Log.w(TAG, "Unrecognized action")
                     return null
                 }
             }
 
             if (actionType in listOf(ActionType.CLICK, ActionType.INPUT_TEXT) && elementIndex < 0) {
-                Log.w(TAG, "Invalid element_index ($elementIndex) for $actionStr")
+                Log.w(TAG, "Invalid element_index ($elementIndex)")
                 return null
             }
 
@@ -633,7 +618,7 @@ class CloudApiLLMEngine private constructor(
                 description = "CloudAPI: $actionStr on element[$elementIndex]"
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse response: ${raw.take(300)}", e)
+            Log.e(TAG, "Failed to parse cloud response (${e.javaClass.simpleName})")
             null
         }
     }
