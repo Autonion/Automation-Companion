@@ -1,0 +1,137 @@
+package com.autonion.automationcompanion
+
+import android.os.Build
+import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ActivityScenario
+import com.autonion.automationcompanion.features.system_context_automation.location.LocationSlotsActivity
+import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
+import com.autonion.automationcompanion.features.nlu.IntentClassifier
+import com.autonion.automationcompanion.features.omni_chatbot.OmniChatbotViewModel
+import com.autonion.automationcompanion.features.omni_chatbot.model.ResponseMode
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
+import kotlinx.coroutines.cancel
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.autonion.automationcompanion.features.cross_device_automation.data.*
+import com.autonion.automationcompanion.features.cross_device_automation.domain.*
+import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventReceiver
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.cross_device_automation.networking.NetworkingManager
+import com.autonion.automationcompanion.features.semantic_automation.ml.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Request
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
+
+/** Companion to the loopback-only ANDROID_INTEROP mode of ollama_gateway_test.dart. */
+@RunWith(AndroidJUnit4::class)
+class AgentOllamaInteropTest {
+    @Test fun pairListRecordChatReconnectAndRevoke() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("fixture") == "true" && Build.MODEL.contains("sdk", true))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pin = requireNotNull(args.getString("fingerprint"))
+        val id = "unknown-id"
+        val device = Device(id, "Fixture PC", ipAddress = "127.0.0.1", port = 14546,
+            agentId = id, tlsFingerprint = pin, isSelected = true)
+        val different = device.copy(tlsFingerprint = "0".repeat(64))
+        val bad = AgentTransport.client(different)
+        val badRequest = Request.Builder().url("https://${AgentTransport.host(different.tlsFingerprint!!)}:14546/ollama/api/tags").build()
+        try {
+            bad.newCall(badRequest).execute().use { fail("Wrong certificate was accepted") }
+        } catch (_: javax.net.ssl.SSLException) { /* exact certificate required */ }
+        val auth = DeviceAuthManager(context)
+        check(auth.rememberedDevices().all { it.agentId == id })
+        val repo = InMemoryDeviceRepository()
+        repo.addOrUpdateDevice(device)
+        val network = NetworkingManager(context, repo, object : EventReceiver {
+            override suspend fun onEventReceived(event: RawEvent) = Unit
+        }, auth)
+        val engine = LocalServerLLMEngine.getInstance(context)
+        val prefsSync = context.getSharedPreferences("cross_device_prefs", 0)
+        assumeTrue(!prefsSync.getBoolean("feature_enabled", false))
+        val manager = CrossDeviceAutomationManager.getInstance(context)
+        val old = engine.serverUrl.value
+        val model = engine.selectedModelName.value
+        suspend fun waitUntil(check: suspend () -> Boolean) {
+            withTimeout(25000) { while (!check()) delay(100) }
+        }
+        try {
+            network.start()
+            waitUntil { repo.getDeviceById(id)?.connectionState == ConnectionState.PAIRING }
+            assertTrue(AgentTransport.sessions.value.isEmpty())
+            val code = File(context.filesDir, "tls-test.pin")
+            waitUntil { code.isFile && code.length() == 6L }
+            val otp = code.readText()
+            network.submitPairingPin(id, otp, "0".repeat(64))
+            delay(300)
+            assertTrue(AgentTransport.sessions.value.isEmpty())
+            network.submitPairingPin(id, otp, pin)
+            waitUntil { AgentTransport.sessions.value[id] != null }
+            val access = AgentTransport.sessions.value.getValue(id)
+            assertEquals(pin, auth.trustedPin(id))
+            assertNotEquals(auth.secretForAgent(id), auth.trustedSecret(id, pin))
+            engine.setModel("test:absent")
+            engine.setServerUrl(access.url)
+            engine.initialize()
+            assertTrue("Encrypted discovery", "test:local" in engine.availableModels.value)
+            assertFalse(engine.availableModels.value.any { it.endsWith(":cloud") })
+            assertEquals("test:absent", engine.selectedModelName.value)
+            assertEquals(null, engine.chatWithHistory(listOf(OllamaChatMessage("user", "Unavailable"))))
+            engine.setModel("test:local")
+            assertEquals("Fixture answer", engine.chatSimpleJson("Fixture", "Record", access.url, "test:local"))
+            waitUntil { auth.rememberedDevices().any { it.agentId == id && it.isSelected } }
+            network.stop()
+            assertTrue(AgentTransport.sessions.value.isEmpty())
+            val saved = Request.Builder().url(access.url + "/api/tags").build()
+            try { access.client.newCall(saved).execute().use { fail("Reused a stopped session") } }
+            catch (_: IOException) { }
+            // Model a cold app launch with the toggle persisted, no service and an empty repository.
+            check(!AccessibilityRouter.isServiceConnected())
+            check(prefsSync.edit().putBoolean("feature_enabled", true).commit())
+            ActivityScenario.launch(LocationSlotsActivity::class.java).use {
+                waitUntil { AgentTransport.sessions.value[id] != null &&
+                    engine.connectionStatus.value == ServerConnectionStatus.CONNECTED }
+                val connected = AgentTransport.sessions.value.getValue(id)
+                manager.onAccessibilityDisconnected()
+                CrossDeviceAutomationManager.restoreIfEnabled(context)
+                assertSame(connected, AgentTransport.sessions.value[id])
+            }
+            val prefs = InferencePreferences(context)
+            val previousMode = prefs.mode
+            prefs.mode = InferenceMode.SERVER_LLM
+            val chat = OmniChatbotViewModel(context, IntentClassifier.getInstance(context),
+                CrossDeviceAutomationManager.getInstance(context))
+            try {
+                waitUntil { chat.faqList.value.isNotEmpty() }
+                val question = chat.faqList.value.first().question
+                InstrumentationRegistry.getInstrumentation().runOnMainSync { chat.processPrompt(question) }
+                waitUntil { chat.messages.value.any { !it.isUser && !it.isStreaming } }
+                val reply = chat.messages.value.first { !it.isUser }
+                assertEquals("Fixture answer", reply.text)
+                assertEquals(ResponseMode.OLLAMA_AI, reply.mode)
+                assertNull(reply.actionWidget)
+            } finally {
+                chat.viewModelScope.cancel()
+                prefs.mode = previousMode
+            }
+            waitUntil { !auth.isAgentPaired(id) && AgentTransport.sessions.value.isEmpty() }
+            waitUntil { engine.availableModels.value.isEmpty() && engine.connectionStatus.value == ServerConnectionStatus.DISCONNECTED }
+            assertNull(auth.trustedPin(id))
+        } finally {
+            manager.setFeatureEnabled(false)
+            CrossDeviceAutomationManager.restoreIfEnabled(context)
+            network.stop()
+            auth.unpairAgent(id)
+            engine.setServerUrl(old)
+            engine.setModel(model)
+        }
+        Unit
+    }
+}
