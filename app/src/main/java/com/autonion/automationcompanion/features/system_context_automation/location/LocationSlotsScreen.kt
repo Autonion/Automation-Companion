@@ -62,6 +62,8 @@ fun LocationSlotsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val slots by dao.getSlotsByType("LOCATION").collectAsState(initial = emptyList())
+    val unmonitored by LocationAutomationController.unmonitoredSlotIds.collectAsState()
+    var refreshing by remember { mutableStateOf(false) }
     val grouped = slots.sortedByDescending { it.enabled }.groupBy { if (it.enabled) "Enabled" else "Paused" }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -81,19 +83,22 @@ fun LocationSlotsScreen(
         }
     }
 
-    fun refreshLocationPermission() {
+    fun refreshMonitoring() {
         val granted = PermissionUtils.isLocationPermissionGranted(context)
         val changed = granted != isLocationPermissionGranted
         isLocationPermissionGranted = granted
-        if (changed) {
-            scope.launch {
-                try {
-                    LocationAutomationController.reconcile(context, resetPresence = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("Could not refresh location monitoring: ${e.message ?: "please retry"}")
-                }
+        if (refreshing && !changed) return
+        refreshing = true
+        scope.launch {
+            try {
+                if (changed) LocationAutomationController.reconcile(context, resetPresence = true)
+                else LocationAutomationController.ensureMonitoring(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                snackbarHostState.showSnackbar("Could not refresh location monitoring. Try again.")
+            } finally {
+                refreshing = false
             }
         }
     }
@@ -101,7 +106,7 @@ fun LocationSlotsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                refreshLocationPermission()
+                refreshMonitoring()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -147,6 +152,22 @@ fun LocationSlotsScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
+                    actions = {
+                        if (slots.any { it.enabled }) {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        LocationAutomationController.stopAll(context)
+                                        snackbarHostState.showSnackbar("All location automations paused")
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        snackbarHostState.showSnackbar("Could not pause all location automations. Try again.")
+                                    }
+                                }
+                            }) { Text("Stop all") }
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
                         titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -186,6 +207,13 @@ fun LocationSlotsScreen(
                             }
                         )
                     }
+                } else if (slots.any { it.enabled && it.id in unmonitored }) {
+                    PermissionWarningCard(
+                        title = "Some location triggers are inactive",
+                        description = "Your rules are saved. Check Location, Google Location Accuracy and Google Play services, then retry.",
+                        buttonText = if (refreshing) "Checking…" else "Retry",
+                        onClick = { refreshMonitoring() }
+                    )
                 }
 
                 if (slots.isEmpty()) {
@@ -271,12 +299,12 @@ fun LocationSlotsScreen(
                 val action = pendingPermissionAction
                 pendingPermissionAction = null
                 onRequestLocationPermission {
-                    refreshLocationPermission()
+                    refreshMonitoring()
                     if (isLocationPermissionGranted) action?.invoke()
                 }
             },
             title = "Location Permission Required",
-            description = "Autonion collects location data to enable geofence triggers even when the app is closed or not in use. We do not share your location data.",
+            description = LOCATION_DISCLOSURE,
             icon = Icons.Rounded.LocationOn
         )
     }

@@ -28,7 +28,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.TileToggleFeature
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.location_receiver.TrackingForegroundService
+import com.autonion.automationcompanion.features.system_context_automation.location.helpers.LocationAutomationController
 import com.autonion.automationcompanion.features.system_context_automation.location.isAccessibilityEnabled
 import com.autonion.automationcompanion.ui.components.AuroraBackground
 import kotlinx.coroutines.delay
@@ -57,7 +57,7 @@ fun EnableLocationScreen(
                         onStart = { loading = true },
                         onStop = { loading = false },
                         onSuccess = {
-                            TrackingForegroundService.start(context)
+                            LocationAutomationController.requestReconcile(context)
                             onFinishSuccess()
                         },
                         onFallback = { showAccessibilityDialog = true; onFinishFailure() }

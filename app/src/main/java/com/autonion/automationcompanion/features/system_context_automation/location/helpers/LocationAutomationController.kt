@@ -8,13 +8,14 @@ import android.util.Log
 import com.autonion.automationcompanion.features.system_context_automation.location.data.db.AppDatabase
 import com.autonion.automationcompanion.features.system_context_automation.location.data.models.Slot
 import com.autonion.automationcompanion.features.system_context_automation.location.engine.location_receiver.MidnightResetScheduler
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.location_receiver.TrackingForegroundService
 import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +23,8 @@ import kotlinx.coroutines.sync.withLock
 /** One owner for database mutations, alarms, geofences and the monitoring notification. */
 object LocationAutomationController {
     val mutex = Mutex()
+    private val unregistered = MutableStateFlow<Set<Long>>(emptySet())
+    val unmonitoredSlotIds = unregistered.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
         Log.e("LocationAutomation", "Location lifecycle operation failed", error)
     })
@@ -192,7 +195,7 @@ object LocationAutomationController {
         if (slots.none { it.enabled } || !PermissionUtils.isLocationPermissionGranted(context) ||
             !isLocationEnabled(context)) {
             // Remove status immediately; Play Services cleanup may need a retry.
-            TrackingForegroundService.stop(context)
+            LocationMonitoringNotice.cancel(context)
             dao.resetLocationPresence()
         }
         slots.forEach { slot ->
@@ -200,11 +203,13 @@ object LocationAutomationController {
             else if (rescheduleAll || slot.id == changedSlotId) LocationAlarmScheduler.schedule(context, slot)
         }
         val registered = LocationGeofenceRegistry.synchronize(context, slots, resetPresence)
+        unregistered.value = slots.filter { it.enabled && it.id !in registered &&
+            LocationGeofenceRegistry.validCoordinates(it) && LocationSchedule.nextWindow(it) != null
+        }.mapTo(mutableSetOf()) { it.id }
         AppInitManager.update(context, slots.any { it.enabled } || LocationGeofenceRegistry.hasPendingCleanup(context))
         // Daily evaluation uses occurrence dates; no global midnight restart is required.
         MidnightResetScheduler.cancel(context)
-        if (registered.isEmpty()) TrackingForegroundService.stop(context)
-        else TrackingForegroundService.showMonitoring(context)
+        LocationMonitoringNotice.update(context, registered.size)
     }
 
     fun slotIdForCurrentGeofence(context: Context, requestId: String): Long? =

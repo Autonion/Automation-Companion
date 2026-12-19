@@ -19,6 +19,11 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
 
+internal const val LOCATION_DISCLOSURE =
+    "Autonion collects precise location data to run saved actions when you are inside a chosen area during its scheduled time, even when the app is closed or not in use. " +
+    "The radius you set requires precise location. Background access lets Android detect later crossings. " +
+    "Opening the optional web map sends the coordinates and radius in the form to the map website. You can enter them manually."
+
 class LocationSlotsActivity : ComponentActivity() {
     private val locationPermissions = LocationPermissionFlow(this)
     private val locationSettingsLauncher =
@@ -75,9 +80,13 @@ class LocationSlotsActivity : ComponentActivity() {
     }
     private fun onAddSlotClicked() {
         if (!isAutomationAccessibilityEnabled(this)) {
-            accessibilitySettingsLauncher.launch(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            )
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Use Accessibility for automation?")
+                .setMessage(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue") { _, _ ->
+                    accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }.show()
             return
         }
 
@@ -149,7 +158,7 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
         } else if (showDisclosure) {
             android.app.AlertDialog.Builder(activity)
                 .setTitle("Location Permission Required")
-                .setMessage("Autonion uses precise location to enable geofence triggers, including when the app is closed or not in use. We do not share your location data.")
+                .setMessage(LOCATION_DISCLOSURE)
                 .setPositiveButton("Continue") { _, _ -> requestForeground() }
                 .setNegativeButton("Cancel") { _, _ -> pendingAction = null }
                 .setOnCancelListener { pendingAction = null }

@@ -12,7 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.location_receiver.TrackingForegroundService
+import com.autonion.automationcompanion.features.system_context_automation.location.helpers.LocationAutomationController
 import java.util.concurrent.Executor
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.TileToggleFeature
@@ -130,7 +130,7 @@ class EnableLocationActivity : AppCompatActivity() {
         TileToggleFeature.toggleLocation { success ->
             runOnUiThread {
                 if (success) {
-                    TrackingForegroundService.start(this)
+                    LocationAutomationController.requestReconcile(this)
                     setResult(RESULT_OK)
                 } else {
                     setResult(RESULT_CANCELED)
