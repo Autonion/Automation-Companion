@@ -38,6 +38,7 @@ import com.autonion.automationcompanion.features.semantic_automation.ui.ModelMan
 import com.autonion.automationcompanion.features.system_context_automation.SystemContextMainScreen
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
+import com.autonion.automationcompanion.features.settings.VerificationNotice
 import com.autonion.automationcompanion.ui.onboarding.OnboardingScreen
 import com.autonion.automationcompanion.ui.components.ParentalBlockScreen
 import androidx.compose.runtime.collectAsState
@@ -80,7 +81,14 @@ fun AppNavHost() {
     }
     val currentRoute = navBackStackEntry?.destination?.route ?: startDest
     AppTheme {
-        AppNavigationContent(navController, currentRoute, startDest)
+        val ageRepo = remember(context) { AgeSignalsRepository.getInstance(context) }
+        val ageState by ageRepo.ageSignalState.collectAsState()
+        if (ageState.restricted) {
+            ParentalBlockScreen(ageState, ageRepo)
+        } else {
+            AppNavigationContent(navController, currentRoute, startDest)
+            VerificationNotice(ageState)
+        }
     }
 }
 
@@ -125,15 +133,6 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // ── Age Signals: check for parental block (Texas SB 2420) ──
-    val ageRepo = remember { AgeSignalsRepository.getInstance(context) }
-    val ageState by ageRepo.ageSignalState.collectAsState()
-
-    if (ageRepo.isParentallyBlocked()) {
-        ParentalBlockScreen()
-        return
     }
 
     // ── Wrap everything in OmniChatbot scaffold ──

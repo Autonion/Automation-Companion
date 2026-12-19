@@ -166,7 +166,7 @@ fun SettingsDropdownMenu(
 
         SettingsDropdownItem(
             title = "Age & Compliance",
-            subtitle = "Policies & data safety",
+            subtitle = "Google Play age sharing and approval",
             icon = Icons.Outlined.Policy,
             accentColor = Color(0xFF00C853),
             onClick = {

@@ -1,7 +1,10 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
 package com.autonion.automationcompanion.features.settings
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,240 +14,165 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import com.autonion.automationcompanion.core.age_signals.AgeCheck
 import com.autonion.automationcompanion.core.age_signals.AgeRangeSource
 import com.autonion.automationcompanion.core.age_signals.AgeSignalResult
+import com.autonion.automationcompanion.core.age_signals.AgeSignalResult.Reason
+import com.autonion.automationcompanion.core.age_signals.AgeSignalState
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
-import com.autonion.automationcompanion.core.age_signals.AgeSharingStatus
-import com.autonion.automationcompanion.core.age_signals.SignificantChangeStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import com.autonion.automationcompanion.core.age_signals.ChangeApproval
 
-/**
- * Informational settings screen showing the current age verification status.
- *
- * Purely for transparency — no blocking logic here. Shows the user what
- * age signals (if any) have been received from Google Play, the
- * verification method, and a legal disclaimer about data usage.
- */
+internal fun openPlayStore(context: Context) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, "market://details?id=${context.packageName}".toUri())
+            .setPackage("com.android.vending"))
+    } catch (_: RuntimeException) {
+        Toast.makeText(context, "Open Google Play on this device to continue.", Toast.LENGTH_LONG).show()
+    }
+}
+
+/** A verification request comes from Play. It is separate from a parental restriction. */
 @Composable
-fun AgeComplianceScreen(
-    onBack: () -> Unit
-) {
+internal fun VerificationNotice(state: AgeSignalState) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val ageRepo = remember { AgeSignalsRepository.getInstance(context) }
-    val ageState by ageRepo.ageSignalState.collectAsState()
-    var isRefreshing by remember { mutableStateOf(false) }
+    var dismissed by rememberSaveable { mutableStateOf(false) }
+    if (state.result != AgeSignalResult.VerificationRequired || dismissed) return
+    AlertDialog(
+        onDismissRequest = { dismissed = true },
+        title = { Text("Verify your age in Google Play") },
+        text = { Text("Google Play needs you to verify your age or set up supervision. Return here after you finish, or check again later in Age & Compliance.") },
+        confirmButton = {
+            TextButton(onClick = { dismissed = true; openPlayStore(context) }) { Text("Open Google Play") }
+        },
+        dismissButton = { TextButton(onClick = { dismissed = true }) { Text("Later") } }
+    )
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgeComplianceScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current as? ComponentActivity
+    val repo = remember(context) { AgeSignalsRepository.getInstance(context) }
+    val state by repo.ageSignalState.collectAsState()
+    AgeComplianceContent(state, onBack) { reason -> activity?.let { repo.check(it, reason) } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AgeComplianceContent(state: AgeSignalState, onBack: () -> Unit, check: (AgeCheck) -> Unit) {
+    val context = LocalContext.current
+    val result = state.result
+    val (title, message) = statusText(result)
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Age & Compliance") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            isRefreshing = true
-                            scope.launch(Dispatchers.IO) {
-                                ageRepo.fetchAgeSignals(context)
-                                isRefreshing = false
-                            }
-                        },
-                        enabled = !isRefreshing
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
         }
     ) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Status Card
-            StatusBanner(ageState)
-
-            // Details Section
-            when (ageState) {
-                is AgeSignalResult.Available -> {
-                    val result = ageState as AgeSignalResult.Available
-                    DetailCard(title = "Age Verification Details") {
-                        DetailRow(
-                            icon = Icons.Default.Info,
-                            label = "Age Range",
-                            value = formatAgeRange(result.ageLower, result.ageUpper)
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        DetailRow(
-                            icon = Icons.Default.Lock,
-                            label = "Verification Source",
-                            value = formatAgeSource(result.ageRangeSource)
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        DetailRow(
-                            icon = Icons.Default.Share,
-                            label = "Sharing Status",
-                            value = formatSharingStatus(result.ageSharingStatus)
-                        )
-                    }
-                }
-                is AgeSignalResult.Unavailable -> {
-                    DetailCard(title = "Status") {
-                        Text(
-                            "Age verification is not required in your region. " +
-                                    "This feature is currently active only in jurisdictions " +
-                                    "with age verification laws (e.g., Texas, Brazil).",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 22.sp
-                            )
-                        )
-                    }
-                }
-                is AgeSignalResult.Error -> {
-                    DetailCard(title = "Status") {
-                        Text(
-                            "Unable to retrieve age verification data. " +
-                                    "This may be because the service is not available in your region " +
-                                    "or there was a temporary issue. Tap the refresh button to try again.",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 22.sp
-                            )
-                        )
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(message, style = MaterialTheme.typography.bodyMedium)
+                    if (state.refreshing) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        if (result == AgeSignalResult.VerificationRequired) {
+                            Button(onClick = { openPlayStore(context) }) { Text("Open Google Play") }
+                        }
+                        if (result == AgeSignalResult.Optional || result == AgeSignalResult.NotShared ||
+                            (result is AgeSignalResult.Shared && !result.mandatory)
+                        ) {
+                            Button(onClick = { check(AgeCheck.REQUEST_SHARING) }) {
+                                Text("Check sharing with Google Play")
+                            }
+                        } else {
+                            OutlinedButton(onClick = { check(AgeCheck.RETRY) }) { Text("Check again") }
+                        }
                     }
                 }
             }
-
-            // Legal Notice
-            DetailCard(title = "Data Usage Notice") {
+            if (result is AgeSignalResult.Shared) {
+                DetailCard("Google Play details") {
+                    DetailRow(Icons.Default.Info, "Age range", formatAgeRange(result.lower, result.upper))
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    DetailRow(Icons.Default.Lock, "Age information source", when (result.source) {
+                        AgeRangeSource.TIER_A -> "Provided to Google"
+                        AgeRangeSource.TIER_B -> "Managed by a parent or guardian"
+                        AgeRangeSource.TIER_C -> "Assessed by Google"
+                        AgeRangeSource.TIER_D -> "Verified by Google"
+                        null -> "Not provided"
+                    })
+                    result.change?.let {
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        DetailRow(Icons.Default.FamilyRestroom, "Parental approval for app changes", when (it) {
+                            ChangeApproval.APPROVED -> "Approved"
+                            ChangeApproval.PENDING -> "Waiting for approval"
+                            ChangeApproval.DECLINED -> "Declined"
+                        })
+                    }
+                }
+            }
+            DetailCard("How Autonion uses this information") {
                 Text(
-                    "Age verification data is provided by Google Play and is used " +
-                            "solely to comply with applicable age verification laws. " +
-                            "This data is not used for advertising, analytics, profiling, " +
-                            "or any purpose other than providing age-appropriate experiences " +
-                            "as required by law.",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        lineHeight = 20.sp
-                    )
+                    "Google Play decides which sharing rules apply. Autonion uses the result for age-related protections and parental approvals. It doesn’t save age ranges or installation IDs to disk. If a parent declines an app change, Autonion keeps the time of that decision for up to 24 hours in case Play is unavailable.",
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
-
-            // About Section
-            DetailCard(title = "About Age Verification") {
-                Text(
-                    "Some jurisdictions (such as Texas under SB 2420 and Brazil) " +
-                            "require app stores to verify users' ages. Google Play handles " +
-                            "this verification process and shares age-range signals with app " +
-                            "developers to help comply with these laws. If you're not in a " +
-                            "regulated region, no age data is collected or used.",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        lineHeight = 20.sp
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
 
-@Composable
-private fun StatusBanner(ageState: AgeSignalResult) {
-    val isDark = isSystemInDarkTheme()
-    val (icon, title, subtitle, containerColor) = when (ageState) {
-        is AgeSignalResult.Available -> {
-            if (ageState.significantChangeStatus == SignificantChangeStatus.DECLINED) {
-                StatusInfo(
-                    Icons.Default.Block,
-                    "Access Restricted",
-                    "Parental controls are blocking this app",
-                    if (isDark) Color(0xFF5A1A1A) else Color(0xFFFFEBEE)
-                )
-            } else {
-                StatusInfo(
-                    Icons.Default.CheckCircle,
-                    "Verified",
-                    "Age verification is active for your region",
-                    if (isDark) Color(0xFF1A3A1A) else Color(0xFFE8F5E9)
-                )
-            }
-        }
-        is AgeSignalResult.Unavailable -> StatusInfo(
-            Icons.Default.Info,
-            "Not Applicable",
-            "Age verification is not required in your region",
-            if (isDark) Color(0xFF1A2A3A) else Color(0xFFE1F5FE)
-        )
-        is AgeSignalResult.Error -> StatusInfo(
-            Icons.Default.Warning,
-            "Unavailable",
-            "Could not retrieve age verification status",
-            if (isDark) Color(0xFF3A3A1A) else Color(0xFFFFF8E1)
-        )
+internal fun statusText(result: AgeSignalResult): Pair<String, String> = when (result) {
+    AgeSignalResult.NotChecked -> "Checking with Google Play" to "Checking which age sharing rules apply."
+    AgeSignalResult.Optional -> "Sharing is optional" to
+        "You can use Autonion without sharing your age range. If you check sharing, Google Play may ask for permission."
+    AgeSignalResult.NotShared -> "Age range not shared" to
+        "Google Play hasn’t shared an age range. You can continue using Autonion. Checking again may open a Google Play prompt."
+    AgeSignalResult.VerificationRequired -> "Verification required" to
+        "Open Google Play to verify your age or set up supervision. Return here to check again."
+    is AgeSignalResult.Shared -> "Age sharing active" to
+        if (result.mandatory) "Google Play requires age sharing for this account."
+        else "Google Play allows optional sharing for this account. You can manage sharing in Google Play."
+    is AgeSignalResult.Unavailable -> "Age check unavailable" to when (result.reason) {
+        Reason.DEVICE_UNSUPPORTED -> "Google Play doesn’t support age checks on this device."
+        Reason.NOT_PLAY_INSTALL -> "Age checks are available for installations managed by Google Play."
+        Reason.PLAY_UNAVAILABLE -> "Check that the Play Store is enabled and up to date."
+        Reason.SERVICES_UNAVAILABLE -> "Check that Google Play services is enabled and up to date."
+        Reason.UPDATE_APP -> "Check for an Autonion update in Google Play."
+        Reason.NETWORK -> "Check your internet connection and try again."
+        Reason.TEMPORARY -> "Google Play couldn’t complete the check. Try again later."
     }
+}
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor)
-    ) {
-        Row(
-            modifier = Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(32.dp)
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-            Column {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    )
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                )
-            }
-        }
-    }
+internal fun formatAgeRange(lower: Int?, upper: Int?): String = when {
+    lower == null || lower < 0 -> "Not provided"
+    upper == null -> "$lower+"
+    upper < lower -> "Not provided"
+    upper == lower -> "$lower"
+    else -> "$lower–$upper"
 }
 
 @Composable
@@ -304,40 +232,5 @@ private fun DetailRow(
                 )
             )
         }
-    }
-}
-
-private data class StatusInfo(
-    val icon: ImageVector,
-    val title: String,
-    val subtitle: String,
-    val containerColor: Color
-)
-
-private fun formatAgeRange(lower: Int, upper: Int): String {
-    return when {
-        lower == 0 && upper == 0 -> "Not available"
-        lower == upper -> "$lower years old"
-        upper >= 100 -> "$lower+"
-        else -> "$lower – $upper years old"
-    }
-}
-
-private fun formatAgeSource(source: AgeRangeSource): String {
-    return when (source) {
-        AgeRangeSource.VERIFIED -> "Verified (Government ID)"
-        AgeRangeSource.SUPERVISED -> "Supervised (Family Link)"
-        AgeRangeSource.ACCOUNT_SIGNALS -> "Google Account Signals"
-        AgeRangeSource.SELF_DECLARED -> "Self-declared"
-        AgeRangeSource.UNKNOWN -> "Unknown"
-    }
-}
-
-private fun formatSharingStatus(status: AgeSharingStatus): String {
-    return when (status) {
-        AgeSharingStatus.SHARED -> "Shared with app"
-        AgeSharingStatus.NOT_SHARED -> "Declined by user or parent"
-        AgeSharingStatus.VERIFICATION_REQUIRED -> "Pending verification in Play Store"
-        AgeSharingStatus.UNSPECIFIED -> "Not applicable"
     }
 }

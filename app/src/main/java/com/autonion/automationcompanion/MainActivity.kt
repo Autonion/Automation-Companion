@@ -1,12 +1,15 @@
 package com.autonion.automationcompanion
 
 import android.os.Bundle
+import com.autonion.automationcompanion.core.age_signals.AgeCheck
+import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
 import androidx.activity.ComponentActivity
 import com.autonion.automationcompanion.ui.AppNavHost
 import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
-import com.autonion.automationcompanion.features.system_context_automation.battery.engine.BatteryServiceManager
 import com.autonion.automationcompanion.core.update.InAppUpdateManager
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,14 +50,16 @@ class MainActivity : ComponentActivity() {
             com.autonion.automationcompanion.features.semantic_automation.core.ExtensionBridgeServer.getInstance(this@MainActivity)
         }
 
-        // Fetch age signals for compliance (Texas SB 2420, Brazil, etc.) — non-blocking
-        // v0.0.4: Two-step flow — request access (triggers Play prompt) then fetch signals
-        lifecycleScope.launch(Dispatchers.Main) {
-            com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
-                .getInstance(this@MainActivity)
-                .requestAndFetchAgeSignals(this@MainActivity)
-        }
+        val ageSignals = AgeSignalsRepository.getInstance(this)
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                ageSignals.check(this@MainActivity, AgeCheck.FOREGROUND)
+            }
 
+            override fun onStop(owner: LifecycleOwner) {
+                if (!isChangingConfigurations) ageSignals.forgetDetails()
+            }
+        })
         setEdgeToEdgeContent { AppNavHost() }
 
         // ── Check for updates after UI is ready ──
