@@ -135,7 +135,6 @@ class TaskDecomposer {
                     SubGoal(stepNumber = i + 1, description = desc.trim())
                 }
                 Log.d(TAG, "Tier 1 (Regex): Decomposed into ${subGoals.size} sub-goals")
-                subGoals.forEach { Log.d(TAG, "  Step ${it.stepNumber}: ${it.description}") }
                 return subGoals
             }
             Log.d(TAG, "Tier 1: Split found ${regexResult.size} fragments, but not all have action verbs")
@@ -148,7 +147,6 @@ class TaskDecomposer {
                 SubGoal(stepNumber = i + 1, description = desc.trim())
             }
             Log.d(TAG, "Tier 2 (Verb Boundaries): Decomposed into ${subGoals.size} sub-goals")
-            subGoals.forEach { Log.d(TAG, "  Step ${it.stepNumber}: ${it.description}") }
             return subGoals
         }
 
@@ -169,7 +167,6 @@ class TaskDecomposer {
             val llmResult = decomposeWithLLM(command, provider, conversationContext)
             if (llmResult != null && llmResult.size > 1) {
                 Log.d(TAG, "Tier 3 (LLM): Decomposed into ${llmResult.size} sub-goals")
-                llmResult.forEach { Log.d(TAG, "  Step ${it.stepNumber}: ${it.description}") }
                 return llmResult
             }
         }
@@ -266,7 +263,7 @@ class TaskDecomposer {
         return try {
             parseLLMDecomposition(responseJson)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse LLM decomposition: $responseJson", e)
+            Log.e(TAG, "Could not parse decomposition (${e.javaClass.simpleName})")
             null
         }
     }

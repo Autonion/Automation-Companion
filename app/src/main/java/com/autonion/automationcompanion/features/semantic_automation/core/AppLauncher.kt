@@ -201,7 +201,7 @@ object AppLauncher {
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
-            Log.d(TAG, "Launched system action for task='$task', query='$query'")
+            Log.d(TAG, "Launched system action")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch system action", e)
@@ -429,7 +429,7 @@ object AppLauncher {
                     android.util.Base64.NO_WRAP
                 )
                 validUrl = "$validUrl#__autonion__=$base64"
-                Log.d(TAG, "Appended Autonion command hash: cmd=${command["cmd"]}")
+                Log.d(TAG, "Appended browser command")
             }
 
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validUrl)).apply {
@@ -441,17 +441,17 @@ object AppLauncher {
             if (isPackageInstalled(context, "com.kiwibrowser.browser")) {
                 intent.setPackage("com.kiwibrowser.browser")
                 context.startActivity(intent)
-                Log.d(TAG, "Launched Kiwi Browser with URL: $validUrl")
+                Log.d(TAG, "Launched Kiwi Browser")
                 return true
             } else if (isPackageInstalled(context, "com.lemurbrowser.exts")) {
                 intent.setPackage("com.lemurbrowser.exts")
                 context.startActivity(intent)
-                Log.d(TAG, "Launched Lemur Browser with URL: $validUrl")
+                Log.d(TAG, "Launched Lemur Browser")
                 return true
             } else if (isPackageInstalled(context, "org.mozilla.fenix")) {
                 intent.setPackage("org.mozilla.fenix")
                 context.startActivity(intent)
-                Log.d(TAG, "Launched Firefox Nightly Browser with URL: $validUrl")
+                Log.d(TAG, "Launched Firefox Nightly")
                 return true
             }
 
@@ -462,18 +462,18 @@ object AppLauncher {
             if (resolveInfo != null && resolveInfo.activityInfo.packageName != "android") {
                 intent.setPackage(resolveInfo.activityInfo.packageName)
                 context.startActivity(intent)
-                Log.d(TAG, "Launched browser (${resolveInfo.activityInfo.packageName}) with URL: $validUrl")
+                Log.d(TAG, "Launched browser")
             } else {
                 val chooser = Intent.createChooser(intent, "Choose browser for Automation").apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
                 context.startActivity(chooser)
-                Log.d(TAG, "Launched browser chooser with URL: $validUrl")
+                Log.d(TAG, "Launched browser chooser")
             }
             
             true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch browser URL: $url", e)
+            Log.e(TAG, "Browser launch failed (${e.javaClass.simpleName})")
             false
         }
     }

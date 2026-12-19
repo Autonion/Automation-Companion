@@ -102,7 +102,7 @@ class GoalParser(private val context: Context) {
      */
     suspend fun parse(rawCommand: String, llmEngine: LocalServerLLMEngine, conversationContext: String? = null): SemanticGoal? {
         val command = rawCommand.trim()
-        Log.d(TAG, "Parsing with semantic engine: \"$command\"")
+        Log.d(TAG, "Parsing with server model")
 
         // All intent parsing is handled by the LLM. If the parsed goal is
         // missing info (e.g. which app), the engine's generic clarification
@@ -144,7 +144,7 @@ class GoalParser(private val context: Context) {
      */
     suspend fun parse(rawCommand: String, cloudEngine: CloudApiLLMEngine, conversationContext: String? = null): SemanticGoal? {
         val command = rawCommand.trim()
-        Log.d(TAG, "Parsing with Cloud API engine: \"$command\"")
+        Log.d(TAG, "Parsing with cloud model")
 
         if (cloudEngine.connectionStatus.value != CloudApiConnectionStatus.CONNECTED) {
             if (cloudEngine.isConfigured) {
@@ -191,7 +191,7 @@ class GoalParser(private val context: Context) {
      */
     suspend fun parse(rawCommand: String, slmEngine: OnDeviceSLMEngine, conversationContext: String? = null): SemanticGoal? {
         val command = rawCommand.trim()
-        Log.d(TAG, "Parsing with On-Device SLM engine: \"$command\"")
+        Log.d(TAG, "Parsing with on-device model")
 
         // Compact prompt optimized for on-device SLMs — keeps token count low
         val compactPrompt = buildString {
@@ -256,10 +256,10 @@ class GoalParser(private val context: Context) {
                 confidence = confidence
             )
 
-            Log.d(TAG, "Parsed → task=${goal.task}, app=${goal.targetApp}, domain=${goal.domain}, query=${goal.query}, confidence=${goal.confidence}")
+            Log.d(TAG, "Parsed goal (confidence=${goal.confidence})")
             goal
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse response: $responseJson", e)
+            Log.e(TAG, "Failed to parse response (${e.javaClass.simpleName})")
             null
         }
     }

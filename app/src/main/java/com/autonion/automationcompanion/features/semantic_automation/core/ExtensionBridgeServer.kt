@@ -189,7 +189,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
     }
 
     override fun onMessage(conn: WebSocket, message: String) {
-        Log.d(TAG, "Received: ${message.take(300)}")
+        Log.d(TAG, "Received extension message (${message.length} chars)")
         try {
             val json = JSONObject(message)
             val type = json.optString("type")
@@ -226,7 +226,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
 
                 // ── Content script log ───────────────────────
                 "content_log" -> {
-                    Log.d(TAG, "Extension log: ${json.optString("message")}")
+                    Log.d(TAG, "Extension diagnostic received")
                 }
 
                 else -> {
@@ -234,7 +234,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse message from extension", e)
+            Log.e(TAG, "Could not parse extension message (${e.javaClass.simpleName})")
         }
     }
 
@@ -256,7 +256,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
         val reason = json.optString("reason", "unknown")
         val pageUrl = json.optJSONObject("page")?.optString("url", "") ?: ""
         val pageTitle = json.optJSONObject("page")?.optString("title", "") ?: ""
-        Log.d(TAG, "DOM snapshot received: $nodeCount nodes, reason=$reason, url=${pageUrl.take(80)}")
+        Log.d(TAG, "DOM snapshot received ($nodeCount nodes)")
 
         _latestDomSnapshot.value = json
 
@@ -470,7 +470,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
 
         try {
             conn.send(msg.toString())
-            Log.d(TAG, "Sent execute_prompt to extension: $prompt (tx=${txId.take(8)})")
+            Log.d(TAG, "Sent execute_prompt to extension (tx=${txId.take(8)})")
             return deferred.await()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send message", e)

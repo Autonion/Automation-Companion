@@ -169,7 +169,7 @@ class GGUFInferenceEngine(
 
         val rawResponse = responseBuilder.toString()
         val elapsed = System.currentTimeMillis() - startTime
-        Log.d(TAG, "GGUF response in ${elapsed}ms: ${rawResponse.take(300)}")
+        Log.d(TAG, "GGUF response in ${elapsed}ms (${rawResponse.length} chars)")
 
         parseJsonResponse(rawResponse)
     }
@@ -310,7 +310,7 @@ class GGUFInferenceEngine(
                 "SCROLL_UP" -> ActionType.SCROLL_UP
                 "FINISH" -> ActionType.FINISH
                 else -> {
-                    Log.w(TAG, "Unknown action: $actionStr, defaulting to CLICK")
+                    Log.w(TAG, "Unrecognized action, defaulting to CLICK")
                     ActionType.CLICK
                 }
             }
@@ -323,7 +323,7 @@ class GGUFInferenceEngine(
                 description = "GGUF: $actionStr on element[$elementIndex]"
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse GGUF response", e)
+            Log.e(TAG, "Failed to parse GGUF response (${e.javaClass.simpleName})")
             null
         }
     }
