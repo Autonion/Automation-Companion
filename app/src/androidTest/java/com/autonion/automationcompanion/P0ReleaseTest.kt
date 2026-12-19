@@ -136,7 +136,7 @@ class P0ReleaseTest {
         assertEquals(base, service.serviceInfo.eventTypes)
         ActivityScenario.launch(LocationSlotsActivity::class.java).use { scenario ->
             try {
-                scenario.onActivity { HardwareButtonMapper.activate(it, emptyMap()) }
+                scenario.onActivity { check(startTestRemote(it)) }
                 withTimeout(6000) { while (service.serviceInfo.flags and keyFlag == 0) delay(100) }
             } finally {
                 inst.runOnMainSync { HardwareButtonMapper.deactivate() }

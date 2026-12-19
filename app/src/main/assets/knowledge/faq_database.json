@@ -1746,8 +1746,20 @@
     ]
   },
   {
+    "question": "Why did only some of my volume changes work?",
+    "answer": "Android can restrict volume changes in the background, including when the screen is off. The device or audio output may also have a different volume range. Check Automation Debugger for the requested and observed levels.\n\nIf notifications are enabled, a warning may offer Review levels for five minutes. Open it and tap Apply now to retry only the listed levels while Autonion is visible. The other automation actions will not run again. If a control is unavailable or outside the supported range, adjust the saved action or use Android’s sound settings.",
+    "tags": [
+      "volume",
+      "alarm volume",
+      "ring volume",
+      "media volume",
+      "review levels",
+      "android 17"
+    ]
+  },
+  {
     "question": "What is Hardware Remote and how do I use it?",
-    "answer": "Hardware Remote lets you use your phone's physical volume buttons as a wireless remote control for your PC.\n\n**How to use it:**\n1. Connect to your Desktop Agent (via Cross-Device Automation).\n2. Tap the remote icon (🎮) in the Cross-Device top bar.\n3. Configure your mappings:\n   - **Volume Up**: Map single tap, double tap, and long press to different desktop keys\n   - **Volume Down**: Same — single tap, double tap, and long press\n4. Available keys: Enter, Space, Up/Down/Left/Right Arrow, Escape, Backspace\n5. Tap 'Start Remote' to activate.\n\n**Key features:**\n- Works with the phone screen off (runs as a foreground service)\n- Each volume button supports 3 gestures = up to 6 different desktop key actions\n- Perfect for presentations (next/previous slide), media control, or hands-free navigation\n- Mappings are saved and persist across sessions\n\nTo stop, tap 'Stop Remote' in the Hardware Remote sheet or dismiss the persistent notification.",
+    "answer": "Hardware Remote maps a phone’s volume buttons to desktop keys. Connect to an unlocked Desktop Agent, enable Autonion Accessibility, then open the remote icon in Cross-Device Automation. Map a single tap, double tap or long press to Enter, Space, an arrow key, Escape or Backspace. Select Start Remote.\n\nFor screen-off use, assign a single tap and enable Screen-off controls before starting. This plays a silent audio stream while the remote is active. Media volume changes from other apps can also trigger a mapped key. Turn the switch off before starting to use the remote without silent audio. Keep the screen on for double taps and long presses.\n\nUse Stop in the notification or Stop Remote in the app. If the desktop disconnects, reconnect and start the remote again. Your mappings are saved.\n\nIf it disconnects while the screen is off, check Autonion’s battery settings. On Realme, open App info → Battery usage → Allow background activity. This may increase battery use.",
     "tags": [
       "hardware remote",
       "volume buttons",

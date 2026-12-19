@@ -1,6 +1,14 @@
 package com.autonion.automationcompanion.features.cross_device_automation.presentation
 
+import android.app.ActivityManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,6 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.autonion.automationcompanion.features.cross_device_automation.engine.DesktopAction
 import com.autonion.automationcompanion.features.cross_device_automation.engine.GestureType
 import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
@@ -31,7 +41,10 @@ fun HardwareRemoteSheet(
 ) {
     val context = LocalContext.current
     val isActive by HardwareButtonMapper.isActive.collectAsState()
+    val isStarting by HardwareButtonMapper.isStarting.collectAsState()
+    val lastStopReason by HardwareButtonMapper.lastStopReason.collectAsState()
 
+    var screenOff by remember { mutableStateOf(HardwareButtonMapper.screenOffEnabled(context)) }
     var showDropdownFor by remember { mutableStateOf<Pair<Int, GestureType>?>(null) }
     
     // Default or existing mappings
@@ -85,7 +98,7 @@ fun HardwareRemoteSheet(
             }
 
             Text(
-                text = "Map your physical volume buttons to send keyboard commands to your PC. Works even when the screen is off.",
+                text = "Map your volume buttons to keyboard shortcuts on connected desktops.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -94,26 +107,49 @@ fun HardwareRemoteSheet(
 
             // Volume Up Mappings
             Text("Volume Up", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-            MappingRow("Single Tap", KeyEvent.KEYCODE_VOLUME_UP, GestureType.SINGLE_TAP, mappings, availableKeys) { showDropdownFor = it }
-            MappingRow("Double Tap", KeyEvent.KEYCODE_VOLUME_UP, GestureType.DOUBLE_TAP, mappings, availableKeys) { showDropdownFor = it }
-            MappingRow("Long Press", KeyEvent.KEYCODE_VOLUME_UP, GestureType.LONG_PRESS, mappings, availableKeys) { showDropdownFor = it }
+            MappingRow("Single Tap", KeyEvent.KEYCODE_VOLUME_UP, GestureType.SINGLE_TAP, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
+            MappingRow("Double Tap", KeyEvent.KEYCODE_VOLUME_UP, GestureType.DOUBLE_TAP, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
+            MappingRow("Long Press", KeyEvent.KEYCODE_VOLUME_UP, GestureType.LONG_PRESS, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             // Volume Down Mappings
             Text("Volume Down", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-            MappingRow("Single Tap", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.SINGLE_TAP, mappings, availableKeys) { showDropdownFor = it }
-            MappingRow("Double Tap", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.DOUBLE_TAP, mappings, availableKeys) { showDropdownFor = it }
-            MappingRow("Long Press", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.LONG_PRESS, mappings, availableKeys) { showDropdownFor = it }
+            MappingRow("Single Tap", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.SINGLE_TAP, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
+            MappingRow("Double Tap", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.DOUBLE_TAP, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
+            MappingRow("Long Press", KeyEvent.KEYCODE_VOLUME_DOWN, GestureType.LONG_PRESS, mappings, enabled = !isActive && !isStarting) { showDropdownFor = it }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            val hasSingleTap = mappings.keys.any { it.second == GestureType.SINGLE_TAP }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Screen-off controls", modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium)
+                    Switch(
+                        checked = hasSingleTap && screenOff,
+                        enabled = hasSingleTap && !isStarting && !isActive,
+                        onCheckedChange = { screenOff = it }
+                    )
+                }
+                Text(
+                    when {
+                        !hasSingleTap -> "Map a single tap to use the remote with the screen off."
+                        screenOff -> "Start Remote plays silent audio until Stop or disconnect. With the screen off, media volume changes can trigger single taps, including changes from other apps."
+                        else -> "Use volume buttons while the screen is on. Silent audio stays off."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
+            lastStopReason?.let { reason ->
+                Text(reason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
             Button(
+                enabled = isActive || isStarting || mappings.isNotEmpty(),
                 onClick = {
-                    if (isActive) {
+                    if (isActive || isStarting) {
                         HardwareButtonMapper.deactivate()
                     } else {
-                        HardwareButtonMapper.activate(context, mappings.toMap())
+                        HardwareButtonMapper.activate(context, mappings.toMap(), screenOff)
                     }
                 },
                 modifier = Modifier
@@ -125,10 +161,13 @@ fun HardwareRemoteSheet(
                 )
             ) {
                 Text(
-                    text = if (isActive) "Stop Remote" else "Start Remote",
+                    text = if (isActive) "Stop Remote" else if (isStarting) "Cancel" else "Start Remote",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+            if (hasSingleTap && screenOff && !isStarting && !isActive) {
+                ScreenOffBatteryHelp()
             }
         }
 
@@ -160,12 +199,43 @@ fun HardwareRemoteSheet(
 }
 
 @Composable
+private fun ScreenOffBatteryHelp() {
+    val context = LocalContext.current
+    var showHelp by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val power = context.getSystemService(PowerManager::class.java)
+        val restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+        showHelp = restricted || !power.isIgnoringBatteryOptimizations(context.packageName)
+    }
+    if (!showHelp) return
+
+    val realme = Build.BRAND.equals("realme", ignoreCase = true)
+    Column {
+        Text(
+            if (realme) "If the remote disconnects while locked, open Battery usage and choose Allow background activity for Autonion. This can use more battery."
+            else "If the remote disconnects while locked, check Autonion’s battery settings. Allowing background activity can use more battery.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(onClick = {
+            try {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "Open Settings → Apps → Autonion → Battery.", Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Open app settings") }
+    }
+}
+
+@Composable
 fun MappingRow(
     label: String,
     keyCode: Int,
     gesture: GestureType,
     mappings: MutableMap<Pair<Int, GestureType>, DesktopAction>,
-    availableKeys: List<String>,
+    enabled: Boolean,
     onSelectClicked: (Pair<Int, GestureType>) -> Unit
 ) {
     val currentMapping = mappings[Pair(keyCode, gesture)]
@@ -174,7 +244,7 @@ fun MappingRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
-            .clickable { onSelectClicked(Pair(keyCode, gesture)) }
+            .clickable(enabled = enabled) { onSelectClicked(Pair(keyCode, gesture)) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -186,7 +256,7 @@ fun MappingRow(
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (currentMapping != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
             )
-            Icon(Icons.Default.ArrowDropDown, contentDescription = "Select", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (enabled) Icon(Icons.Default.ArrowDropDown, contentDescription = "Select", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

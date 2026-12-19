@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.cross_device_automation.networking
 
+import com.autonion.automationcompanion.features.cross_device_automation.engine.RemoteTarget
 import android.content.Context
 import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
@@ -57,7 +58,8 @@ class NetworkingManager(
     private val retryJobs = mutableMapOf<String, Job>()
     private val retryCounts = mutableMapOf<String, Int>()
     private val blockedDevices = mutableSetOf<String>()
-    private val activeConnections = ConcurrentHashMap<String, WebSocket>()
+    private data class Connection(val socket: WebSocket, val serviceOnly: Boolean)
+    private val activeConnections = ConcurrentHashMap<String, Connection>()
     private val gson = Gson()
     private var collectionJob: Job? = null
     @Volatile private var enabled = false
@@ -258,10 +260,11 @@ class NetworkingManager(
         AgentTransport.update(attempt.device, null)
         if (endpoints[attempt.endpoint] === attempt) endpoints.remove(attempt.endpoint)
         attempt.timeout?.cancel()
-        attempt.socket?.let { activeConnections.remove(id, it) }
+        activeConnections[id]?.takeIf { it.socket === attempt.socket }?.let { activeConnections.remove(id, it) }
         attempt.socket?.cancel()
-        setState(id, ConnectionState.DISCONNECTED)
+        // Stop dependent sessions before waiting on the repository to persist the disconnect.
         if (attempt.authenticated) listener?.onDeviceDisconnected(id)
+        setState(id, ConnectionState.DISCONNECTED)
         Log.d(TAG, "Disconnected ${attempt.device.name}: $reason")
         if (retry) scheduleReconnect(id)
     }
@@ -320,12 +323,37 @@ class NetworkingManager(
 
     fun sendCommand(deviceId: String, command: Any): Boolean {
         if (!enabled) return false
-        val socket = activeConnections[deviceId] ?: return false
+        val socket = activeConnections[deviceId]?.socket ?: return false
+        return send(deviceId, socket, command)
+    }
+
+    private fun send(deviceId: String, socket: WebSocket, command: Any): Boolean {
         val sent = socket.send(gson.toJson(command))
         if (!sent) post { attempts[deviceId]?.takeIf { it.socket === socket }?.let {
             finish(it, true, "Command send failed")
         } }
         return sent
+    }
+
+    // Keep the exact authenticated desktop connections selected when Start was pressed.
+    // A pre-login helper or a newly joined desktop must never receive remote keystrokes.
+    internal fun remoteTarget(): RemoteTarget {
+        val peers = activeConnections.filterValues { !it.serviceOnly }
+        return object : RemoteTarget {
+            override fun connected() = enabled && peers.isNotEmpty() &&
+                peers.all { (id, peer) -> activeConnections[id] === peer }
+
+            override fun sendKey(key: String): Boolean {
+                if (!connected()) return false
+                val command = mapOf(
+                    "type" to "key_press", "keyName" to key,
+                    "transactionId" to java.util.UUID.randomUUID().toString()
+                )
+                return peers.all { (id, peer) ->
+                    enabled && activeConnections[id] === peer && send(id, peer.socket, command)
+                }
+            }
+        }
     }
 
     fun broadcast(event: Any) { connectedDeviceIds().forEach { sendCommand(it, event) } }
@@ -368,7 +396,7 @@ class NetworkingManager(
                         attempt.authenticated = true
                         attempt.timeout?.cancel()
                         retryCounts.remove(device.id)
-                        activeConnections[device.id] = attempt.socket!!
+                        activeConnections[device.id] = Connection(attempt.socket!!, isServiceOnly)
                         deviceRepository.mutateDevice(device.id) { it.copy(
                             connectionState = ConnectionState.CONNECTED, isPaired = true,
                             isPairingRequired = false, agentId = agentId, isServiceOnly = isServiceOnly

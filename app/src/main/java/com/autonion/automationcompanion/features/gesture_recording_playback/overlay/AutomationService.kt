@@ -81,12 +81,17 @@ class AutomationService : AccessibilityService() {
         remoteKeys?.cancel()
         remoteKeys = scope.launch {
             HardwareButtonMapper.isActive.collect { active ->
-                val info = serviceInfo ?: return@collect
-                val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-                val flags = if (active) info.flags or flag else info.flags and flag.inv()
-                if (flags != info.flags) {
-                    info.flags = flags
-                    serviceInfo = info
+                try {
+                    val info = checkNotNull(serviceInfo)
+                    val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                    val flags = if (active) info.flags or flag else info.flags and flag.inv()
+                    if (flags != info.flags) {
+                        info.flags = flags
+                        serviceInfo = info
+                    }
+                } catch (error: RuntimeException) {
+                    Log.w("AutomationService", "Couldn’t update remote key filtering", error)
+                    if (active) HardwareButtonMapper.deactivate()
                 }
             }
         }

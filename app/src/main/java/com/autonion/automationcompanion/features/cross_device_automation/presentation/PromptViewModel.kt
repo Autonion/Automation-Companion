@@ -353,8 +353,14 @@ class PromptViewModel(
         }
         
         if (mappings.isNotEmpty()) {
-            HardwareButtonMapper.activate(context, mappings)
-            addMessage(ChatMessage(text = "✅ Hardware Remote Activated\nRunning in background. Screen can be turned off.", isUser = false))
+            // A mapping suggestion must never start a foreground service or silent playback.
+            val status = if (HardwareButtonMapper.isActive.value || HardwareButtonMapper.isStarting.value) {
+                "Stop Hardware Remote before changing its mappings."
+            } else {
+                HardwareButtonMapper.saveMappings(context, HardwareButtonMapper.loadMappings(context) + mappings)
+                "Mapping saved. Open Hardware Remote and tap Start Remote when you’re ready."
+            }
+            addMessage(ChatMessage(text = status, isUser = false))
             return true
         }
         return false

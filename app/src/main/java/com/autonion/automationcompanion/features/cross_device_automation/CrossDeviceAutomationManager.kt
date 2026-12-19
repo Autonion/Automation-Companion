@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.cross_device_automation
 
+import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
 import android.content.Context
 import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
@@ -44,10 +45,6 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     val desktopFlowManager: DesktopFlowManager by lazy {
         DesktopFlowManager(context, this)
     }
-
-    // Background Execution Locks
-    private var wakeLock: android.os.PowerManager.WakeLock? = null
-    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     // Preferences
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -148,10 +145,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     }
 
     @Synchronized fun start() {
-        if (isStarted) {
-            acquireLocksIfNeeded()
-            return
-        }
+        if (isStarted) return
         if (!isFeatureEnabled()) {
             Log.d(TAG, "Feature disabled by user. Not starting.")
             DebugLogger.info(
@@ -171,7 +165,6 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             "Initializing networking, event pipeline, and rule engine",
             TAG
         )
-        acquireLocksIfNeeded()
         hostManager.startDiscovery()
         networkingManager.start()
     }
@@ -187,8 +180,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             TAG
         )
         hostManager.stopDiscovery()
+        HardwareButtonMapper.deactivate()
         networkingManager.stop()
-        releaseLocks()
         // Mark devices offline while preserving selection and pairing for reconnection.
         scope.launch {
             deviceRepository.markAllDevicesOffline()
@@ -198,62 +191,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         _pairingError.value = null
     }
 
-    // Preserve the previous lifetime of background locks. Foreground-only
-    // Agent users do not need the phone held awake after they leave the app.
-    private fun acquireLocksIfNeeded() {
-        if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected() ||
-            wakeLock?.isHeld == true || wifiLock?.isHeld == true) return
-        try {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-            wakeLock = powerManager.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "AutomationCompanion::CrossDeviceWakeLock")
-            wakeLock?.acquire() // No timeout — released explicitly in releaseLocks()/stop()
-
-            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-            wifiLock = wifiManager.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AutomationCompanion::CrossDeviceWifiLock")
-            wifiLock?.acquire()
-            
-            Log.d(TAG, "Acquired WakeLock and WifiLock")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Acquired background execution locks",
-                "WakeLock and WifiLock obtained to ensure continuous operation.",
-                TAG
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to acquire locks", e)
-            DebugLogger.error(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Failed to acquire background execution locks",
-                "Error: ${e.message}",
-                TAG
-            )
-        }
-    }
-
-    @Synchronized fun onAccessibilityDisconnected() {
-        releaseLocks()
-    }
-
-    private fun releaseLocks() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-            if (wifiLock?.isHeld == true) wifiLock?.release()
-            Log.d(TAG, "Released WakeLock and WifiLock")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Released background execution locks",
-                "WakeLock and WifiLock released.",
-                TAG
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to release locks", e)
-            DebugLogger.error(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Failed to release background execution locks",
-                "Error: ${e.message}",
-                TAG
-            )
-        }
+    fun onAccessibilityDisconnected() {
+        HardwareButtonMapper.deactivate()
     }
 
     // Called by AutomationService (Accessibility Service) which has permission to read clipboard in background
@@ -328,6 +267,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     override fun onDeviceDisconnected(deviceId: String) {
         Log.d("CrossDeviceManager", "Device disconnected: $deviceId")
         _compatibilityWarning.value = null // Clear stale warnings
+        HardwareButtonMapper.checkConnection()
         desktopFlowManager.onDeviceDisconnected(deviceId)
     }
 

@@ -33,7 +33,7 @@ object SlotExecutor {
             return false
         }
         val claimed = claim(context, slotId, expected, batteryLevel) ?: return false
-        DebugLogger.success(context, LogCategory.SYSTEM_CONTEXT, "Slot #$slotId executed",
+        DebugLogger.info(context, LogCategory.SYSTEM_CONTEXT, "Slot #$slotId triggered",
             "Trigger type: ${claimed.triggerType}, actions: ${claimed.actions.size}", "SlotExecutor")
         // Already claimed actions may finish. Deletion/Stop prevents future claims without waiting for side effects.
         SendHelper.executeClaimedSystemActions(context, claimed)

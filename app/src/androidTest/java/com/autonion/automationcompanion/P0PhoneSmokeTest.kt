@@ -181,10 +181,9 @@ class P0PhoneSmokeTest {
         checkKeys(false)
         ActivityScenario.launch(LocationSlotsActivity::class.java).use { scenario ->
             try {
-                scenario.onActivity { mapper.activate(it, mappings) }
+                scenario.onActivity { check(startTestRemote(it)) }
                 await("Filter did not start") { filtering() }
-                if (mappings.isEmpty()) checkKeys(true)
-                else note("Active key dispatch skipped to protect saved mappings")
+                inst.runOnMainSync { checkKeys(true) }
             } finally {
                 inst.runOnMainSync { mapper.deactivate() }
             }
