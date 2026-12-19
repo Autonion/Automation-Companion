@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.system_context_automation.location.ui
 
+import androidx.core.locationbutton.compose.LocationButton
+import androidx.core.locationbutton.compose.LocationButtonTextType
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -59,7 +61,8 @@ fun SlotConfigScreen(
     onEndTimeChanged: (Int, Int) -> Unit,
     onSaveClicked: (Int, List<AutomationAction>) -> Unit,
     onPickFromMapClicked: () -> Unit,
-    onPickContactClicked: (actionIndex: Int) -> Unit,
+    locating: Boolean,
+    onPositionPermission: (Boolean) -> Unit,
     onPickAppClicked: (actionIndex: Int) -> Unit,
     remindBeforeMinutes: String,
     onRemindBeforeMinutesChange: (String) -> Unit,
@@ -191,8 +194,19 @@ fun SlotConfigScreen(
                             )
                         }
 
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (locating) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Finding your location…", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            LocationButton(
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                textType = LocationButtonTextType.UsePreciseLocation,
+                                onError = { onPositionPermission(false) },
+                                onPermissionResult = onPositionPermission
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
-
                         Button(
                             onClick = onPickFromMapClicked,
                             modifier = Modifier.fillMaxWidth(),
@@ -349,7 +363,6 @@ fun SlotConfigScreen(
                         ActionPicker(
                             configuredActions = configuredActions,
                             onActionsChanged = onActionsChanged,
-                            onPickContactClicked = onPickContactClicked,
                             onPickAppClicked = onPickAppClicked,
                             dndDisabledReason = if (volumeEnabled) "Disabled: Volume is active" else null,
                             context = context

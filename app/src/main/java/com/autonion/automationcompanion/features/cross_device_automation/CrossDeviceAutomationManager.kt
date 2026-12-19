@@ -18,6 +18,7 @@ import com.autonion.automationcompanion.features.cross_device_automation.tagging
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.autonion.automationcompanion.features.cross_device_automation.domain.RuleCondition
 import kotlinx.coroutines.flow.first
 
 class CrossDeviceAutomationManager(private val context: Context) : NetworkingManager.NetworkingListener {
@@ -543,6 +544,14 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
         private const val PREFS_NAME = "cross_device_prefs"
         private const val PREF_FEATURE_ENABLED = "feature_enabled"
+
+        internal suspend fun wifiNameEvents(): Set<String> {
+            val manager = instance?.takeIf { it.isStarted } ?: return emptySet()
+            return manager.ruleRepository.getAllRules().first().filter { rule ->
+                rule.isEnabled && rule.trigger.eventType.startsWith("system.wifi.") &&
+                    rule.conditions.any { it is RuleCondition.PayloadContains && it.key == "ssid" }
+            }.mapTo(mutableSetOf()) { it.trigger.eventType }
+        }
 
         fun restoreIfEnabled(context: Context) {
             if (context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

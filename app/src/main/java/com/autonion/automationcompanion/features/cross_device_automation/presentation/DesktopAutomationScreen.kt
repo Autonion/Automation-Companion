@@ -42,6 +42,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.autonion.automationcompanion.automation.actions.ui.AppPickerActivity
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.autonion.automationcompanion.automation.actions.builders.ActionBuilder
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
 import com.autonion.automationcompanion.automation.actions.ui.ActionPicker
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
@@ -67,7 +69,7 @@ fun DesktopAutomationScreen() {
     val viewModel = viewModel { DesktopAutomationViewModel(manager) }
     val rules by viewModel.rules.collectAsState()
 
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
 
     // FAB bounce animation
     var fabVisible by remember { mutableStateOf(false) }
@@ -510,13 +512,13 @@ fun CreateDesktopRuleDialog(
     onCreate: (name: String, category: String, url: String?, actions: List<ConfiguredAction>) -> Unit
 ) {
     val context = LocalContext.current
-    var step by remember { mutableStateOf(1) }
-    var name by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Meeting") }
-    var customUrl by remember { mutableStateOf("") }
-    var actions by remember { mutableStateOf<List<ConfiguredAction>>(emptyList()) }
+    var step by rememberSaveable { mutableStateOf(1) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf("Meeting") }
+    var customUrl by rememberSaveable { mutableStateOf("") }
+    var actions by rememberSaveable { mutableStateOf<List<ConfiguredAction>>(emptyList()) }
 
-    var pendingAppActionIndex by remember { mutableStateOf(-1) }
+    var pendingAppActionIndex by rememberSaveable { mutableStateOf(-1) }
 
     val appPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -708,8 +710,7 @@ fun CreateDesktopRuleDialog(
                             item {
                                 ActionPicker(
                                     configuredActions = actions,
-                                    onActionsChanged = { actions = it },
-                                    onPickContactClicked = { /* TODO: Contact Picker */ },
+                                    onActionsChanged = { actions = ArrayList(it) },
                                     onPickAppClicked = { index ->
                                         pendingAppActionIndex = index
                                         val intent = Intent(context, AppPickerActivity::class.java)
@@ -782,6 +783,7 @@ fun CreateDesktopRuleDialog(
                         }
                         
                         Button(
+                            enabled = ActionBuilder.hasAnyValidAction(actions),
                             onClick = {
                                 val categoryStr = if (selectedCategory == "Custom URL") "Custom URL" else selectedCategory
                                 val urlValue = if (selectedCategory == "Custom URL") customUrl else null

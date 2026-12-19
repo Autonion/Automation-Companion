@@ -14,7 +14,7 @@ package com.autonion.automationcompanion.automation.actions.models
  * This model is trigger-agnostic: any system context (location, battery, app state, time, etc.)
  * can construct and reuse these actions without modification.
  */
-sealed class ConfiguredAction {
+sealed class ConfiguredAction : java.io.Serializable {
     /**
      * Send SMS action configuration.
      * Requires: non-empty message and at least one contact

@@ -1,9 +1,16 @@
 package com.autonion.automationcompanion.features.system_context_automation.wifi.ui
 
+import com.autonion.automationcompanion.features.system_context_automation.location.LocationPermissionFlow
+import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.wifiRule
+import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.needsNetworkName
 import com.autonion.automationcompanion.features.system_context_automation.shared.SystemSlotController
 
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
+import android.provider.Settings
+import androidx.core.location.LocationManagerCompat
+import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
 import android.os.Bundle
 import android.widget.Toast
 import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
@@ -31,7 +38,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -67,6 +73,7 @@ import kotlinx.coroutines.launch
 // ═══════════════════════════════════════════════════
 
 class WiFiActivity : AppCompatActivity() {
+    private val namedAccess = LocationPermissionFlow(this, namedWifi = true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,6 +82,7 @@ class WiFiActivity : AppCompatActivity() {
                 WiFiSlotsScreen(
                     onBack = { finish() },
                     onAddClicked = { startWiFiConfig() },
+                    requestNamedAccess = { granted -> namedAccess.request(onGranted = granted) },
                     onEditClicked = { slotId -> startWiFiConfig(slotId) }
                 )
             }
@@ -95,6 +103,7 @@ class WiFiActivity : AppCompatActivity() {
 fun WiFiSlotsScreen(
     onBack: () -> Unit,
     onAddClicked: () -> Unit,
+    requestNamedAccess: (() -> Unit) -> Unit,
     onEditClicked: (Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -107,16 +116,15 @@ fun WiFiSlotsScreen(
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var isLocationPermissionGranted by remember { mutableStateOf(true) }
-    var showLocationDisclosure by remember { mutableStateOf(false) }
+    var locationOn by remember { mutableStateOf(true) }
+    val hasNamedRules = remember(slots) { slots.any { it.enabled && it.wifiRule()?.needsNetworkName == true } }
 
-    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { isGranted -> isLocationPermissionGranted = isGranted }
-
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, hasNamedRules) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && hasNamedRules) {
                 isLocationPermissionGranted = PermissionUtils.isLocationPermissionGranted(context)
+                locationOn = LocationManagerCompat.isLocationEnabled(context.getSystemService(LocationManager::class.java))
+                WiFiMonitorManager.initialize(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -166,9 +174,7 @@ fun WiFiSlotsScreen(
             floatingActionButton = {
                 ExtendedFloatingActionButton(
                     onClick = {
-                        if (!isLocationPermissionGranted) {
-                            showLocationDisclosure = true
-                        } else if (!PermissionUtils.isAccessibilityServiceEnabled(context)) {
+                        if (!PermissionUtils.isAccessibilityServiceEnabled(context)) {
                             Toast.makeText(context, "Accessibility Service required for automation actions", Toast.LENGTH_LONG).show()
                             PermissionUtils.requestAccessibilityPermission(context)
                         } else {
@@ -192,13 +198,27 @@ fun WiFiSlotsScreen(
                     .padding(padding)
                     .fillMaxSize()
             ) {
-                if (!isLocationPermissionGranted) {
+                if (hasNamedRules && !isLocationPermissionGranted) {
                     Box(modifier = Modifier.padding(16.dp)) {
                         PermissionWarningCard(
-                            title = "Location Permission Required",
-                            description = "Wi-Fi automation needs location permission to detect network SSID (Android requirement).",
+                            title = "Named networks need location access",
+                            description = "Android may hide Wi-Fi names. Rules for any Wi-Fi still work.",
                             buttonText = "Allow",
-                            onClick = { showLocationDisclosure = true }
+                            onClick = {
+                                requestNamedAccess {
+                                    isLocationPermissionGranted = true
+                                    WiFiMonitorManager.initialize(context)
+                                }
+                            }
+                        )
+                    }
+                } else if (hasNamedRules && !locationOn) {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        PermissionWarningCard(
+                            title = "Location is off",
+                            description = "Turn on Location to match named networks. Any Wi-Fi rules still work.",
+                            buttonText = "Settings",
+                            onClick = { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
                         )
                     }
                 }
@@ -219,14 +239,15 @@ fun WiFiSlotsScreen(
                                     slot = slot,
                                     onToggleEnabled = { enabled ->
                                         if (enabled) {
-                                            if (!PermissionUtils.isLocationPermissionGranted(context)) {
-                                                Toast.makeText(context, "Location permission required", Toast.LENGTH_LONG).show()
-                                                showLocationDisclosure = true
-                                                return@WiFiSlotCard
-                                            }
                                             if (!PermissionUtils.isAccessibilityServiceEnabled(context)) {
                                                 Toast.makeText(context, "Accessibility Service required", Toast.LENGTH_LONG).show()
                                                 PermissionUtils.requestAccessibilityPermission(context)
+                                                return@WiFiSlotCard
+                                            }
+                                            if (slot.wifiRule()?.needsNetworkName == true && !PermissionUtils.isLocationPermissionGranted(context)) {
+                                                requestNamedAccess {
+                                                    scope.launch { SystemSlotController.setEnabled(context, slot.id, true) }
+                                                }
                                                 return@WiFiSlotCard
                                             }
                                         }
@@ -273,18 +294,6 @@ fun WiFiSlotsScreen(
                 }
             }
         }
-
-        com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog(
-            showDialog = showLocationDisclosure,
-            onDismiss = { showLocationDisclosure = false },
-            onContinue = {
-                showLocationDisclosure = false
-                permissionLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
-            },
-            title = "Location Permission Required",
-            description = "Autonion requires location permissions in order to scan for and detect Wi-Fi network SSIDs. This is an Android requirement. We do not collect or share your location.",
-            icon = Icons.Rounded.LocationOn
-        )
     }
 }
 
@@ -380,12 +389,7 @@ private fun WiFiSlotCard(
     onDelete: () -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
-    val json = remember { kotlinx.serialization.json.Json { ignoreUnknownKeys = true } }
-    val config = remember(slot.triggerConfigJson) {
-        try {
-            slot.triggerConfigJson?.let { json.decodeFromString<TriggerConfig.WiFi>(it) }
-        } catch (e: Exception) { null }
-    }
+    val config = remember(slot.triggerConfigJson) { slot.wifiRule() }
 
     val isConnected = config?.connectionState == TriggerConfig.WiFi.ConnectionState.CONNECTED
 
@@ -491,7 +495,6 @@ private fun WiFiSlotCard(
 class WiFiConfigActivity : AppCompatActivity() {
 
     private var appPickerActionIndex = -1
-    private var contactPickerActionIndex = -1
     private var slotId: Long = -1L
 
     private val appPickerLauncher = registerForActivityResult(
@@ -503,48 +506,11 @@ class WiFiConfigActivity : AppCompatActivity() {
         }
     }
 
-    private val contactPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK && res.data != null) {
-            val uri: android.net.Uri? = res.data!!.data
-            uri?.let { u ->
-                val num = fetchPhoneNumberFromContact(u)
-                if (!num.isNullOrBlank()) {
-                    if (contactPickerActionIndex >= 0 && contactPickerActionIndex < configuredActionsState.size) {
-                        val smsAction = configuredActionsState.getOrNull(contactPickerActionIndex)
-                        if (smsAction is ConfiguredAction.SendSms) {
-                            val updatedContacts = if (smsAction.contactsCsv.isBlank())
-                                num else "${smsAction.contactsCsv};$num"
-                            configuredActionsState = configuredActionsState.mapIndexed { idx, action ->
-                                if (idx == contactPickerActionIndex) {
-                                    smsAction.copy(contactsCsv = updatedContacts)
-                                } else {
-                                    action
-                                }
-                            }
-                            contactPickerActionIndex = -1
-                        }
-                    }
-                } else {
-                    Toast.makeText(this, "No number in contact", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            Toast.makeText(this, "Permission granted. Tap Save again.", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "Location permission is required for Wi-Fi automation.", Toast.LENGTH_LONG).show()
-        }
-    }
+    private val namedAccess = LocationPermissionFlow(this, namedWifi = true)
 
     private var configuredActionsState by mutableStateOf<List<ConfiguredAction>>(emptyList())
     private var connectionState by mutableStateOf(TriggerConfig.WiFi.ConnectionState.CONNECTED)
     private var ssidFilter by mutableStateOf("")
-    private var showLocationDisclosure by mutableStateOf(false)
 
     private fun updateAppAction(packageName: String) {
         if (appPickerActionIndex >= 0 && appPickerActionIndex < configuredActionsState.size) {
@@ -564,38 +530,27 @@ class WiFiConfigActivity : AppCompatActivity() {
         appPickerLauncher.launch(intent)
     }
 
-    private fun pickContact(actionIndex: Int) {
-        contactPickerActionIndex = actionIndex
-        if (androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_CONTACTS
-            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
-            return
-        }
-        val pick = Intent(
-            Intent.ACTION_PICK,
-            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-        )
-        contactPickerLauncher.launch(pick)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (slotId != -1L && !loaded) return
+        outState.putSerializable("draft.actions", ArrayList(configuredActionsState))
+        outState.putString("ssid", ssidFilter)
+        outState.putString("state", connectionState.name)
     }
 
-    private fun fetchPhoneNumberFromContact(uri: android.net.Uri): String? {
-        var number: String? = null
-        val projection = arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
-        val cursor = contentResolver.query(uri, projection, null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) number = it.getString(0)
-        }
-        return number
-    }
+    private var loaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         slotId = intent.getLongExtra("slotId", -1L)
-        if (slotId != -1L) { loadSlotData(slotId) }
+        if (savedInstanceState?.containsKey("draft.actions") == true) {
+            @Suppress("DEPRECATION")
+            configuredActionsState = (savedInstanceState.getSerializable("draft.actions") as List<*>)
+                .filterIsInstance<ConfiguredAction>()
+            ssidFilter = savedInstanceState.getString("ssid").orEmpty()
+            connectionState = TriggerConfig.WiFi.ConnectionState.valueOf(requireNotNull(savedInstanceState.getString("state")))
+            loaded = true
+        } else if (slotId != -1L) loadSlotData(slotId)
 
         setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
@@ -609,26 +564,13 @@ class WiFiConfigActivity : AppCompatActivity() {
                         onSsidFilterChanged = { ssidFilter = it },
                         onActionsChanged = { configuredActionsState = it },
                         onPickAppClicked = { actionIndex -> openAppPicker(actionIndex) },
-                        onPickContactClicked = { actionIndex -> pickContact(actionIndex) },
                         onSaveClicked = { cState, ssid, actions ->
-                            if (!PermissionUtils.isLocationPermissionGranted(this@WiFiConfigActivity)) {
-                                showLocationDisclosure = true
-                            } else {
+                            val save = {
                                 saveWiFiSlot(this@WiFiConfigActivity, slotId, cState, ssid, actions) { finish() }
                             }
+                            if (ssid.isNullOrBlank()) save()
+                            else namedAccess.request(onGranted = save)
                         }
-                    )
-
-                    com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog(
-                        showDialog = showLocationDisclosure,
-                        onDismiss = { showLocationDisclosure = false },
-                        onContinue = {
-                            showLocationDisclosure = false
-                            permissionLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                        },
-                        title = "Location Permission Required",
-                        description = "Autonion requires location permissions in order to scan for and detect Wi-Fi network SSIDs. This is an Android requirement. We do not collect or share your location.",
-                        icon = androidx.compose.material.icons.Icons.Rounded.LocationOn
                     )
                 }
             }
@@ -640,13 +582,11 @@ class WiFiConfigActivity : AppCompatActivity() {
             val dao = AppDatabase.get(this@WiFiConfigActivity).slotDao()
             val slot = dao.getById(id) ?: return@launch
 
-            val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            val config = slot.triggerConfigJson?.let {
-                try { json.decodeFromString<TriggerConfig.WiFi>(it) } catch (e: Exception) { null }
-            }
+            val config = slot.wifiRule()
             val loadedActions = ActionBuilder.toConfiguredActions(this@WiFiConfigActivity, slot.actions)
 
             CoroutineScope(Dispatchers.Main).launch {
+                loaded = true
                 configuredActionsState = loadedActions
                 config?.let {
                     connectionState = it.connectionState
@@ -673,7 +613,6 @@ fun WiFiConfigScreen(
     onSsidFilterChanged: (String) -> Unit,
     onActionsChanged: (List<ConfiguredAction>) -> Unit,
     onPickAppClicked: (Int) -> Unit,
-    onPickContactClicked: (Int) -> Unit = { _ -> },
     onSaveClicked: (TriggerConfig.WiFi.ConnectionState, String?, List<ConfiguredAction>) -> Unit
 ) {
     val context = LocalContext.current
@@ -797,7 +736,11 @@ fun WiFiConfigScreen(
                         OutlinedTextField(
                             value = ssidFilter,
                             onValueChange = onSsidFilterChanged,
-                            label = { Text("Leave empty to match any network") },
+                            label = { Text("Wi-Fi name (SSID)") },
+                            supportingText = {
+                                Text(if (ssidFilter.isBlank()) "Any Wi-Fi. No location access needed."
+                                    else "Match this exact name. Android requires location access to identify it in the background.")
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
@@ -819,7 +762,6 @@ fun WiFiConfigScreen(
                             context = context,
                             configuredActions = configuredActions,
                             onActionsChanged = handleActionsChanged,
-                            onPickContactClicked = onPickContactClicked,
                             onPickAppClicked = onPickAppClicked
                         )
                     }

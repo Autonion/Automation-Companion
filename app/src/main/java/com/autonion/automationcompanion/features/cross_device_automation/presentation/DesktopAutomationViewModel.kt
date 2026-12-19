@@ -2,7 +2,9 @@ package com.autonion.automationcompanion.features.cross_device_automation.presen
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.autonion.automationcompanion.automation.actions.builders.ActionBuilder
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
+import com.autonion.automationcompanion.automation.actions.models.SmsRecipients
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
 import com.autonion.automationcompanion.features.cross_device_automation.domain.AutomationRule
 import com.autonion.automationcompanion.features.cross_device_automation.domain.RuleAction
@@ -30,6 +32,7 @@ class DesktopAutomationViewModel(
         customUrl: String?,
         configuredActions: List<ConfiguredAction>
     ) {
+        if (!ActionBuilder.hasAnyValidAction(configuredActions)) return
         val ruleActions = configuredActions.map { mapConfiguredActionToRuleAction(it) }
         
         val conditions = mutableListOf<RuleCondition>()
@@ -76,7 +79,7 @@ class DesktopAutomationViewModel(
             is ConfiguredAction.Brightness -> RuleAction("set_brightness", mapOf("level" to action.level.toString()))
             is ConfiguredAction.SendSms -> RuleAction("send_sms", mapOf(
                 "message" to action.message,
-                "contacts_csv" to action.contactsCsv
+                "contacts_csv" to requireNotNull(SmsRecipients.encode(action.contactsCsv))
             ))
             is ConfiguredAction.AppAction -> RuleAction("launch_app", mapOf(
                 "package_name" to action.packageName,

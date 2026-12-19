@@ -105,8 +105,7 @@ object SendHelper {
                                     null
                                 )
 
-                            Log.i(TAG, "SMS sent to $number")
-                            notifySuccess(context, "Message sent to $number")
+                            notifySuccess(context, "SMS submitted to the mobile network")
                         }
                 }
 

@@ -4,9 +4,7 @@ package com.autonion.automationcompanion.features.system_context_automation.loca
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.ContactsContract
 import android.provider.Settings
 import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,13 +20,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import com.autonion.automationcompanion.features.system_context_automation.location.data.db.AppDatabase
 import com.autonion.automationcompanion.features.system_context_automation.location.data.models.Slot
-import androidx.core.net.toUri
 import com.autonion.automationcompanion.features.system_context_automation.location.helpers.LocationAutomationController
 import com.autonion.automationcompanion.features.system_context_automation.location.helpers.LocationSchedule
 import com.autonion.automationcompanion.features.system_context_automation.location.LocationPermissionFlow
@@ -37,7 +35,10 @@ import com.autonion.automationcompanion.automation.actions.models.AutomationActi
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
 import com.autonion.automationcompanion.automation.actions.ui.AppPickerActivity
 import com.autonion.automationcompanion.features.system_context_automation.location.permissions.PermissionPreflight
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import java.util.Locale
 
 
@@ -48,6 +49,8 @@ class SlotConfigActivity : AppCompatActivity() {
     private var lng by mutableStateOf("")
     private var radius by mutableIntStateOf(300)
     private var coordinatesChanged = false
+    private var locating by mutableStateOf(false)
+    private var positionRequest: CancellationTokenSource? = null
     private var isSaving by mutableStateOf(false)
     private var isLoading by mutableStateOf(false)
     private val locationPermissions = LocationPermissionFlow(this)
@@ -70,40 +73,6 @@ class SlotConfigActivity : AppCompatActivity() {
         setOf("MON","TUE","WED","THU","FRI","SAT","SUN")
     )
 
-
-
-    // Activity result launchers
-    private var contactPickerActionIndex = -1  // Track which SMS action's contact picker is open
-
-    private val contactPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK && res.data != null) {
-            val uri: Uri? = res.data!!.data
-            uri?.let { u ->
-                val num = fetchPhoneNumberFromContact(u)
-                if (!num.isNullOrBlank()) {
-                    // Update the SMS action's contacts
-                    if (contactPickerActionIndex >= 0 && contactPickerActionIndex < configuredActions.size) {
-                        val smsAction = configuredActions.getOrNull(contactPickerActionIndex)
-                        if (smsAction is ConfiguredAction.SendSms) {
-                            val updatedContacts = if (smsAction.contactsCsv.isBlank())
-                                num else "${smsAction.contactsCsv};$num"
-                            
-                            configuredActions = configuredActions.mapIndexed { idx, action ->
-                                if (idx == contactPickerActionIndex) {
-                                    smsAction.copy(contactsCsv = updatedContacts)
-                                } else {
-                                    action
-                                }
-                            }
-                            contactPickerActionIndex = -1
-                        }
-                    }
-                } else {
-                    Toast.makeText(this, "No number in contact", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
 
     private var appPickerActionIndex = -1  // Track which App action's picker is open
 
@@ -134,40 +103,55 @@ class SlotConfigActivity : AppCompatActivity() {
         appPickerLauncher.launch(intent)
     }
 
-    private val requestMultiplePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        // handle permission results
-        // nothing special here; we'll check again at save
-    }
-
     private fun handleDeepLink(intent: Intent?) {
         val uri = intent?.data ?: return
-
-        val latParam = uri.getQueryParameter("lat")
-        val lngParam = uri.getQueryParameter("lng")
-        val radiusParam = uri.getQueryParameter("radius")
-
-        if (latParam != null && lngParam != null) {
-            coordinatesChanged = true
-            lat = latParam
-            lng = lngParam
+        if (uri.scheme != "myapp" || uri.host != "location-picker") return
+        val latitude = uri.getQueryParameter("lat") ?: return
+        val longitude = uri.getQueryParameter("lng") ?: return
+        if (!LocationSelection.valid(latitude, longitude)) {
+            Toast.makeText(this, "Invalid map coordinates", Toast.LENGTH_SHORT).show()
+            return
         }
+        cancelPosition()
+        coordinatesChanged = true
+        lat = latitude
+        lng = longitude
+        uri.getQueryParameter("radius")?.toIntOrNull()?.let { radius = it.coerceIn(50, 2000) }
+    }
 
-        radiusParam?.toIntOrNull()?.let {
-            radius = it
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (isLoading) return
+        outState.putSerializable("draft.actions", ArrayList(configuredActions))
+        outState.putString("latitude", lat)
+        outState.putString("longitude", lng)
+        outState.putInt("radius", radius)
+        outState.putString("reminder", remindBeforeMinutes)
+        outState.putStringArrayList("days", ArrayList(selectedDays))
+        outState.putIntArray("times", intArrayOf(startHour, startMinute, endHour, endMinute))
+    }
+
+    private fun restoreDraft(state: Bundle) {
+        @Suppress("DEPRECATION")
+        configuredActions = (state.getSerializable("draft.actions") as List<*>).filterIsInstance<ConfiguredAction>()
+        lat = state.getString("latitude").orEmpty()
+        lng = state.getString("longitude").orEmpty()
+        radius = state.getInt("radius", 300)
+        remindBeforeMinutes = state.getString("reminder", "15")
+        selectedDays = state.getStringArrayList("days")?.toSet() ?: selectedDays
+        val times = state.getIntArray("times") ?: return
+        startHour = times[0]
+        startMinute = times[1]
+        endHour = times[2]
+        endMinute = times[3]
+        if (startHour >= 0) startLabel = "%02d:%02d".format(startHour, startMinute)
+        if (endHour >= 0) endLabel = "%02d:%02d".format(endHour, endMinute)
     }
 
     private val notificationPermissionLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (!granted) {
-                Toast.makeText(
-                    this,
-                    "Notifications disabled — success alerts won’t appear",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (!granted) Toast.makeText(this, "Notifications disabled. Use the location list to stop monitoring.", Toast.LENGTH_LONG).show()
+            finish()
         }
 
 
@@ -176,22 +160,10 @@ class SlotConfigActivity : AppCompatActivity() {
         editingSlotId = intent.getLongExtra("slotId", -1L)
             .takeIf { it != -1L }
 
-        handleDeepLink(intent)
-        if (editingSlotId == null && !coordinatesChanged) fetchCurrentLocation()
+        val restoring = savedInstanceState?.containsKey("draft.actions") == true
+        if (restoring) restoreDraft(requireNotNull(savedInstanceState)) else handleDeepLink(intent)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(
-                Manifest.permission.POST_NOTIFICATIONS
-            )
-        }
-
-
-        editingSlotId?.let { slotId ->
+        if (!restoring) editingSlotId?.let { slotId ->
             isLoading = true
             lifecycleScope.launch {
                 try {
@@ -229,8 +201,8 @@ class SlotConfigActivity : AppCompatActivity() {
                     startMinute = startMinute,
                     endHour = endHour,
                     endMinute = endMinute,
-                    onLatitudeChanged = { coordinatesChanged = true; lat = it },
-                    onLongitudeChanged = { coordinatesChanged = true; lng = it },
+                    onLatitudeChanged = { cancelPosition(); coordinatesChanged = true; lat = it },
+                    onLongitudeChanged = { cancelPosition(); coordinatesChanged = true; lng = it },
                     onRadiusChanged = { radius = it },
                     onStartTimeChanged = { h, m ->
                         startHour = h
@@ -243,9 +215,10 @@ class SlotConfigActivity : AppCompatActivity() {
                         endLabel = "%02d:%02d".format(h, m)
                     },
                     onPickFromMapClicked = { openMapPickerWebsite() },
-                    onPickContactClicked = { actionIndex ->
-                        contactPickerActionIndex = actionIndex
-                        pickContact()
+                    locating = locating,
+                    onPositionPermission = { granted ->
+                        if (granted) fetchCurrentLocation()
+                        else Toast.makeText(this, "Location unavailable. Enter coordinates or use the map.", Toast.LENGTH_LONG).show()
                     },
                     onPickAppClicked = { actionIndex ->  // NEW PARAMETER
                         appPickerActionIndex = actionIndex
@@ -289,31 +262,11 @@ class SlotConfigActivity : AppCompatActivity() {
                     },
                     volumeEnabled = configuredActions.any { it is ConfiguredAction.Audio },
                     context = this,
-                    saveEnabled = !isSaving && !isLoading
+                    saveEnabled = !isSaving && !isLoading && !locating
                 )
             }
         }
     }
-
-    private fun pickContact() {
-        if (ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_CONTACTS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestMultiplePermissions.launch(
-                arrayOf(Manifest.permission.READ_CONTACTS)
-            )
-            return
-        }
-
-        val pick = Intent(
-            Intent.ACTION_PICK,
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-        )
-        contactPickerLauncher.launch(pick)
-    }
-
 
     private fun populateFromSlot(slot: Slot) {
         if (!coordinatesChanged) {
@@ -394,62 +347,75 @@ class SlotConfigActivity : AppCompatActivity() {
         endLabel = if (endClock == null) "--:--" else "%02d:%02d".format(endHour, endMinute)
     }
 
-    /**
-     * Fetch the current device location and update lat/lng values.
-     * Uses FusedLocationProviderClient to get the last known location.
-     */
+    private fun cancelPosition() {
+        positionRequest?.cancel()
+        positionRequest = null
+        locating = false
+    }
+
+    override fun onDestroy() {
+        cancelPosition()
+        super.onDestroy()
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // Only called from the location button's grant callback.
     private fun fetchCurrentLocation() {
-        if (editingSlotId != null || coordinatesChanged || lat.isNotBlank() || lng.isNotBlank()) return
-        // Check if location permission is granted
-        if (ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.i("LocationFetch", "Location permission not granted, using default values")
-            return
-        }
-
-        try {
-            val fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-            fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
-                if (location != null && !coordinatesChanged && lat.isBlank() && lng.isBlank()) {
-                    lat = String.format(Locale.US, "%.6f", location.latitude)
-                    lng = String.format(Locale.US, "%.6f", location.longitude)
-                    Log.i("LocationFetch", "Got current location: lat=$lat, lng=$lng")
-                } else {
-                    Log.i("LocationFetch", "Last location is null, keeping default values")
-                }
-            }.addOnFailureListener { exception ->
-                Log.w("LocationFetch", "Failed to get location: ${exception.message}")
+        if (locating || isLoading || isSaving) return
+        val token = CancellationTokenSource()
+        positionRequest = token
+        locating = true
+        fun complete(location: android.location.Location?) {
+            if (positionRequest !== token) return
+            positionRequest = null
+            locating = false
+            if (location == null) {
+                Toast.makeText(this, "No current position. Check Location or enter coordinates manually.", Toast.LENGTH_LONG).show()
+                return
             }
-        } catch (e: Exception) {
-            Log.w("LocationFetch", "Error fetching location: ${e.message}")
+            coordinatesChanged = true
+            lat = String.format(Locale.US, "%.6f", location.latitude)
+            lng = String.format(Locale.US, "%.6f", location.longitude)
+        }
+        val request = CurrentLocationRequest.Builder()
+            .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+            .setMaxUpdateAgeMillis(0)
+            .setDurationMillis(15_000)
+            .build()
+        try {
+            LocationServices.getFusedLocationProviderClient(this).getCurrentLocation(request, token.token)
+                .addOnCompleteListener { result -> complete(if (result.isSuccessful) result.result else null) }
+        } catch (_: SecurityException) {
+            complete(null)
         }
     }
-
-    private fun fetchPhoneNumberFromContact(uri: Uri): String? {
-        var number: String? = null
-        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER)
-        val cursor = contentResolver.query(uri, projection, null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) number = it.getString(0)
-        }
-        return number
-    }
-
 
 
     private fun doSaveSlot(
         remindMinutes: Int,
         actions: List<AutomationAction>
     ) {
-        if (isSaving || isLoading) return
+        if (isSaving || isLoading || locating) return
+        if (!LocationSelection.valid(lat, lng)) {
+            Toast.makeText(this, "Enter a valid latitude and longitude", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (startHour < 0 || endHour < 0 || selectedDays.isEmpty()) {
+            Toast.makeText(this, "Choose start and end times and at least one day", Toast.LENGTH_LONG).show()
+            return
+        }
         if (!PermissionUtils.isLocationPermissionGranted(this)) {
             locationPermissions.request { doSaveSlot(remindMinutes, actions) }
             return
         }
-        // 🔒 1️⃣ Permission preflight (NEW)
+        if (!androidx.core.location.LocationManagerCompat.isLocationEnabled(
+                getSystemService(android.location.LocationManager::class.java))) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Turn on Location for geofencing")
+                .setMessage("Turn on Location in settings, then return here and save your automation.")
+                .setPositiveButton("Settings") { _, _ -> startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
         val missing = PermissionPreflight
             .missingSystemPermissions(this, actions)
 
@@ -582,7 +548,11 @@ class SlotConfigActivity : AppCompatActivity() {
                     "Saved slot id=$finalId",
                     Toast.LENGTH_SHORT
                 ).show()
-                finish()
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                        this@SlotConfigActivity, Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else finish()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -601,11 +571,21 @@ class SlotConfigActivity : AppCompatActivity() {
     }
 
     private fun openMapPickerWebsite() {
-        val url = ("https://geo-radius-picker.vercel.app/" +
-                "?lat=$lat&lng=$lng&radius=$radius").toUri()
-
-        val intent = Intent(Intent.ACTION_VIEW, url)
-        startActivity(intent)
+        cancelPosition()
+        val target = LocationSelection.mapUri(lat, lng, radius)
+        val fields = if (LocationSelection.valid(lat, lng)) "the entered latitude, longitude and radius"
+            else "the radius only, since the coordinates are empty or invalid"
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Open the external map?")
+            .setMessage("Your browser will open ${LocationSelection.MAP_HOST} and share $fields in the URL. You can also enter coordinates manually.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open map") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, target))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(this, "No browser available. Enter coordinates manually.", Toast.LENGTH_LONG).show()
+                }
+            }.show()
     }
 
     // ───────────── Permission Handling for Special Permissions ─────────────

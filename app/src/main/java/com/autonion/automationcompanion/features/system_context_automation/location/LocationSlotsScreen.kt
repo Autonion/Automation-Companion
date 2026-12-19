@@ -196,7 +196,7 @@ fun LocationSlotsScreen(
                     .padding(padding)
                     .fillMaxSize()
             ) {
-                if (!isLocationPermissionGranted) {
+                if (!isLocationPermissionGranted && slots.any { it.enabled }) {
                     Box(modifier = Modifier.padding(16.dp)) {
                         PermissionWarningCard(
                             title = "Location Permission Required",
