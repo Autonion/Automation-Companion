@@ -144,7 +144,6 @@ object HardwareButtonMapper {
                     KeyEvent.KEYCODE_VOLUME_DOWN
                 }
 
-                Log.d(TAG, "VolumeObserver: volume $anchorVolume→$currentVol, keyCode=$keyCode")
                 restoreAnchorVolume(am2)
                 executeAction(keyCode, GestureType.SINGLE_TAP)
             }
@@ -295,7 +294,6 @@ object HardwareButtonMapper {
 
     private fun executeAction(keyCode: Int, gesture: GestureType) {
         lastActionTime.set(System.currentTimeMillis())
-        Log.d(TAG, "Gesture detected: KeyCode=$keyCode, Gesture=$gesture")
         val action = activeMappings[Pair(keyCode, gesture)]
         if (action != null) {
             when (action) {
@@ -313,7 +311,6 @@ object HardwareButtonMapper {
                 "transactionId" to UUID.randomUUID().toString()
             )
             manager.networkingManager.broadcast(command)
-            Log.d(TAG, "Broadcasted key action to desktop: $keyName")
         }
     }
 

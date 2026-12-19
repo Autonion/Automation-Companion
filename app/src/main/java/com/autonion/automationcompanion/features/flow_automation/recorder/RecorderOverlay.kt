@@ -676,6 +676,10 @@ internal class RecorderOverlay(
         } finally { if (job === currentCoroutineContext()[Job]) searching = false }
     }
 
+    override val eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+        AccessibilityEvent.TYPE_WINDOWS_CHANGED or AccessibilityEvent.TYPE_VIEW_FOCUSED or
+        AccessibilityEvent.TYPE_VIEW_SCROLLED
+
     override fun onServiceDisconnected() { finish() }
 
     override fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {

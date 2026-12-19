@@ -134,6 +134,8 @@ internal object RecordedEditor {
         var changed = false
         val since = SystemClock.uptimeMillis()
         val listener = object : AccessibilityFeature {
+            override val eventTypes = AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or
+                AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
             override fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {
                 if (event.eventTime < since || event.windowId != scan.stamp.id || event.packageName != pkg) return
                 when (event.eventType) {

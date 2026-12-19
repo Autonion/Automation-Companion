@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
+import kotlinx.coroutines.Job
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -54,6 +57,7 @@ class AutomationService : AccessibilityService() {
     private var appSpecificEngine: AppSpecificAutomationEngine? = null
 
     private var defaultFlags: Int = 0
+    private var remoteKeys: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -74,6 +78,18 @@ class AutomationService : AccessibilityService() {
         }
         
         AccessibilityRouter.onServiceConnected(this)
+        remoteKeys?.cancel()
+        remoteKeys = scope.launch {
+            HardwareButtonMapper.isActive.collect { active ->
+                val info = serviceInfo ?: return@collect
+                val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                val flags = if (active) info.flags or flag else info.flags and flag.inv()
+                if (flags != info.flags) {
+                    info.flags = flags
+                    serviceInfo = info
+                }
+            }
+        }
         setupBroadcastReceiver()
 
         // Start Cross-Device Automation Manager (Background Persistence)
@@ -85,8 +101,7 @@ class AutomationService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         // Only intercept if we actually handle it to preserve normal volume behavior when inactive
-        Log.d("AutomationService", "onKeyEvent received: ${event.keyCode} action: ${event.action}")
-        if (com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper.onKeyEvent(event)) {
+        if (HardwareButtonMapper.onKeyEvent(event)) {
             return true
         }
         return super.onKeyEvent(event)
@@ -106,8 +121,7 @@ class AutomationService : AccessibilityService() {
         val isExcluded = com.autonion.automationcompanion.core.settings.ExclusionManager.isExcluded(packageName)
         val isStrictMode = com.autonion.automationcompanion.core.settings.ExclusionManager.isStrictMode.value
         val info = serviceInfo ?: return
-        val restrictedFlags = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-            android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+        val restrictedFlags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         
         if (isExcluded) {
             if (isStrictMode) {

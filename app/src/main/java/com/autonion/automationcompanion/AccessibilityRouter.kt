@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 object AccessibilityRouter {
 
-    private val features = mutableSetOf<AccessibilityFeature>()
+    private val features = java.util.concurrent.CopyOnWriteArraySet<AccessibilityFeature>()
     private var connectedServiceRef: java.lang.ref.WeakReference<AccessibilityService>? = null
 
     // Observable connection state for Compose UI
@@ -25,15 +25,34 @@ object AccessibilityRouter {
     fun register(feature: AccessibilityFeature) {
         features.add(feature)
         // If service is already connected, notify the new feature immediately
-        connectedServiceRef?.get()?.let { feature.onServiceConnected(it) }
+        connectedServiceRef?.get()?.let {
+            updateEvents(it)
+            feature.onServiceConnected(it)
+        }
     }
 
     fun unregister(feature: AccessibilityFeature) {
-        features.remove(feature)
+        if (features.remove(feature)) getService()?.let(::updateEvents)
+    }
+
+    // Keep foreground-app changes for exclusions and app triggers. Request editor and
+    // recording events only for the lifetime of their respective listeners.
+    internal fun eventMask(): Int = features.fold(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        mask, feature -> mask or feature.eventTypes
+    }
+
+    private fun updateEvents(service: AccessibilityService) {
+        val info = service.serviceInfo ?: return
+        val mask = eventMask()
+        if (info.eventTypes != mask) {
+            info.eventTypes = mask
+            service.serviceInfo = info
+        }
     }
 
     fun onServiceConnected(service: AccessibilityService) {
         connectedServiceRef = java.lang.ref.WeakReference(service)
+        updateEvents(service)
         _isConnected.value = true
         features.forEach { it.onServiceConnected(service) }
     }
@@ -53,11 +72,14 @@ object AccessibilityRouter {
             windowGeneration++
             lastWindowChangeMs = android.os.SystemClock.uptimeMillis()
         }
-        features.forEach { it.onEvent(service, event) }
+        features.forEach {
+            if ((it.eventTypes and event.eventType) != 0) it.onEvent(service, event)
+        }
     }
 }
 
 interface AccessibilityFeature {
+    val eventTypes: Int get() = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     fun onServiceConnected(service: AccessibilityService) {}
     fun onServiceDisconnected() {}
     fun onEvent(service: AccessibilityService, event: AccessibilityEvent) {}
