@@ -10,8 +10,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Opt in with -PautonionLanPreview=true. The production and normal debug variants
-// keep target 36 and never merge the preview's local network permission.
+// Opt in with -PautonionLanPreview=true for a separate installation and test desktop.
+// Inherit the same target SDK and local network permission as the regular app.
 val lanPreviewEnabled = providers.gradleProperty("autonionLanPreview").orNull == "true"
 
 android {
@@ -23,7 +23,7 @@ android {
     defaultConfig {
         applicationId = "com.autonion.automationcompanion"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 16
         versionName = "1.2.0"
 
@@ -50,7 +50,7 @@ android {
         if (lanPreviewEnabled) {
             create("lanPreview") {
                 initWith(getByName("debug"))
-                // Keep the target-37 permission migration and test pairing off existing installs.
+                // Keep temporary pairings and permission changes off existing installs.
                 applicationIdSuffix = ".lanpreview"
                 matchingFallbacks += "debug"
             }
@@ -86,12 +86,6 @@ android {
 
     androidResources {
         noCompress += listOf("tflite", "onnx", "gguf")
-    }
-}
-
-androidComponents {
-    beforeVariants(selector().withBuildType("lanPreview")) {
-        (it as com.android.build.api.variant.GeneratesApkBuilder).targetSdk = 37
     }
 }
 

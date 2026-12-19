@@ -112,12 +112,18 @@ class VisionEditorLayoutTest {
             val b = bounds("Captured screen")
             val down = SystemClock.uptimeMillis()
             event(down, down, MotionEvent.ACTION_DOWN, b.left + b.width() * x, b.top + b.height() * y)
-            for (step in 1..20) {
-                SystemClock.sleep(16)
-                val t = step / 20f
-                event(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+            // sendPointerSync can itself take a frame. Keep the drag on a 320 ms timeline
+            // so a small resize crosses touch slop before Android sees a long press.
+            val durationMs = 320L
+            do {
+                val now = SystemClock.uptimeMillis()
+                val nextFrame = minOf(down + durationMs, down + ((now - down) / 16 + 1) * 16)
+                if (nextFrame > now) SystemClock.sleep(nextFrame - now)
+                val time = SystemClock.uptimeMillis()
+                val t = ((time - down).toFloat() / durationMs).coerceAtMost(1f)
+                event(down, time, MotionEvent.ACTION_MOVE,
                     b.left + b.width() * (x + (endX - x) * t), b.top + b.height() * (y + (endY - y) * t))
-            }
+            } while (t < 1f)
             event(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP,
                 b.left + b.width() * endX, b.top + b.height() * endY)
             settle()

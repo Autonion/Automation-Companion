@@ -1,6 +1,4 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Explicit direct connections to a paired IP or a standalone HTTPS LAN server only. -->
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <application>
         <activity android:name=".ScreenMlScrollTestActivity" android:exported="false" />
     </application>
