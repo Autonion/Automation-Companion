@@ -42,10 +42,10 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *        DOM Snapshot → LLM Decision → Action Command → DOM Snapshot → ...
  *
- * The server listens on 0.0.0.0:4545 so both IPv4 and IPv6 localhost
- * connections from Firefox on Android are accepted.
+ * The mobile extension runs on this phone and connects to 127.0.0.1:54321.
+ * Desktop extensions use the desktop Agent's separate bridge.
  */
-class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddress(port)) {
+class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddress("127.0.0.1", port)) {
 
     companion object {
         private const val TAG = "ExtensionBridge"
@@ -140,6 +140,13 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
     }
 
     override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+        val origin = handshake.getFieldValue("Origin").orEmpty()
+        if (conn.remoteSocketAddress?.address?.isLoopbackAddress != true ||
+            (origin.isNotBlank() && !origin.startsWith("moz-extension://") &&
+                !origin.startsWith("chrome-extension://"))) {
+            conn.close(1008, "Local connections only")
+            return
+        }
         val resourcePath = handshake.resourceDescriptor ?: "/"
         Log.d(TAG, "Client connected from ${conn.remoteSocketAddress}, path=$resourcePath")
         activeConnection = conn
@@ -189,6 +196,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
     }
 
     override fun onMessage(conn: WebSocket, message: String) {
+        if (conn !== activeConnection) return
         Log.d(TAG, "Received extension message (${message.length} chars)")
         try {
             val json = JSONObject(message)

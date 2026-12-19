@@ -87,18 +87,38 @@ class AgentOllamaInteropTest {
             engine.setModel("test:local")
             assertEquals("Fixture answer", engine.chatSimpleJson("Fixture", "Record", access.url, "test:local"))
             waitUntil { auth.rememberedDevices().any { it.agentId == id && it.isSelected } }
-            network.stop()
-            assertTrue(AgentTransport.sessions.value.isEmpty())
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                network.stop()
+                assertTrue(AgentTransport.sessions.value.isEmpty())
+            }
+            waitUntil { access.client.connectionPool.connectionCount() == 0 }
             val saved = Request.Builder().url(access.url + "/api/tags").build()
             try { access.client.newCall(saved).execute().use { fail("Reused a stopped session") } }
             catch (_: IOException) { }
             // Model a cold app launch with the toggle persisted, no service and an empty repository.
             check(!AccessibilityRouter.isServiceConnected())
+            // The emulator's host alias reaches only our disposable loopback fixture.
+            // A remembered desktop alone must not grant a route on target 37.
+            val directPort = args.getString("manualPort")?.toInt()
+            if (directPort != null) {
+                require(Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37)
+                auth.rememberDevice(device.copy(ipAddress = "10.0.2.2", port = directPort, isPaired = true))
+            }
             check(prefsSync.edit().putBoolean("feature_enabled", true).commit())
             ActivityScenario.launch(LocationSlotsActivity::class.java).use {
+                if (directPort != null) {
+                    waitUntil { manager.deviceRepository.getDeviceById(id) != null }
+                    assertTrue(AgentTransport.sessions.value.isEmpty())
+                    manager.networkingManager.useAddress(id, "10.0.2.2", directPort)
+                    waitUntil { AgentTransport.sessions.value[id]?.device?.manualAddress == true }
+                    assertEquals("10.0.2.2", AgentTransport.sessions.value.getValue(id).device.ipAddress)
+                    waitUntil { auth.rememberedDevices().any { it.agentId == id && it.manualAddress } }
+                }
                 waitUntil { AgentTransport.sessions.value[id] != null &&
                     engine.connectionStatus.value == ServerConnectionStatus.CONNECTED }
                 val connected = AgentTransport.sessions.value.getValue(id)
+                assertEquals(connected.url, engine.serverUrl.value)
+                assertEquals("test:local", engine.selectedModelName.value)
                 manager.onAccessibilityDisconnected()
                 CrossDeviceAutomationManager.restoreIfEnabled(context)
                 assertSame(connected, AgentTransport.sessions.value[id])

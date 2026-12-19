@@ -128,8 +128,13 @@ class DeviceAuthManager(private val context: Context) {
         // Explicit keys keep the on-disk format stable across optimized app builds.
         val json = Gson().toJson(mapOf("id" to device.id, "agentId" to agentId,
             "name" to device.name, "ip" to device.ipAddress, "port" to device.port,
-            "selected" to device.isSelected, "serviceOnly" to device.isServiceOnly, "role" to device.role.name))
-        if (prefs.getString(key, null) != json) prefs.edit().putString(key, json).apply()
+            "selected" to device.isSelected, "serviceOnly" to device.isServiceOnly,
+            "manual" to device.manualAddress, "role" to device.role.name))
+        // Called by the IO repository collector. Persist a route change before Android
+        // can stop the process on a Nearby devices permission change.
+        if (prefs.getString(key, null) != json && !prefs.edit().putString(key, json).commit()) {
+            Log.w(TAG, "Could not save paired desktop address")
+        }
     }
 
     @Synchronized
@@ -142,6 +147,7 @@ class DeviceAuthManager(private val context: Context) {
                     name = data.get("name").asString, ipAddress = data.get("ip").asString,
                     port = data.get("port").asInt, isSelected = data.get("selected").asBoolean,
                     isServiceOnly = data.get("serviceOnly").asBoolean,
+                    manualAddress = data.get("manual")?.asBoolean == true,
                     tlsFingerprint = if (data.get("serviceOnly").asBoolean) null else trustedPin(agentId),
                     role = DeviceRole.valueOf(data.get("role").asString)).takeIf {
                     it.agentId == agentId && it.ipAddress.isNotBlank() && it.port in 1..65535
@@ -184,7 +190,8 @@ class DeviceAuthManager(private val context: Context) {
         current.remove(agentId)
         runCatching { secureAgents.edit().remove("pin_$agentId").remove("key_$agentId").commit() }
         prefs.edit().putStringSet(KEY_PAIRED_AGENTS, current)
-            .putString("agent_secret_$agentId", newSecret()).apply()
+            .remove("agent_endpoint_$agentId")
+            .putString("agent_secret_$agentId", newSecret()).commit()
         Log.d(TAG, "Removed paired agent: $agentId")
     }
 }

@@ -4,6 +4,8 @@ import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
 import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaAgentPicker
+import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaLanNotice
+import com.autonion.automationcompanion.features.semantic_automation.ui.rememberOllamaLanRequest
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -1042,6 +1044,8 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                 }
 
                 OllamaAgentPicker(serverUrl, textColor, viewModel::connectToServer)
+                val lan = rememberOllamaLanRequest(ipInput) { viewModel.connectToServer(ipInput) }
+                if (lan != null) OllamaLanNotice(lan, textColor)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1082,7 +1086,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
 
                     Button(
-                        onClick = { viewModel.connectToServer(ipInput) },
+                        onClick = lan?.request ?: { viewModel.connectToServer(ipInput) },
                         enabled = OllamaEndpoint.allowedManual(ipInput.trim()) && connectionStatus != ServerConnectionStatus.CONNECTING,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1093,7 +1097,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         modifier = Modifier.height(56.dp)
                     ) {
                         Text(
-                            if (connectionStatus == ServerConnectionStatus.CONNECTED) "Reconnect" else "Connect",
+                            lan?.label ?: if (connectionStatus == ServerConnectionStatus.CONNECTED) "Reconnect" else "Connect",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )

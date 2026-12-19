@@ -32,7 +32,10 @@ data class Device(
     val tlsFingerprint: String? = null,
     val isPaired: Boolean = false,
     val isPairingRequired: Boolean = false,
-    val connectionState: ConnectionState = ConnectionState.DISCONNECTED
+    val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val manualAddress: Boolean = false,
+    // Available only from a current system discovery callback. Never persist this grant.
+    @Transient val discoveredNetwork: android.net.Network? = null
 ) {
     val isConnected: Boolean get() = connectionState == ConnectionState.CONNECTED
 }

@@ -1,8 +1,12 @@
 package com.autonion.automationcompanion.features.cross_device_automation.networking
 
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.InetAddress
@@ -48,6 +52,7 @@ internal object AgentTransport {
         // Use OkHttp's regular hostname verification against the Agent certificate's SAN.
         // A per-client DNS mapping prevents DHCP changes from changing the saved destination.
         return OkHttpClient.Builder()
+            .apply { device.discoveredNetwork?.let { socketFactory(it.socketFactory) } }
             .sslSocketFactory(tls.socketFactory, trust)
             .dns { if (it == hostname) listOf(ip) else throw UnknownHostException() }
             .proxy(Proxy.NO_PROXY)
@@ -75,14 +80,29 @@ internal object AgentTransport {
     }
     private val active = MutableStateFlow<Map<String,Access>>(emptyMap())
     val sessions = active.asStateFlow()
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun retire(access: Access) {
+        // Cancelling a call or closing an idle TLS socket can write to the network.
+        // Always close the captured client, even if the same desktop has reconnected.
+        cleanup.launch {
+            access.client.dispatcher.cancelAll()
+            access.client.connectionPool.evictAll()
+        }
+    }
 
     @Synchronized fun update(device: Device, token: String?) {
         val old = active.value[device.id]
         val next = active.value - device.id
         active.value = if (token != null && token.matches(Regex("[A-Za-z0-9_-]{43}=")) &&
             !device.isServiceOnly && valid(device.tlsFingerprint)) next + (device.id to Access(device,token)) else next
-        old?.client?.dispatcher?.cancelAll()
-        old?.client?.connectionPool?.evictAll()
+        if (old != null) retire(old)
     }
-    @Synchronized fun clear() = active.value.values.toList().forEach { update(it.device,null) }
+
+    @Synchronized fun clear() {
+        // Revoke every interceptor's access before returning to the switch handler.
+        val previous = active.value
+        active.value = emptyMap()
+        previous.values.forEach(::retire)
+    }
 }

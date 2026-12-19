@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 import com.autonion.automationcompanion.BuildConfig
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -116,6 +117,8 @@ class LocalServerLLMEngine private constructor(
         private const val TAG = "LocalServerLLM"
         private const val PREFS_NAME = "local_server_llm_prefs"
         private const val PREF_SERVER_URL = "server_url"
+        private const val PREF_SERVER_AGENT = "server_agent_id"
+        private const val PREF_SERVER_PIN = "server_agent_fingerprint"
         private const val PREF_SELECTED_MODEL = "selected_model"
 
         @Volatile
@@ -163,11 +166,24 @@ class LocalServerLLMEngine private constructor(
     init {
         scope.launch {
             combine(serverUrl, AgentTransport.sessions) { url, sessions ->
-                url to sessions.values.firstOrNull { it.url == url }
+                val exact = sessions.values.firstOrNull { it.url == url }
+                val saved = prefs.getString(PREF_SERVER_AGENT, null)
+                val pin = prefs.getString(PREF_SERVER_PIN, null)
+                val sameAgent = if (saved != null && pin != null && OllamaEndpoint.isAgent(url)) {
+                    sessions.values.singleOrNull {
+                        it.device.agentId == saved && it.device.tlsFingerprint == pin
+                    }
+                } else null
+                url to (exact ?: sameAgent)
             }.distinctUntilChanged().collectLatest { (url, session) ->
                 if (url != serverUrl.value || !OllamaEndpoint.isAgent(url)) return@collectLatest
                 if (session == null) close()
-                else if (_connectionStatus.value != ServerConnectionStatus.CONNECTING) initialize()
+                else if (session.url != url) {
+                    // Keep the model and identity when the verified Agent's listening port changes.
+                    synchronized(this@LocalServerLLMEngine) {
+                        if (serverUrl.value == url && access(session.url) === session) setServerUrl(session.url)
+                    }
+                } else if (_connectionStatus.value != ServerConnectionStatus.CONNECTING) initialize()
             }
         }
     }
@@ -209,10 +225,14 @@ class LocalServerLLMEngine private constructor(
     /**
      * Sets the server URL and persists it. Call [initialize] after this to connect.
      */
+    @Synchronized
     fun setServerUrl(url: String) {
         val cleanUrl = url.trim().trimEnd('/')
-        if (cleanUrl.isNotEmpty() && !OllamaEndpoint.allowedManual(cleanUrl, BuildConfig.DEBUG) && access(cleanUrl) == null) return
-        prefs.edit().putString(PREF_SERVER_URL, cleanUrl).apply()
+        val peer = access(cleanUrl)?.device
+        if (cleanUrl.isNotEmpty() && !OllamaEndpoint.allowedManual(cleanUrl, BuildConfig.DEBUG) && peer == null) return
+        prefs.edit().putString(PREF_SERVER_URL, cleanUrl)
+            .putString(PREF_SERVER_AGENT, peer?.agentId)
+            .putString(PREF_SERVER_PIN, peer?.tlsFingerprint).apply()
         api = null // Force re-creation on next initialize
         _availableModels.value = emptyList()
         _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
@@ -247,7 +267,8 @@ class LocalServerLLMEngine private constructor(
             Log.w(TAG, "No server URL configured")
             return@withContext
         }
-        if (!hasAllowedEndpoint || (OllamaEndpoint.isAgent(url) && session == null)) {
+        if (!hasAllowedEndpoint || (OllamaEndpoint.isAgent(url) && session == null) ||
+            (OllamaEndpoint.isManualLan(url) && !DesktopLan.canUseAddress(context))) {
             close()
             return@withContext
         }

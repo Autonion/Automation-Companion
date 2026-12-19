@@ -11,6 +11,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
 import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
+import com.autonion.automationcompanion.features.cross_device_automation.presentation.DirectLanPermission
+import com.autonion.automationcompanion.features.cross_device_automation.presentation.rememberDirectLanPermission
+
+@Composable
+internal fun rememberOllamaLanRequest(input: String, connect: () -> Unit): DirectLanPermission? {
+    if (!OllamaEndpoint.isManualLan(input.trim())) return null
+    return rememberDirectLanPermission(connect).takeUnless { it.granted }
+}
+
+@Composable
+internal fun OllamaLanNotice(permission: DirectLanPermission, color: Color = MaterialTheme.colorScheme.onSurface) {
+    Text(
+        if (permission.denied) "Direct local access is off. You can still use a paired Agent."
+        else "Connecting to this HTTPS address needs access to the local network. You can also use a paired Agent.",
+        style = MaterialTheme.typography.bodySmall, color = color
+    )
+}
 
 @Composable
 internal fun OllamaAgentPicker(

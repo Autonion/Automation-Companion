@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.autonion.automationcompanion.features.cross_device_automation.domain.RuleCondition
+import com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState
 import kotlinx.coroutines.flow.first
 
 class CrossDeviceAutomationManager(private val context: Context) : NetworkingManager.NetworkingListener {
@@ -38,6 +39,14 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     private lateinit var ruleEngine: RuleEngine
     private lateinit var eventPipeline: EventPipeline
     private lateinit var hostManager: HostManager
+    val discoveryMessage get() = hostManager.discoveryMessage
+    fun chooseDesktop() { if (isStarted) hostManager.chooseDesktop() }
+
+    private fun refreshLocalAccess() {
+        if (!isStarted) return
+        hostManager.refreshAccess()
+        networkingManager.refreshRoutes()
+    }
     private lateinit var clipboardMonitor: com.autonion.automationcompanion.features.cross_device_automation.event_source.ClipboardMonitor
     @Volatile private var isStarted = false
 
@@ -104,7 +113,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         
         hostManager = HostManager(context, deviceRepository,
             onNetworkReady = { networkingManager.retrySelectedConnections() },
-            onDeviceResolved = { networkingManager.retrySelectedConnections(it) })
+            onDeviceResolved = { id, chosen -> networkingManager.retrySelectedConnections(id, chosen) })
         
         val stateEvaluator = com.autonion.automationcompanion.features.cross_device_automation.state.StateEvaluator()
 
@@ -165,8 +174,12 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             "Initializing networking, event pipeline, and rule engine",
             TAG
         )
-        hostManager.startDiscovery()
-        networkingManager.start()
+        // Restore selections before Android can rediscover an approved but deselected desktop.
+        networkingManager.start {
+            synchronized(this) {
+                if (isStarted) hostManager.startDiscovery()
+            }
+        }
     }
 
     @Synchronized fun stop() {
@@ -306,6 +319,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         Log.d(TAG, "Pairing required for device: $deviceName ($deviceId)")
         scope.launch {
             val device = deviceRepository.getDeviceById(deviceId)
+            if (device?.connectionState != ConnectionState.PAIRING) return@launch
             _activePairingDevice.value = device
             _pairingError.value = null
         }
@@ -313,6 +327,10 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     override fun onPairingSuccess(deviceId: String) {
         Log.d(TAG, "Pairing succeeded for device: $deviceId")
+        onPairingClosed(deviceId)
+    }
+
+    override fun onPairingClosed(deviceId: String) {
         if (_activePairingDevice.value?.id == deviceId) {
             _activePairingDevice.value = null
             _pairingError.value = null
@@ -499,6 +517,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
                 getInstance(context).start()
             }
         }
+
+        fun onForeground() { instance?.refreshLocalAccess() }
 
         fun getInstance(context: Context): CrossDeviceAutomationManager {
             return instance ?: synchronized(this) {

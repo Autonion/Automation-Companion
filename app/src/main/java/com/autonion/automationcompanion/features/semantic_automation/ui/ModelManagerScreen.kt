@@ -967,6 +967,8 @@ private fun ServerConnectionCard(
                 engine.setServerUrl(selected)
                 agentScope.launch { engine.initialize() }
             }
+            val lan = rememberOllamaLanRequest(manualIpInput, onConnect)
+            if (lan != null) OllamaLanNotice(lan)
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -982,10 +984,10 @@ private fun ServerConnectionCard(
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
                 )
                 Button(
-                    onClick = onConnect,
+                    onClick = lan?.request ?: onConnect,
                     enabled = OllamaEndpoint.allowedManual(manualIpInput.trim())
                 ) {
-                    Text("Connect")
+                    Text(lan?.label ?: "Connect")
                 }
             }
 

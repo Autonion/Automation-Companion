@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
         val ageSignals = AgeSignalsRepository.getInstance(this)
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) {
+                com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.onForeground()
                 ageSignals.check(this@MainActivity, AgeCheck.FOREGROUND)
             }
 

@@ -46,6 +46,7 @@ import com.autonion.automationcompanion.features.cross_device_automation.CrossDe
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceRole
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceStatus
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 
 // ─── Colors ───────────────────────────────────────────────────
 private val CardGlass = Color(0xFF1A1D2E).copy(alpha = 0.55f)
@@ -65,6 +66,15 @@ fun DeviceManagementScreen(
     val viewModel = viewModel { DeviceManagementViewModel(manager) }
     val devices by viewModel.devices.collectAsState()
     val isEnabled by viewModel.isFeatureEnabled.collectAsState()
+    val scoped = DesktopLan.scoped(context)
+    val discoveryMessage by manager.discoveryMessage.collectAsState()
+    var editAddress by remember { mutableStateOf<String?>(null) }
+    if (isEnabled) devices.firstOrNull { it.id == editAddress && it.isPaired && !it.isConnected }?.let { device ->
+        DesktopAddressDialog(device, onDismiss = { editAddress = null }) { ip, port ->
+            manager.networkingManager.useAddress(device.id, ip, port)
+            editAddress = null
+        }
+    }
     val connected = devices.any { it.isSelected && it.isConnected }
     val activePairingDevice by viewModel.activePairingDevice.collectAsState()
     val pairingError by viewModel.pairingError.collectAsState()
@@ -138,6 +148,8 @@ fun DeviceManagementScreen(
                             when {
                                 !isEnabled -> "Disabled"
                                 connected -> "Connected"
+                                scoped && devices.none { it.isSelected && DesktopLan.canConnect(context, it) } ->
+                                    "Choose a desktop to connect"
                                 devices.any { it.isSelected } -> "Reconnecting to selected devices…"
                                 else -> "Looking for devices…"
                             },
@@ -162,6 +174,16 @@ fun DeviceManagementScreen(
 
         // ─── Sub-settings (when enabled) ────────────
         if (isEnabled) {
+            if (scoped) item {
+                GlassSettingsCard {
+                    Text(discoveryMessage ?: "Choose an Autonion Agent on the same network. Android remembers the desktops you approve.",
+                        color = secondaryTextColor, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = manager::chooseDesktop, modifier = Modifier.fillMaxWidth()) {
+                        Text("Choose desktop")
+                    }
+                }
+            }
             // Compatibility Warning
             item {
                 val warning by viewModel.compatibilityWarning.collectAsState()
@@ -403,7 +425,8 @@ fun DeviceManagementScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Turn on the toggle above to scan for and connect to nearby PCs.",
+                            if (scoped) "Turn on Cross-Device to choose a desktop or reconnect approved desktops."
+                            else "Turn on the toggle above to scan for and connect to nearby PCs.",
                             color = secondaryTextColor.copy(alpha = 0.5f),
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -420,7 +443,7 @@ fun DeviceManagementScreen(
             item {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Discovered Devices",
+                    if (scoped) "Your desktops" else "Discovered Devices",
                     color = textColor.copy(alpha = 0.6f),
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
@@ -431,7 +454,7 @@ fun DeviceManagementScreen(
 
             // ─── Empty + Scanning (Only when enabled and actively scanning) ───
             if (devices.isEmpty()) {
-                item {
+                if (!scoped) item {
                     ScanningState(isDark, textColor)
                 }
                 // ── Setup Guide (LLM-independent) ──
@@ -441,13 +464,19 @@ fun DeviceManagementScreen(
             }
 
             // ─── Device Cards ───────────────────────────
-            itemsIndexed(devices) { index, device ->
+            itemsIndexed(devices, key = { _, device -> device.id }) { index, device ->
                 StaggeredDeviceItem(
                     device = device,
                     index = index,
                     onToggleSelection = { viewModel.toggleDeviceSelection(device.id) },
                     onUnpair = { viewModel.unpairDevice(device.id) }
                 )
+                if (device.isPaired && !device.isConnected && !device.isServiceOnly &&
+                    !device.isPairingRequired && device.agentId != null) {
+                    TextButton(onClick = { editAddress = device.id }) {
+                        Text("Reconnect by IP address")
+                    }
+                }
             }
         }
     }
@@ -607,7 +636,8 @@ private fun SetupGuideCard(isDark: Boolean, textColor: Color) {
             // Steps
             SetupStep("1", "Download & install the Autonion Desktop Agent on your PC", textColor)
             SetupStep("2", "Run the Desktop Agent and ensure both devices are on the same WiFi", textColor)
-            SetupStep("3", "Your desktop will appear above automatically via mDNS discovery", textColor)
+            SetupStep("3", if (DesktopLan.scoped(LocalContext.current)) "Tap Choose desktop and select your Agent in Android’s picker"
+                else "Your desktop will appear above automatically via mDNS discovery", textColor)
             SetupStep("4", "For browser tasks, also install the Autonion Extension in Chrome", textColor)
 
             Spacer(Modifier.height(4.dp))

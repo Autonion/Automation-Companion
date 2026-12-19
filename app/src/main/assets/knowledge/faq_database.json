@@ -194,7 +194,7 @@
   },
   {
     "question": "Why can't my Android app find my Desktop Agent?",
-    "answer": "Use the same private Wi-Fi network. Guest isolation, a VPN, or multicast filtering can block local discovery. Check that the updated Desktop Agent is running, allow local network access and refresh the Android device list. The Agent advertises its encrypted port using mDNS.",
+    "answer": "Use the same private Wi-Fi network and check that the Desktop Agent is running. In Devices, tap Choose desktop if shown. Otherwise wait for automatic discovery. Guest isolation, a VPN or multicast filtering can block mDNS. If the desktop is already paired, you can also try Reconnect by IP address.",
     "tags": [
       "troubleshoot",
       "connection",
@@ -397,7 +397,7 @@
   },
   {
     "question": "How does mDNS discovery work?",
-    "answer": "mDNS (Multicast DNS) allows devices on the same local network to find each other without needing centralized servers or manual IP entry. The Desktop Agent broadcasts its presence, and the Android app listens for it.",
+    "answer": "The Desktop Agent announces its name and port on the local network using multicast DNS. If you see Choose desktop, Android lets you select an Agent and remembers that choice for later connections. Other builds discover desktops automatically. Always check the security code before pairing.",
     "tags": [
       "mdns",
       "discovery",
@@ -406,7 +406,7 @@
   },
   {
     "question": "When should I use Manual IP entry?",
-    "answer": "Use an HTTPS base URL for a separately secured Ollama server. For Autonion Agent, use local discovery and confirm the security code during pairing. A bare IP address cannot establish trust.",
+    "answer": "Use Reconnect by IP address when an already paired desktop is offline. Enter its private IPv4 address and secure port. New pairings require discovery and security code verification. For a standalone Ollama server, enter its HTTPS base URL in model settings. Direct connections may need local network access. You can decline and use a paired Agent through Choose desktop.",
     "tags": [
       "manual ip",
       "connection",

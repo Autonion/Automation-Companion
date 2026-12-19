@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.semantic_automation.ml
 
 import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object OllamaEndpoint {
@@ -10,6 +11,18 @@ internal object OllamaEndpoint {
         val url = endpoint.toHttpUrlOrNull() ?: return false
         return url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null &&
             !isAgent(endpoint) && (url.isHttps || (debug && url.host == "127.0.0.1"))
+    }
+
+    // Classify explicit LAN destinations without doing DNS lookups as the user types.
+    fun isManualLan(endpoint: String): Boolean {
+        if (!allowedManual(endpoint)) return false
+        val host = endpoint.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return false
+        if (':' in host) {
+            val prefix = host.substringBefore(':').toIntOrNull(16) ?: return false
+            return prefix in 0xfc00..0xfdff || prefix in 0xfe80..0xfebf
+        }
+        return DesktopLan.validAddress(host, allowLinkLocal = true) ||
+            host.endsWith(".local") || host.endsWith(".home.arpa")
     }
 
     fun destination(endpoint: String): String {

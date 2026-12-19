@@ -111,7 +111,7 @@ class InMemoryDeviceRepository : DeviceRepository {
 
     override suspend fun markAllDevicesOffline() {
         _devices.update { currentList ->
-            currentList.map { it.copy(status = DeviceStatus.OFFLINE) }
+            currentList.map { it.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null) }
         }
     }
 
