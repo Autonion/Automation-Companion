@@ -7,6 +7,13 @@ import android.os.Build
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceStatus
 
+internal fun Device.canKeepSocketFrom(original: Device): Boolean =
+    status == DeviceStatus.UNADVERTISED && isSelected && isConnected && isPaired &&
+        !manualAddress && !isServiceOnly && discoveredNetwork != null &&
+        discoveredNetwork == original.discoveredNetwork && id == original.id &&
+        agentId == original.agentId && name == original.name &&
+        ipAddress == original.ipAddress && port == original.port && tlsFingerprint == original.tlsFingerprint
+
 /** A service chosen in the system picker grants a route, never general access to saved IPs. */
 internal object DesktopLan {
     fun scoped(context: Context) =
@@ -16,6 +23,7 @@ internal object DesktopLan {
         context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
     fun canConnect(context: Context, device: Device): Boolean {
+        if (device.status == DeviceStatus.UNADVERTISED) return false
         if (!scoped(context) || device.ipAddress == "127.0.0.1") return true
         if (!device.manualAddress) return device.discoveredNetwork != null && device.status == DeviceStatus.ONLINE
         return validAddress(device.ipAddress) && device.isPaired && !device.isServiceOnly &&

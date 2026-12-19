@@ -19,6 +19,7 @@ internal class ScopedDesktopDiscovery(
     private val scope: CoroutineScope,
     private val publish: suspend (NsdServiceInfo, Boolean) -> Boolean,
     private val lost: suspend (String, Network?) -> Unit,
+    private val unadvertised: suspend (String, Network) -> Unit,
     private val message: (String?) -> Unit
 ) {
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -84,16 +85,18 @@ internal class ScopedDesktopDiscovery(
     fun refresh() {
         if (!running) return
         if (discovery == null) start()
-        for ((name, watch) in watches.toMap()) {
-            try {
-                nsd.checkPermissionForService(name, type, executor) { permission ->
-                    if (watches[name] === watch && permission != NsdManager.SERVICE_PERMISSION_GRANTED) {
-                        watch.failed()
-                    }
+        for ((name, watch) in watches.toMap()) checkAccess(name, watch)
+    }
+
+    private fun checkAccess(name: String, watch: Watch) {
+        try {
+            nsd.checkPermissionForService(name, type, executor) { permission ->
+                if (watches[name] === watch && permission != NsdManager.SERVICE_PERMISSION_GRANTED) {
+                    watch.failed()
                 }
-            } catch (_: RuntimeException) {
-                watch.failed()
             }
+        } catch (_: RuntimeException) {
+            watch.failed()
         }
     }
 
@@ -148,7 +151,15 @@ internal class ScopedDesktopDiscovery(
         private fun unavailable(route: Network?) {
             val key = name ?: return
             if (!current() || route != network) return
-            scope.launch { if (current() && route == network) lost(key, route) }
+            // Android may expire a multicast record while unicast traffic is still flowing.
+            // Block new connections immediately. Permission loss still invalidates the route.
+            scope.launch {
+                if (!current() || route != network) return@launch
+                if (route == null) lost(key, null) else {
+                    unadvertised(key, route)
+                    checkAccess(key, this@Watch)
+                }
+            }
         }
 
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = failed()

@@ -42,6 +42,16 @@ class PhaseDLanDeviceTest {
         val current = saved.copy(status = DeviceStatus.ONLINE, discoveredNetwork = net)
         assertTrue(DesktopLan.canConnect(app, current))
         assertFalse(DesktopLan.canConnect(app, current.copy(status = DeviceStatus.OFFLINE)))
+        val expired = current.copy(status = DeviceStatus.UNADVERTISED, connectionState = ConnectionState.CONNECTED)
+        assertFalse(DesktopLan.canConnect(app, expired))
+        assertTrue(expired.canKeepSocketFrom(current))
+        for (invalid in listOf(
+            expired.copy(connectionState = ConnectionState.PAIRING), expired.copy(isPaired = false),
+            expired.copy(isSelected = false), expired.copy(isServiceOnly = true), expired.copy(manualAddress = true),
+            expired.copy(discoveredNetwork = null), expired.copy(port = 5555),
+            expired.copy(tlsFingerprint = "b".repeat(64)), expired.copy(agentId = "other"),
+            expired.copy(ipAddress = "192.168.10.11"), expired.copy(status = DeviceStatus.OFFLINE)
+        )) assertFalse(invalid.canKeepSocketFrom(current))
         assertSame(net.socketFactory, AgentTransport.client(current).socketFactory)
         val manual = saved.copy(manualAddress = true)
         assertEquals(DesktopLan.canUseAddress(app), DesktopLan.canConnect(app, manual))

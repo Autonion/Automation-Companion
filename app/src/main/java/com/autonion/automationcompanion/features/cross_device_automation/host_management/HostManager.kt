@@ -55,6 +55,15 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
                     else device
                 } }
             },
+            unadvertised = { name, network ->
+                val available = connectivity.getNetworkCapabilities(network) != null
+                deviceIds[name]?.let { id -> deviceRepository.mutateDevice(id) { device ->
+                    if (device.manualAddress || device.name != name || device.discoveredNetwork != network) device
+                    else if (available && device.isConnected && device.isSelected && device.isPaired && !device.isServiceOnly)
+                        device.copy(status = DeviceStatus.UNADVERTISED)
+                    else device.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+                } }
+            },
             message = { message.value = it })
     } else null
 
@@ -72,6 +81,7 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
         val epoch = ++generation
         if (Build.VERSION.SDK_INT >= 37 && scoped != null) {
             scoped.start()
+            watchNetworks()
             refresh = scope.launch {
                 while (current(epoch)) {
                     delay(refreshIntervalMs)
@@ -123,8 +133,22 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
                     }
                 }
             } }
-            override fun onAvailable(network: Network) = changed()
-            override fun onLost(network: Network) = changed()
+            override fun onAvailable(network: Network) {
+                if (scoped == null) changed()
+            }
+            override fun onLost(network: Network) {
+                if (scoped == null) return changed()
+                scope.launch {
+                    if (!enabled || networkCallback !== identity) return@launch
+                    for (id in deviceIds.values.toSet()) {
+                        deviceRepository.mutateDevice(id) {
+                            if (it.discoveredNetwork == network)
+                                it.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+                            else it
+                        }
+                    }
+                }
+            }
         }
         networkCallback = callback
         try {

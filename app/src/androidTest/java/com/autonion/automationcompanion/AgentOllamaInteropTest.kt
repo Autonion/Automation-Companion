@@ -16,6 +16,7 @@ import com.autonion.automationcompanion.features.cross_device_automation.data.*
 import com.autonion.automationcompanion.features.cross_device_automation.domain.*
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventReceiver
 import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 import com.autonion.automationcompanion.features.cross_device_automation.networking.NetworkingManager
 import com.autonion.automationcompanion.features.semantic_automation.ml.*
 import kotlinx.coroutines.delay
@@ -38,11 +39,17 @@ class AgentOllamaInteropTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val pin = requireNotNull(args.getString("fingerprint"))
         val id = "unknown-id"
-        val device = Device(id, "Fixture PC", ipAddress = "127.0.0.1", port = 14546,
-            agentId = id, tlsFingerprint = pin, isSelected = true)
+        val directPort = args.getString("manualPort")?.toInt()
+        val route = directPort?.let {
+            require(Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37)
+            checkNotNull(context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork)
+        }
+        val device = Device(id, "Fixture PC", ipAddress = if (route == null) "127.0.0.1" else "10.0.2.2",
+            port = directPort ?: 14546, agentId = id, tlsFingerprint = pin, isSelected = true,
+            status = DeviceStatus.ONLINE, discoveredNetwork = route)
         val different = device.copy(tlsFingerprint = "0".repeat(64))
         val bad = AgentTransport.client(different)
-        val badRequest = Request.Builder().url("https://${AgentTransport.host(different.tlsFingerprint!!)}:14546/ollama/api/tags").build()
+        val badRequest = Request.Builder().url("https://${AgentTransport.host(different.tlsFingerprint!!)}:${device.port}/ollama/api/tags").build()
         try {
             bad.newCall(badRequest).execute().use { fail("Wrong certificate was accepted") }
         } catch (_: javax.net.ssl.SSLException) { /* exact certificate required */ }
@@ -74,6 +81,18 @@ class AgentOllamaInteropTest {
             assertTrue(AgentTransport.sessions.value.isEmpty())
             network.submitPairingPin(id, otp, pin)
             waitUntil { AgentTransport.sessions.value[id] != null }
+            if (route != null) {
+                val target = network.remoteTarget()
+                assertTrue(target.connected())
+                // An expired discovery record must not rotate the authenticated socket.
+                repo.mutateDevice(id) { it.copy(status = DeviceStatus.UNADVERTISED) }
+                waitUntil { AgentTransport.sessions.value[id] == null }
+                assertTrue(target.connected())
+                assertFalse(DesktopLan.canConnect(context, requireNotNull(repo.getDeviceById(id))))
+                repo.mutateDevice(id) { it.copy(status = DeviceStatus.ONLINE) }
+                waitUntil { AgentTransport.sessions.value[id] != null }
+                assertTrue(target.connected())
+            }
             val access = AgentTransport.sessions.value.getValue(id)
             assertEquals(pin, auth.trustedPin(id))
             assertNotEquals(auth.secretForAgent(id), auth.trustedSecret(id, pin))
@@ -99,10 +118,8 @@ class AgentOllamaInteropTest {
             check(!AccessibilityRouter.isServiceConnected())
             // The emulator's host alias reaches only our disposable loopback fixture.
             // A remembered desktop alone must not grant a route on target 37.
-            val directPort = args.getString("manualPort")?.toInt()
             if (directPort != null) {
-                require(Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37)
-                auth.rememberDevice(device.copy(ipAddress = "10.0.2.2", port = directPort, isPaired = true))
+                auth.rememberDevice(device.copy(isPaired = true, discoveredNetwork = null))
             }
             check(prefsSync.edit().putBoolean("feature_enabled", true).commit())
             ActivityScenario.launch(LocationSlotsActivity::class.java).use {

@@ -198,6 +198,10 @@ fun HardwareRemoteSheet(
     }
 }
 
+internal val isRealme get() = Build.BRAND.equals("realme", ignoreCase = true)
+internal const val REALME_BATTERY_HELP =
+    "Realme’s Smart mode can pause Autonion while locked. For screen-off use, check Battery usage → Allow background activity in this profile. This may use more battery."
+
 @Composable
 private fun ScreenOffBatteryHelp() {
     val context = LocalContext.current
@@ -208,12 +212,12 @@ private fun ScreenOffBatteryHelp() {
             context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
         showHelp = restricted || !power.isIgnoringBatteryOptimizations(context.packageName)
     }
-    if (!showHelp) return
+    // Android's allowlist does not tell us which per-profile mode Realme has selected.
+    if (!showHelp && !isRealme) return
 
-    val realme = Build.BRAND.equals("realme", ignoreCase = true)
     Column {
         Text(
-            if (realme) "If the remote disconnects while locked, open Battery usage and choose Allow background activity for Autonion. This can use more battery."
+            if (isRealme) REALME_BATTERY_HELP
             else "If the remote disconnects while locked, check Autonion’s battery settings. Allowing background activity can use more battery.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -225,7 +229,10 @@ private fun ScreenOffBatteryHelp() {
             } catch (_: ActivityNotFoundException) {
                 Toast.makeText(context, "Open Settings → Apps → Autonion → Battery.", Toast.LENGTH_LONG).show()
             }
-        }) { Text("Open app settings") }
+        }) {
+            if (isRealme) Text("Check Realme battery settings", color = MaterialTheme.colorScheme.error)
+            else Text("Open app settings")
+        }
     }
 }
 

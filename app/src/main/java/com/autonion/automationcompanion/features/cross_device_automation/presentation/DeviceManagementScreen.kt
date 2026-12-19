@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceRole
@@ -324,7 +326,12 @@ fun DeviceManagementScreen(
             // Battery Optimization
             item {
                 val powerManager = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-                val isIgnoringOptimizations = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                var isIgnoringOptimizations by remember(context) {
+                    mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+                }
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    isIgnoringOptimizations = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                }
 
                 GlassSettingsCard {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -375,23 +382,25 @@ fun DeviceManagementScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = textColor.copy(alpha = 0.7f)
+                                contentColor = if (isRealme) MaterialTheme.colorScheme.error else textColor.copy(alpha = 0.7f)
                             ),
                             border = ButtonDefaults.outlinedButtonBorder.copy(
                                 brush = SolidColor(textColor.copy(alpha = 0.15f))
                             )
                         ) {
                             Text(
-                                if (isIgnoringOptimizations) "Verify Background Settings" else "Open App Settings",
+                                if (isRealme) "Check Realme battery settings"
+                                else if (isIgnoringOptimizations) "Verify Background Settings" else "Open App Settings",
                                 fontSize = 13.sp
                             )
                         }
 
-                        if (isIgnoringOptimizations) {
+                        if (isRealme || isIgnoringOptimizations) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Battery optimization disabled. If disconnection persists, check 'App Settings > Battery'.",
-                                color = secondaryTextColor.copy(alpha = 0.5f),
+                                if (isRealme) REALME_BATTERY_HELP
+                                else "Android battery optimization is disabled. Check App settings → Battery if the connection drops.",
+                                color = secondaryTextColor,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp
                             )

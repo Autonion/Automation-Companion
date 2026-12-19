@@ -49,6 +49,8 @@ class NetworkingManager(
         var secret = ""
         var pairingSubmitted = false
         var helperSecret = ""
+        var advertised = true
+        var ollamaToken: String? = null
         var timeout: Job? = null
     }
 
@@ -171,15 +173,22 @@ class NetworkingManager(
     private suspend fun reconcile() {
         val saved = deviceRepository.getSelectedDevices().first()
         blockedDevices.retainAll(saved.map { it.id }.toSet())
-        val selected = saved.filter { DesktopLan.canConnect(context, it) }.associateBy { it.id }
+        val selected = saved.associateBy { it.id }
         for ((id, attempt) in attempts.toMap()) {
             val device = selected[id]
-            if (device == null || endpoint(device) != attempt.endpoint || attempt.generation != generation) {
+            if (device == null || !wanted(attempt, device)) {
                 retryJobs.remove(id)?.cancel()
                 finish(attempt, retry = false, reason = "Selection, network access or address changed")
+            } else {
+                val advertised = device.status != DeviceStatus.UNADVERTISED
+                if (attempt.advertised != advertised) {
+                    attempt.advertised = advertised
+                    // An Ollama request can open another HTTPS socket. Wait for fresh resolution.
+                    publishOllamaAccess(attempt)
+                }
             }
         }
-        for (id in retryJobs.keys.toList()) if (id !in selected) {
+        for (id in retryJobs.keys.toList()) if (selected[id]?.let { DesktopLan.canConnect(context, it) } != true) {
             retryJobs.remove(id)?.cancel(); retryCounts.remove(id)
             setState(id, ConnectionState.DISCONNECTED)
         }
@@ -193,13 +202,29 @@ class NetworkingManager(
     private fun current(attempt: Attempt): Boolean = enabled && attempt.generation == generation &&
         attempts[attempt.device.id] === attempt
 
-    private suspend fun wanted(attempt: Attempt): Boolean = current(attempt) &&
-        deviceRepository.getDeviceById(attempt.device.id)?.let {
-            it.isSelected && DesktopLan.canConnect(context, it) && endpoint(it) == attempt.endpoint
-        } == true
+    private fun wanted(attempt: Attempt, device: Device): Boolean {
+        if (!current(attempt) || !device.isSelected || endpoint(device) != attempt.endpoint) return false
+        if (device.status != DeviceStatus.UNADVERTISED) return DesktopLan.canConnect(context, device)
+        // A missed multicast refresh is not a dead WebSocket. Keep only the original
+        // authenticated socket on the same network. OkHttp's pings still detect loss.
+        return attempt.authenticated && activeConnections[device.id]?.socket === attempt.socket &&
+            device.canKeepSocketFrom(attempt.device)
+    }
+
+    private suspend fun wanted(attempt: Attempt): Boolean =
+        deviceRepository.getDeviceById(attempt.device.id)?.let { wanted(attempt, it) } == true
+
+    @Synchronized private fun publishOllamaAccess(attempt: Attempt) {
+        if (current(attempt) && !attempt.device.isServiceOnly)
+            AgentTransport.update(attempt.device, attempt.ollamaToken.takeIf { attempt.advertised })
+    }
 
     private suspend fun setState(id: String, state: ConnectionState) {
-        deviceRepository.mutateDevice(id) { it.copy(connectionState = state) }
+        deviceRepository.mutateDevice(id) {
+            if (state == ConnectionState.DISCONNECTED && it.status == DeviceStatus.UNADVERTISED)
+                it.copy(connectionState = state, status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+            else it.copy(connectionState = state)
+        }
     }
 
     private suspend fun connect(device: Device) {
@@ -303,7 +328,8 @@ class NetworkingManager(
         setState(id, ConnectionState.DISCONNECTED)
         if (!attempt.authenticated) listener?.onPairingClosed(id)
         Log.d(TAG, "Disconnected ${attempt.device.name}: $reason")
-        if (retry && DesktopLan.canConnect(context, attempt.device)) scheduleReconnect(id)
+        if (retry && deviceRepository.getDeviceById(id)?.let { DesktopLan.canConnect(context, it) } == true)
+            scheduleReconnect(id)
     }
 
     private suspend fun scheduleReconnect(id: String) {
@@ -484,10 +510,8 @@ class NetworkingManager(
             if (!attempt.authenticated) return
             if (type == "ollama_access") {
                 // A grant received just before Stop must not restore access after clear().
-                synchronized(this) {
-                    if (current(attempt) && !device.isServiceOnly) AgentTransport.update(device,
-                        jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString)
-                }
+                attempt.ollamaToken = jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString
+                publishOllamaAccess(attempt)
                 return // Never log or forward session tokens to command handlers.
             }
             listener?.onMessageReceived(device.id, text)
