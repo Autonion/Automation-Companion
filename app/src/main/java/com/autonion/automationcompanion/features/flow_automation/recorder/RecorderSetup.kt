@@ -1,9 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
-import android.content.Intent
 import com.autonion.automationcompanion.R
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -119,14 +117,20 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
         return
     }
     val noModelIntro = model == null && !manual && replaceId == null
+    val consent = remember(model, manual) { RecorderConsent() }
     val showOption: @Composable () -> Unit = {
         ShowOnScreenOption(connected, !busy && anchor != null) {
-            if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            else try {
-                val partial = listOf(prompt, answer).filter(String::isNotBlank).joinToString(" · ")
-                editor.beginRecording(activity, null, partial, requireNotNull(anchor), false, model)
-                dismiss()
-            } catch (e: Exception) { error = e.message ?: "Could not start the orb." }
+            val assistant = model.takeUnless { manual }
+            consent.request(true, assistant) {
+                try {
+                    check(assistant == null || RecorderModel.configured(activity, assistant.mode) == assistant) {
+                        "Assistant settings changed. Choose the destination again."
+                    }
+                    val partial = listOf(prompt, answer).filter(String::isNotBlank).joinToString(" · ")
+                    editor.beginRecording(activity, null, partial, requireNotNull(anchor), false, assistant)
+                    dismiss()
+                } catch (e: Exception) { error = e.message ?: "Could not start the orb." }
+            }
         }
     }
     RecorderSheet(
@@ -166,7 +170,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 if (guided) {
                     if (!reviewed) {
                         RecorderPrivacy(if (model.endpoint.isEmpty()) "Your description stays on this device."
-                            else "Ask may send your description and answers to ${android.net.Uri.parse(model.endpoint).host ?: model.name} to suggest steps. Leave out private information.")
+                            else "Ask may send your description and answers to ${model.destination} to suggest steps. Leave out private information.")
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             Text(activity.getString(R.string.flow_recorder_im_reading_your_request))
@@ -326,7 +330,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 if (guided && messaging) RecorderNote(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
                 if (guided) {
                     RecorderNote(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."
-                        else "${model.name} at ${android.net.Uri.parse(model.endpoint).host} may receive target names, labels, roles, positions, view and parent IDs, your words and the step type. These can include personal data. Images stay on this device.")
+                        else "${model.name} at ${model.destination} may receive target names, labels, roles, positions, view and parent IDs, your words and the step type. These can include personal data. Images stay on this device.")
                 }
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -338,65 +342,67 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 error.isNotEmpty() -> "Retry"
                 else -> activity.getString(R.string.flow_recorder_ask_assistant)
             }, enabled = prompt.isNotBlank() && (question == null || answer.isNotBlank())) {
-                busy = true
-                error = ""
-                switchMenu = false
-                reading = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                    try {
-                        val namedPackage = RecorderHints.packageFor(prompt, labels)
-                        val namedApp = labels.firstOrNull { it.second == namedPackage }?.first
-                        val request = try {
-                            question?.answer(answer) ?: RecorderAssistant { system, input ->
-                                model.reply(activity, system, input, sessionChoice = chosenModel != null)
-                            }.interpret(prompt, namedApp)
-                        } catch (missing: MissingSearchQuery) {
-                            // Keep the original app and action. The reply belongs in the editable query field.
-                            RecorderRequest(missing.app, emptyList(), true, missing.intent, query = "")
+                consent.request(false, model) {
+                    busy = true
+                    error = ""
+                    switchMenu = false
+                    reading = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                        try {
+                            val namedPackage = RecorderHints.packageFor(prompt, labels)
+                            val namedApp = labels.firstOrNull { it.second == namedPackage }?.first
+                            val request = try {
+                                question?.answer(answer) ?: RecorderAssistant { system, input ->
+                                    model.reply(activity, system, input, sessionChoice = chosenModel != null)
+                                }.interpret(prompt, namedApp)
+                            } catch (missing: MissingSearchQuery) {
+                                // Keep the original app and action. The reply belongs in the editable query field.
+                                RecorderRequest(missing.app, emptyList(), true, missing.intent, query = "")
+                            }
+                            coroutineContext.ensureActive()
+                            question = null
+                            answer = ""
+                            reviewNote = request.reviewNote
+                            draftRecipient = request.draftRecipient
+                            steps = request.steps
+                            destinations.clear()
+                            pickDestination = null
+                            for (step in steps.filter { it.action == GuideAction.OPEN_APP }) {
+                                val target = labels.singleOrNull { it.first.equals(step.value, true) }?.second
+                                    ?: RecorderHints.packageFor(step.value, labels)
+                                if (target != null) destinations[step.value] = target
+                            }
+                            messaging = request.intent == "message"
+                            chatOnly = request.intent == "chat" && namedApp != null &&
+                                prompt.opensChatOnly(namedApp, messageInstructions(prompt, namedApp).recipient)
+                            searchIntent = request.intent.takeIf { it in setOf("search", "play", "select") }.orEmpty()
+                            resultRule = request.resultRule
+                            query = request.query.orEmpty()
+                            if (messaging) {
+                                messageText = request.messageText.orEmpty()
+                                interval = messageOptions.seconds
+                                repeats = messageOptions.count
+                            }
+                            pkg = namedPackage?.takeIf { namedApp?.contains(request.app, ignoreCase = true) == true }
+                                ?: labels.singleOrNull { it.first.equals(request.app, true) }?.second
+                                ?: RecorderHints.packageFor(request.app, labels)
+                                // A model can shorten the app name even when the user typed its full installed label.
+                                ?: RecorderHints.packageFor(prompt, labels.filter { it.first.contains(request.app, true) }).orEmpty()
+                            picking = pkg.isEmpty()
+                            if (picking) search = request.app
+                            targetLines = request.targets.joinToString("\n")
+                            editProposal = picking
+                            reviewed = true
+                        } catch (next: OpeningQuestion) {
+                            question = next
+                            answer = ""
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: activity.getString(R.string.flow_recorder_the_assistant_is_unavailable) }
+                        finally {
+                            if (reading === coroutineContext[Job]) { busy = false; reading = null }
                         }
-                        coroutineContext.ensureActive()
-                        question = null
-                        answer = ""
-                        reviewNote = request.reviewNote
-                        draftRecipient = request.draftRecipient
-                        steps = request.steps
-                        destinations.clear()
-                        pickDestination = null
-                        for (step in steps.filter { it.action == GuideAction.OPEN_APP }) {
-                            val target = labels.singleOrNull { it.first.equals(step.value, true) }?.second
-                                ?: RecorderHints.packageFor(step.value, labels)
-                            if (target != null) destinations[step.value] = target
-                        }
-                        messaging = request.intent == "message"
-                        chatOnly = request.intent == "chat" && namedApp != null &&
-                            prompt.opensChatOnly(namedApp, messageInstructions(prompt, namedApp).recipient)
-                        searchIntent = request.intent.takeIf { it in setOf("search", "play", "select") }.orEmpty()
-                        resultRule = request.resultRule
-                        query = request.query.orEmpty()
-                        if (messaging) {
-                            messageText = request.messageText.orEmpty()
-                            interval = messageOptions.seconds
-                            repeats = messageOptions.count
-                        }
-                        pkg = namedPackage?.takeIf { namedApp?.contains(request.app, ignoreCase = true) == true }
-                            ?: labels.singleOrNull { it.first.equals(request.app, true) }?.second
-                            ?: RecorderHints.packageFor(request.app, labels)
-                            // A model can shorten the app name even when the user typed its full installed label.
-                            ?: RecorderHints.packageFor(prompt, labels.filter { it.first.contains(request.app, true) }).orEmpty()
-                        picking = pkg.isEmpty()
-                        if (picking) search = request.app
-                        targetLines = request.targets.joinToString("\n")
-                        editProposal = picking
-                        reviewed = true
-                    } catch (next: OpeningQuestion) {
-                        question = next
-                        answer = ""
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { error = e.message ?: activity.getString(R.string.flow_recorder_the_assistant_is_unavailable) }
-                    finally {
-                        if (reading === coroutineContext[Job]) { busy = false; reading = null }
                     }
+                    reading?.start()
                 }
-                reading?.start()
             }
             else if (!noModelIntro) RecorderAction(when {
                 !connected -> activity.getString(R.string.flow_recorder_enable_accessibility)
@@ -413,23 +419,24 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 (!guided || (steps.filter { it.action == GuideAction.OPEN_APP }.all { it.value in destinations } &&
                     pickDestination == null && targets.size <= 12 && targets.all { it.length <= 120 } && (!messaging || validMessage) &&
                     (searchIntent.isEmpty() || query.trim().length in 1..200))), onClick = {
-                if (!connected) activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                else try {
-                    if (guided) {
-                        check(RecorderModel.configured(activity, model.mode) == model) { "Assistant settings changed. Review the destination again." }
-                        RecorderScope.check(prompt, RecorderScope.controls(targets, steps))
-                    }
-                    if (guided && steps.isNotEmpty()) RecorderRequest(name, emptyList(), true, steps = steps).checkedPlan()
-                    editor.beginRecording(activity, pkg, hint.trim(), requireNotNull(anchor), replaceId != null,
-                        model.takeIf { guided }, targets, if (guided && chatOnly)
-                            MessageRecording("", 1, 0, draftOnly = true, recipient = messageOptions.recipient)
-                        else if (guided && messaging)
-                            MessageRecording(messageText, requireNotNull(count), if (count == 1) 0L else (requireNotNull(seconds) * 1000).toLong(),
-                                messageOptions.draftOnly, draftRecipient.ifBlank { messageOptions.recipient }) else null,
-                        if (guided && searchIntent.isNotEmpty()) SearchRecording(query.trim(), searchIntent == "play", searchIntent != "search", resultRule) else null,
-                        if (guided) steps else emptyList(), destinations.toMap())
-                    dismiss()
-                } catch (e: Exception) { error = e.message ?: "Could not open the selected app." }
+                consent.request(true, model.takeIf { guided }) {
+                    try {
+                        if (guided) {
+                            check(RecorderModel.configured(activity, model.mode) == model) { "Assistant settings changed. Review the destination again." }
+                            RecorderScope.check(prompt, RecorderScope.controls(targets, steps))
+                        }
+                        if (guided && steps.isNotEmpty()) RecorderRequest(name, emptyList(), true, steps = steps).checkedPlan()
+                        editor.beginRecording(activity, pkg, hint.trim(), requireNotNull(anchor), replaceId != null,
+                            model.takeIf { guided }, targets, if (guided && chatOnly)
+                                MessageRecording("", 1, 0, draftOnly = true, recipient = messageOptions.recipient)
+                            else if (guided && messaging)
+                                MessageRecording(messageText, requireNotNull(count), if (count == 1) 0L else (requireNotNull(seconds) * 1000).toLong(),
+                                    messageOptions.draftOnly, draftRecipient.ifBlank { messageOptions.recipient }) else null,
+                            if (guided && searchIntent.isNotEmpty()) SearchRecording(query.trim(), searchIntent == "play", searchIntent != "search", resultRule) else null,
+                            if (guided) steps else emptyList(), destinations.toMap())
+                        dismiss()
+                    } catch (e: Exception) { error = e.message ?: "Could not open the selected app." }
+                }
             })
         },
         alternatives = {
@@ -448,4 +455,5 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
             }
         }
     )
+    RecorderConsentDialog(consent, connected)
 }

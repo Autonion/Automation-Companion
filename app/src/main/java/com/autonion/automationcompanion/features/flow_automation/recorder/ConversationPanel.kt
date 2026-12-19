@@ -154,7 +154,7 @@ internal class ConversationPanel(
         } else {
             label("Switch to ${next.name}?")
             label(if (next.endpoint.isBlank()) "Future suggestions will use the on-device model."
-                else "Future requests can send your words, current step type, targets and visible control labels, positions and IDs to ${android.net.Uri.parse(next.endpoint).host ?: next.name}. Labels may contain personal data.")
+                else "Future requests can send your words, current step type, targets and visible control labels, positions and IDs to ${next.destination}. Labels may contain personal data.")
             label("No chat history, screenshots or saved graph will be transferred. This does not change the app default.")
             action("Use for this recording") {
                 changeFailed = !requireNotNull(session).confirmSwitch(next, RecorderModel.configured(context, next.mode))

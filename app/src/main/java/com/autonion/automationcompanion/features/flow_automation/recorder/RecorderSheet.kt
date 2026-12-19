@@ -262,7 +262,7 @@ internal fun RecorderModels(current: RecorderModel?, options: List<RecorderModel
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(model.displayName, fontWeight = FontWeight.Medium)
-                        RecorderNote(model.availability() + (android.net.Uri.parse(model.endpoint).host?.let { " · $it" } ?: ""))
+                        RecorderNote(model.availability() + (if (model.endpoint.isBlank()) "" else " · ${model.destination}"))
                     }
                     if (model == current) Icon(painterResource(R.drawable.flow_check), "Current assistant", tint = mint)
                 }
@@ -274,7 +274,7 @@ internal fun RecorderModels(current: RecorderModel?, options: List<RecorderModel
         Text("Switch to ${next.displayName}?", style = MaterialTheme.typography.titleLarge)
         RecorderPrivacy(if (next.endpoint.isBlank()) "Future requests will run on this device."
             else "Future requests may send your words, current step, visible labels, roles, positions and IDs to " +
-                "${android.net.Uri.parse(next.endpoint).host ?: next.name}. These may contain personal data. Images and chat history stay on this device.")
+                "${next.destination}. These may contain personal data. Images and chat history stay on this device.")
         RecorderAction("Use for this recording", true) { select(next) }
         TextButton(onClick = { selected = null }) { Text("Keep current assistant") }
     }

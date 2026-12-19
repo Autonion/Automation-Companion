@@ -47,6 +47,7 @@ internal suspend fun recorderCloudReply(
 
 /** Identifies the destination shown at consent time. Credentials never enter the draft. */
 internal data class RecorderModel(val mode: InferenceMode, val model: String, val endpoint: String) {
+    val destination: String get() = com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint.destination(endpoint)
     val name: String get() = when (mode) {
         InferenceMode.LOCAL_SLM -> "on-device model ${File(model).nameWithoutExtension}"
         InferenceMode.SERVER_LLM -> "Ollama · $model"
@@ -68,7 +69,7 @@ internal data class RecorderModel(val mode: InferenceMode, val model: String, va
                 InferenceMode.LOCAL_SLM -> ModelStorageManager(context).getActiveModelPath()
                     ?.let { RecorderModel(mode, it, "") }
                 InferenceMode.SERVER_LLM -> LocalServerLLMEngine.getInstance(context).let {
-                    if (it.serverUrl.value.isBlank() || it.selectedModelName.value.isBlank()) null
+                    if (!it.hasAllowedEndpoint || it.selectedModelName.value.isBlank()) null
                     else RecorderModel(mode, it.selectedModelName.value, it.serverUrl.value)
                 }
                 InferenceMode.CLOUD_API -> CloudApiLLMEngine.getInstance(context).let {
