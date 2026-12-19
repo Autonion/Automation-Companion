@@ -180,6 +180,7 @@ internal class RecorderOverlay(
     private var cropAfterGrant: Pair<RecordedSelector, Rect>? = null
     private var atTop = false
     private var atRight = true
+    private var manuallyPlaced = false
     private var savedBounds: Rect? = null
     private var highlight: View? = null
     private var highlightAction: (() -> Unit)? = null
@@ -243,6 +244,7 @@ internal class RecorderOverlay(
         }
         // A screen reader can reposition the recorder without a drag gesture.
         androidx.core.view.ViewCompat.addAccessibilityAction(this, "Move to opposite corner") { _, _ ->
+            manuallyPlaced = true
             atTop = !atTop
             atRight = !atRight
             sizePanel(resetScroll = false)
@@ -283,6 +285,7 @@ internal class RecorderOverlay(
                     else {
                         if (event.actionMasked == MotionEvent.ACTION_UP) {
                             val area = usableDisplay()
+                            manuallyPlaced = true
                             atTop = event.rawY < area.centerY()
                             atRight = event.rawX >= area.centerX()
                         }
@@ -808,6 +811,7 @@ internal class RecorderOverlay(
         displays.unregisterDisplayListener(displayListener)
         AccessibilityRouter.unregister(this)
         clearSelection()
+        cancelKeyboardLayout()
         runCatching { wm.removeViewImmediate(dock) }
         service.stopService(Intent(service, RecorderProjectionService::class.java))
     }
@@ -1203,7 +1207,45 @@ internal class RecorderOverlay(
             scheduleKeyboardLayout()
             view.onApplyWindowInsets(insets)
         }
+        if (android.os.Build.VERSION.SDK_INT >= 30) observeKeyboardAnimation()
         wm.addView(dock, layout)
+    }
+
+    private var reservedImeHeight = 0
+
+    // Reserve the final keyboard height before its first frame. On dismissal
+    // keep that space until the keyboard has finished sliding out.
+    @androidx.annotation.RequiresApi(30)
+    private fun observeKeyboardAnimation() {
+        dock.setWindowInsetsAnimationCallback(object : android.view.WindowInsetsAnimation.Callback(
+            DISPATCH_MODE_CONTINUE_ON_SUBTREE
+        ) {
+            private var current: android.view.WindowInsetsAnimation? = null
+
+            override fun onStart(
+                animation: android.view.WindowInsetsAnimation,
+                bounds: android.view.WindowInsetsAnimation.Bounds
+            ): android.view.WindowInsetsAnimation.Bounds {
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) {
+                    current = animation
+                    reservedImeHeight = bounds.upperBound.bottom
+                    updateKeyboardLayout.run()
+                }
+                return bounds
+            }
+
+            override fun onProgress(
+                insets: WindowInsets,
+                runningAnimations: MutableList<android.view.WindowInsetsAnimation>
+            ): WindowInsets = insets
+
+            override fun onEnd(animation: android.view.WindowInsetsAnimation) {
+                if (current !== animation) return
+                current = null
+                reservedImeHeight = 0
+                scheduleKeyboardLayout()
+            }
+        })
     }
 
     private val updateKeyboardLayout = Runnable {
@@ -1217,13 +1259,26 @@ internal class RecorderOverlay(
             }
         }
     }
-    private val settledKeyboardLayout = Runnable { updateKeyboardLayout.run() }
+    // Non-focusable overlays may only get Accessibility window events. Check
+    // during the transition too, without polling while the keyboard is idle.
+    private val keyboardChecks = listOf(64L, 150L, 260L, 400L).map { delay ->
+        delay to Runnable { updateKeyboardLayout.run() }
+    }
+
+    private fun cancelKeyboardLayout() {
+        reservedImeHeight = 0
+        dock.removeCallbacks(updateKeyboardLayout)
+        keyboardChecks.forEach { (_, action) -> dock.removeCallbacks(action) }
+    }
+
     private fun scheduleKeyboardLayout() {
         if (!dock.isAttachedToWindow || active !== this) return
         dock.removeCallbacks(updateKeyboardLayout)
         dock.postOnAnimation(updateKeyboardLayout)
-        dock.removeCallbacks(settledKeyboardLayout)
-        dock.postDelayed(settledKeyboardLayout, 350L)
+        keyboardChecks.forEach { (delay, action) ->
+            dock.removeCallbacks(action)
+            dock.postDelayed(action, delay)
+        }
     }
 
     private suspend fun inspectShown(screen: ScreenLesson, words: String? = null, crop: Boolean = false) {
@@ -1944,6 +1999,7 @@ internal class RecorderOverlay(
         if (scan != null && !searching) button(service.getString(R.string.flow_recorder_cancel_selection)) { reset("") }
         reviewChoices()
         button(service.getString(R.string.flow_recorder_move_assistant)) {
+            manuallyPlaced = true
             atTop = !atTop
             atRight = !atRight
             render()
@@ -2288,7 +2344,7 @@ internal class RecorderOverlay(
         area.set(metrics.bounds)
         val bars = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         area.inset(bars.left, bars.top, bars.right, bars.bottom)
-        val ime = maxOf(dock.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0,
+        val ime = maxOf(reservedImeHeight, dock.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0,
             metrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom)
         area.bottom = minOf(area.bottom, metrics.bounds.bottom - ime)
         // Non-focusable accessibility overlays do not always receive the app keyboard's insets.
@@ -2399,12 +2455,29 @@ internal class RecorderOverlay(
         header.measure(measureWidth, View.MeasureSpec.UNSPECIFIED)
         panel.measure(measureWidth, View.MeasureSpec.UNSPECIFIED)
         val headerHeight = header.measuredHeight + if (collapsed) 0 else dp(1)
-        val bodyRoom = if (wantsInput) area.height() - headerHeight else
-            minOf(dp(396), maxOf(area.height() / 2, dp(172)))
+        val target = (lesson?.target?.control?.bounds ?: lesson?.target?.text?.bounds ?: plan?.proposedBounds
+            ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
+        val appField = (lesson?.target?.control ?: plan?.proposedControl ?: selected)?.isTextField == true
+        // The keyboard already reduced the usable area. Halving it again can cut through
+        // the reply row even when the entire review fits between the field and keyboard.
+        val availableBody = (area.height() - headerHeight).coerceAtLeast(0)
+        val bodyRoom = when {
+            wantsInput -> availableBody
+            appField && target != null -> {
+                val besideField = maxOf(target.top - area.top, area.bottom - target.bottom) - headerHeight
+                minOf(availableBody, dp(396), besideField.coerceAtLeast(dp(172)))
+            }
+            else -> minOf(dp(396), maxOf(area.height() / 2, dp(172)))
+        }
         size.height = minOf(area.height(), headerHeight +
-            if (collapsed) 0 else minOf(panel.measuredHeight, bodyRoom.coerceAtLeast(0)))
-        val target = (lesson?.target?.control?.bounds ?: lesson?.target?.text?.bounds ?: plan?.proposedBounds ?: selected?.bounds ?: savedBounds)?.let { Rect(it).apply { inset(-dp(8), -dp(8)) } }
+            if (collapsed) 0 else minOf(panel.measuredHeight, bodyRoom))
         var placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
+        // An app-owned IME may start moving before Android notifies the accessibility
+        // overlay. Place the review next to a top input before the first keyboard frame.
+        if (appField && !collapsed && !manuallyPlaced && target != null &&
+            target.bottom in area.top..placement.top && target.top - area.top < size.height) {
+            placement.offsetTo(placement.left, target.bottom)
+        }
         if (collapsed && target != null && Rect.intersects(placement, target)) {
             size.width = minOf(dp(56), area.width())
             size.height = minOf(dp(56), area.height())
@@ -3151,6 +3224,7 @@ internal class RecorderOverlay(
     private suspend fun hidePanel(): Long {
         removeHighlight()
         val time = SystemClock.uptimeMillis()
+        cancelKeyboardLayout()
         if (dock.parent != null) wm.removeViewImmediate(dock)
         delay(120)
         return time
