@@ -40,6 +40,10 @@ enum class ResponseMode(val label: String, val emoji: String) {
     /** RAG-based answer from knowledge docs */
     KNOWLEDGE("Knowledge", "📚"),
 
+    ON_DEVICE_AI("On-device AI", "✦"),
+    OLLAMA_AI("Local Ollama", "✦"),
+    CLOUD_AI("Cloud AI", "✦"),
+
     /** LLM conversational response */
     CHAT("Chat", "💬"),
 
@@ -57,6 +61,9 @@ enum class ResponseMode(val label: String, val emoji: String) {
  * Optional interactive widget attached to a chat message.
  */
 sealed class ActionWidget {
+    /** Only the provider ID is saved. Support destinations never come from generated text. */
+    data class ProviderHelp(val provider: ProviderSupport) : ActionWidget()
+
     /** Stop button for scheduled/long-running tasks */
     data class StopButton(val taskId: String) : ActionWidget()
 
