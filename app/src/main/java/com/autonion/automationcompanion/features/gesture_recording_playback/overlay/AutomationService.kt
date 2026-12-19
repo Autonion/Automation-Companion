@@ -399,8 +399,9 @@ class AutomationService : AccessibilityService() {
         scope.cancel()
         AccessibilityRouter.onServiceDestroyed()
         
-        // Stop Cross-Device Automation Manager
-        com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.getInstance(this).stop()
+        // The Agent connection belongs to the user's Cross-Device toggle.
+        com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
+            .getInstance(this).onAccessibilityDisconnected()
     }
 
     fun setLoopCount(count: Int) {

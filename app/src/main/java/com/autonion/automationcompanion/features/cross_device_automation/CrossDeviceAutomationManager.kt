@@ -37,7 +37,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     private lateinit var eventPipeline: EventPipeline
     private lateinit var hostManager: HostManager
     private lateinit var clipboardMonitor: com.autonion.automationcompanion.features.cross_device_automation.event_source.ClipboardMonitor
-    private var isStarted = false
+    @Volatile private var isStarted = false
 
     // Desktop Flow Manager — lazy init after networkingManager is available
     val desktopFlowManager: DesktopFlowManager by lazy {
@@ -49,8 +49,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     // Preferences
-    private val prefs = context.getSharedPreferences("cross_device_prefs", Context.MODE_PRIVATE)
-    private val PREF_FEATURE_ENABLED = "feature_enabled"
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val PREF_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
 
     // Reactive StateFlow so the ViewModel updates when desktop pushes state changes
@@ -147,8 +146,11 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         }
     }
 
-    fun start() {
-        if (isStarted) return
+    @Synchronized fun start() {
+        if (isStarted) {
+            acquireLocksIfNeeded()
+            return
+        }
         if (!isFeatureEnabled()) {
             Log.d(TAG, "Feature disabled by user. Not starting.")
             DebugLogger.info(
@@ -168,12 +170,12 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             "Initializing networking, event pipeline, and rule engine",
             TAG
         )
-        acquireLocks()
+        acquireLocksIfNeeded()
         hostManager.startDiscovery()
         networkingManager.start()
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         if (!isStarted) return
         isStarted = false
         Log.i(TAG, "CrossDeviceAutomationManager stopped")
@@ -195,7 +197,11 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         _pairingError.value = null
     }
 
-    private fun acquireLocks() {
+    // Preserve the previous lifetime of background locks. Foreground-only
+    // Agent users do not need the phone held awake after they leave the app.
+    private fun acquireLocksIfNeeded() {
+        if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected() ||
+            wakeLock?.isHeld == true || wifiLock?.isHeld == true) return
         try {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             wakeLock = powerManager.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "AutomationCompanion::CrossDeviceWakeLock")
@@ -221,6 +227,10 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
                 TAG
             )
         }
+    }
+
+    @Synchronized fun onAccessibilityDisconnected() {
+        releaseLocks()
     }
 
     private fun releaseLocks() {
@@ -527,9 +537,19 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     companion object {
         private const val TAG = "CrossDeviceManager"
         /** Minimum Autonion Agent version required for full feature compatibility. */
-        private const val MIN_REQUIRED_AGENT_VERSION = "2.0.5"
+        private const val MIN_REQUIRED_AGENT_VERSION = "2.1.0"
         @Volatile
         private var instance: CrossDeviceAutomationManager? = null
+
+        private const val PREFS_NAME = "cross_device_prefs"
+        private const val PREF_FEATURE_ENABLED = "feature_enabled"
+
+        fun restoreIfEnabled(context: Context) {
+            if (context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_FEATURE_ENABLED, false)) {
+                getInstance(context).start()
+            }
+        }
 
         fun getInstance(context: Context): CrossDeviceAutomationManager {
             return instance ?: synchronized(this) {
