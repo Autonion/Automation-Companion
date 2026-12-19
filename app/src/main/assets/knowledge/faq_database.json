@@ -1,7 +1,7 @@
 [
   {
     "question": "How do I connect my desktop to the Android app?",
-    "answer": "To connect your desktop:\n1. Install and run the Autonion Desktop Agent on your PC.\n2. Make sure both devices are on the same Wi-Fi network.\n3. On the Desktop Agent, go to the Connect tab and ensure 'Allow New Pairings' is on.\n4. Open the Autonion app on Android and go to Cross-Device Automation > Devices tab.\n5. The desktop should appear automatically via mDNS discovery.\n6. Tap the device name. A 6-digit PIN will appear on the Desktop Agent screen.\n7. Enter the PIN on your Android device within 120 seconds to complete pairing.\n8. You'll see a 'Connected' status. Future connections are automatic — no PIN needed again.\n\nIf auto-discovery fails, you can manually enter the IP address shown in the Desktop Agent window.",
+    "answer": "Update Autonion Agent to 2.1.0 or later. Use the same trusted Wi-Fi network and allow new pairings in Connect on the PC. On Android open Cross-Device Sync → Devices and select the PC. Compare the security code on both screens. Cancel if they differ. When they match, confirm and enter the six-digit PIN before it expires. Older pairings need this once to establish the encrypted connection.",
     "tags": [
       "connection",
       "setup",
@@ -11,8 +11,11 @@
   },
   {
     "question": "What is Semantic Automation?",
-    "answer": "On Android 14 or later, open Record with assistance in Flow Builder. Use Assistant settings to choose a model or record manually. Confirm the launch and approve each step. Finish recording, review the graph and save it. Run replays the saved steps locally.",
+    "answer": "Semantic Automation has moved into Flow Builder. On Android 14 or later, open a flow and tap the round Trace face above Run. Long-press it to see Record with assistance. Describe a task or choose Show me on screen. You choose the app, targets and steps to keep. Review the connections before running the flow.",
     "tags": [
+      "flow builder",
+      "record with assistance",
+      "trace",
       "semantic",
       "automation",
       "ai",
@@ -21,7 +24,7 @@
   },
   {
     "question": "How do I set up Ollama for the AI features?",
-    "answer": "Ollama provides the local LLM that powers AI features:\n1. Download Ollama from https://ollama.ai and install it on your PC.\n2. Open a terminal and run: ollama pull qwen2.5:3b (or your preferred model).\n3. Ollama starts a server at http://localhost:11434 automatically.\n4. In the Autonion Android app, go to Omni-Chat settings.\n5. Enter your PC's IP address (e.g., 192.168.x.x:11434) as the server URL.\n6. Tap 'Test Connection' to verify it works.\n\nRecommended models: qwen2.5:3b for speed, qwen2.5:7b for accuracy.",
+    "answer": "Run Ollama with an installed local model on your PC. Pair the PC in Cross-Device Sync. In Autonion Agent open Connect and turn on Share local AI models. On Android choose Server LLM in Assistant settings or Omni-Chat, select your paired PC and pick a model. Keep Ollama on localhost. In Ollama Settings turn off ‘Expose Ollama to the network’. If you previously changed OLLAMA_HOST, set it to 127.0.0.1:11434 and restart Ollama. You can also enter a trusted HTTPS Ollama base URL without the Agent. Saved HTTP addresses are blocked.",
     "tags": [
       "ollama",
       "setup",
@@ -32,7 +35,7 @@
   },
   {
     "question": "Why is the automation doing random actions?",
-    "answer": "This usually happens when:\n1. **Model too small**: Smaller models (1-3B parameters) may hallucinate on complex tasks. Try upgrading to a 7B model.\n2. **Complex prompts**: Break down complex requests into simpler steps instead of one long prompt.\n3. **Screen noise**: Too many UI elements confuse the model. Try closing unnecessary apps.\n4. **Network timeout**: If the LLM takes too long, the engine may fall back to rule-based actions which may not match the intent.\n\nTip: Use the Omni-Chatbot to send structured commands (like 'press next' or 'turn off wifi') which bypass the LLM entirely.",
+    "answer": "Stop the run and inspect the active node. Check the target label, app, crop, timing and both outgoing paths. During recording, use Retry search or point to the intended target before approving it. Saved steps can affect the app immediately when you choose to try them.",
     "tags": [
       "troubleshooting",
       "semantic",
@@ -42,7 +45,7 @@
   },
   {
     "question": "How do I sync clipboard between devices?",
-    "answer": "Clipboard sync works automatically when devices are connected:\n1. Connect your Android device to the Desktop Agent (see device connection FAQ).\n2. Clipboard sync starts automatically \u2014 any text copied on one device appears on the other.\n3. For privacy, clipboard data is only synced locally over your Wi-Fi network and is never sent to any cloud server.\n\nNote: Only text content is synced. Images and files are not supported yet.",
+    "answer": "Clipboard sync is optional. Open the paired device’s settings under Cross-Device Sync and check the clipboard switch. With sync enabled, clipboard text can be sent to the paired device. Turn it off before copying anything sensitive.",
     "tags": [
       "clipboard",
       "sync",
@@ -51,7 +54,7 @@
   },
   {
     "question": "What automations can I create?",
-    "answer": "Autonion supports several automation types:\n\n🎯 **Direct Actions**: Press keys or enter text\n🤖 **Semantic Automation**: Record approved taps in a chosen app\n🔗 **Cross-Device**: Send commands to your desktop ('on my laptop open Chrome')\n⏱️ **Scheduled Tasks**: Repeat actions on a timer ('click next every 1 minute')\n📋 **Flow Builder**: Create visual automation workflows with drag-and-drop. Includes Screen Understanding nodes with 3 modes.\n👋 **Gesture Recording**: Record and replay touch gestures\n📡 **System Context**: Location, battery, time, WiFi, and app-based automations\n🔍 **Visual Triggers**: Screen-pattern-based automations\n🔀 **Desktop Flows**: Create and run visual node-based workflows on the Desktop Agent. Trigger them remotely from your phone.\n🔓 **Desktop Unlock**: Unlock your Windows PC remotely from your phone, even before login.",
+    "answer": "Use Flow Builder for connected steps and conditional paths, Gesture Recording for fixed gestures, UI Recognition AI for controls or text, Visual Triggers for images and System Context for events such as battery level. Record with assistance is inside Flow Builder. Cross-Device Sync has separate desktop flows.",
     "tags": [
       "features",
       "overview",
@@ -60,8 +63,11 @@
   },
   {
     "question": "How to use the Flow Builder?",
-    "answer": "The Flow Builder lets you create visual automation workflows. It's available on both Android and Desktop:\n\n**Android Flow Builder:**\n1. Go to Flow Builder from the home screen.\n2. Tap '+' to create a new flow.\n3. Add a Start node, then action nodes (Gesture, Screen Understanding, Delay, Launch App, etc.).\n4. Connect nodes by dragging between connection points.\n5. Tap 'Run' to execute.\n\n**Screen Understanding node** (formerly Screen ML) has 3 modes:\n- 🔲 **Elements**: YOLO + UI Attributes — best for complex UIs\n- 🧩 **UI Attribute**: Accessibility-only — lightweight, no screenshot needed\n- 📝 **OCR**: Text recognition — find and interact with text on screen\n\n**Desktop Flow Builder** (in the Autonion Desktop Agent) supports 18+ node types including Click, Type, Keyboard hotkeys, Launch App, Conditional, Visual Trigger, UI Detect, Unlock, and Data Iterator. Desktop flows can be triggered remotely from the Android app's Cross-Device > Flows tab.",
+    "answer": "In Android Flow Builder, create a flow or open an existing one. Start is already present. Add nodes with + and drag between their ports. Tap a connection to edit its condition. On Android 14 or later, tap Trace above Run for Record with assistance. Review the graph, save it, then choose Run. Desktop flows are edited in the Desktop Agent.",
     "tags": [
+      "drafts",
+      "record with assistance",
+      "trace",
       "flow",
       "builder",
       "workflow",
@@ -80,7 +86,7 @@
   },
   {
     "question": "How does the browser extension work?",
-    "answer": "The Autonion browser extension enables web automation:\n1. Install the extension in your browser (Lemur/Chrome-based browsers work best).\n2. The extension connects to the Desktop Agent via WebSocket.\n3. When you send a browser-related command, the extension captures the webpage DOM.\n4. The engine reads the page structure and carries out requested interactions with elements (clicks, types, scrolls).\n5. Results are sent back to your Android app.\n\nThe extension is needed because the Accessibility Service can only see native Android UI elements, not web page content.",
+    "answer": "The Android browser extension can provide page information through a local bridge. The desktop extension connects to the Desktop Agent. In Android Flow Builder you can record a visible browser control or crop an image without installing an extension. Avoid recording private pages.",
     "tags": [
       "browser",
       "extension",
@@ -90,7 +96,7 @@
   },
   {
     "question": "How to stop a running automation?",
-    "answer": "There are several ways to stop automations:\n\n1. **Omni-Chat Stop Button**: For scheduled tasks, tap the 'Stop' button shown in the chat.\n2. **Notification**: Tap the 'Stop' action in the persistent automation notification.\n3. **Flow Builder**: Tap Stop during a run.\n4. **Kill Switch**: In cross-device mode, send a 'stop' command to halt remote automation.\n\nEmergency: If everything freezes, disable the Accessibility Service from Android Settings > Accessibility.",
+    "answer": "During a Flow Builder run, choose Stop in the run controls or its notification. During recording, Stop ends the session and may ask what to do with an unfinished step. Check the graph before leaving. To end a timer started in Omni-Chat, use its Stop button.",
     "tags": [
       "stop",
       "cancel",
@@ -100,7 +106,7 @@
   },
   {
     "question": "What is the Automation Debugger?",
-    "answer": "The Automation Debugger helps you understand what happened during an automation:\n1. Go to Automation Debugger from the home screen.\n2. View logs categorized by: Accessibility Events, Cross-Device Sync, Semantic Actions, etc.\n3. Tap any log category to see detailed entries with timestamps.\n4. Use this to diagnose why an automation failed or behaved unexpectedly.\n\nThe debugger is essential for troubleshooting complex automations.",
+    "answer": "Open Debugger on Home. Choose Flow Builder and inspect the event time, step and error details. Check a failed node and its connections before retrying. Logs may include private app or screen information. Review them before sharing.",
     "tags": [
       "debugger",
       "logs",
@@ -110,7 +116,7 @@
   },
   {
     "question": "Is my data private and secure?",
-    "answer": "You choose where AI requests are processed in Omni-Chat settings. An on-device model runs on your phone. Ollama and cloud modes send requests to the configured server. In assisted recording, Ask sends your description. Confirming a search allows the target and visible control labels and context to be sent there. Labels may contain personal information. Recorder screenshots and crops stay on your device.",
+    "answer": "The FAQ, manual recording and saved-flow replay work locally. A server or cloud assistant can receive prompts and relevant context, including text from visible controls. Omni-Chat can include recent messages. Drafts, flows, logs, exports and backups can contain private information. Review the endpoint and files before sharing.",
     "tags": [
       "privacy",
       "security",
@@ -120,7 +126,7 @@
   },
   {
     "question": "What is Autonion?",
-    "answer": "Autonion is a local-first, privacy-focused automation platform that allows you to control your Android device, desktop, and web browser using natural language commands or predefined workflows.",
+    "answer": "Autonion is an Android automation app. You can build and replay flows, record gestures, match visible controls or images and set system triggers. Omni-Chat provides help and supported commands. You can optionally pair a desktop or configure an assistant.",
     "tags": [
       "general",
       "overview",
@@ -129,7 +135,7 @@
   },
   {
     "question": "Is Autonion free to use?",
-    "answer": "Autonion is completely free and open-source. There are no subscriptions, cloud fees, or premium features hidden behind paywalls.",
+    "answer": "You can build and run Android flows without buying model access. Third-party providers may charge for requests or impose quotas. Check their terms before connecting.",
     "tags": [
       "pricing",
       "cost",
@@ -139,7 +145,7 @@
   },
   {
     "question": "Do I need an internet connection to use Autonion?",
-    "answer": "No internet connection is required for local automations and cross-device control, provided you have downloaded the necessary LLM models via Ollama. It operates entirely on your local Wi-Fi network.",
+    "answer": "Manual recording, local matching, saved-flow replay and the bundled FAQ work without an internet connection. Ollama needs a reachable server. Cloud APIs need network access. Apps opened by a flow may also need a connection.",
     "tags": [
       "internet",
       "offline",
@@ -178,7 +184,7 @@
   },
   {
     "question": "How do I connect my Android app to the Desktop Agent?",
-    "answer": "1. Ensure both devices are on the same Wi-Fi network.\n2. On the Desktop Agent, go to the Connect tab and turn on 'Allow New Pairings'.\n3. Open the Android app, go to Cross-Device > Devices tab.\n4. Your desktop should appear via mDNS discovery.\n5. Tap the device name. A 6-digit PIN appears on the Desktop Agent screen.\n6. Enter the PIN on your Android device within 120 seconds.\n7. Once verified, the devices are paired and connected automatically for future sessions.\n\nIf auto-discovery fails, manually enter the desktop's IP address.",
+    "answer": "Update Autonion Agent to 2.1.0 or later. Use the same trusted Wi-Fi network and allow new pairings in Connect on the PC. On Android open Cross-Device Sync → Devices and select the PC. Compare the security code on both screens. Cancel if they differ. When they match, confirm and enter the six-digit PIN before it expires. Older pairings need this once to establish the encrypted connection.",
     "tags": [
       "connect",
       "android",
@@ -188,7 +194,7 @@
   },
   {
     "question": "Why can't my Android app find my Desktop Agent?",
-    "answer": "This can happen due to: \n- Devices on different Wi-Fi networks (e.g., 2.4GHz vs 5GHz isolation).\n- Windows Firewall blocking port 4545.\n- VPNs active on either device.\n- mDNS discovery being blocked by your router.\nTry entering the IP manually.",
+    "answer": "Use the same private Wi-Fi network. Guest isolation, a VPN, or multicast filtering can block local discovery. Check that the updated Desktop Agent is running, allow local network access and refresh the Android device list. The Agent advertises its encrypted port using mDNS.",
     "tags": [
       "troubleshoot",
       "connection",
@@ -198,7 +204,7 @@
   },
   {
     "question": "What port does the WebSocket server use?",
-    "answer": "The WebSocket server on the Desktop Agent runs on port 4545 by default. Ensure this port is not blocked by your firewall or antivirus.",
+    "answer": "The signed-in Agent uses secure WebSockets and HTTPS on TCP 4546 by default. It advertises its actual port via mDNS. The desktop extension uses loopback on 4545. The separate Windows pre-login helper cannot share models.",
     "tags": [
       "port",
       "websocket",
@@ -208,7 +214,7 @@
   },
   {
     "question": "Can I change the WebSocket port?",
-    "answer": "Currently, port 4545 is hardcoded in the application settings to simplify discovery. Changing it requires modifying the source code.",
+    "answer": "The Agent automatically advertises its port. It tries 4546 and can use another available port if that is occupied. Check the Connect tab and the private network firewall settings for the actual port.",
     "tags": [
       "port",
       "websocket",
@@ -227,7 +233,7 @@
   },
   {
     "question": "Which LLM model should I use?",
-    "answer": "It depends on your setup:\n\n**Server LLM (Ollama on PC):**\n- Speed: qwen3.5:4b — responds in 2-5 seconds\n- Accuracy: qwen3.5:7b — best for complex multi-step tasks\n\n**Cloud API (no PC needed):**\n- OpenAI GPT-4o-mini — fast and affordable\n- Google Gemini 2.0 Flash — great free option\n- Groq Llama 3.3 70B — ultra-fast with free tier\n- DeepSeek Chat — high quality at very low cost\n\n**On-Device GGUF (fully offline):**\n- Qwen 2.5 3B (Q4_K_M) — best balance of speed and quality (~2GB)\n- Phi-3.5 Mini (Q4_K_M) — strong reasoning (~2.2GB)\n- Llama 3.2 3B (Q4_K_M) — good general purpose (~2GB)\n- Gemma 4 / Gemma 3n — Google's latest\n\n**Legacy MediaPipe (on-device):**\n- Gemma 2B — lightweight (~1.35GB)\n\nRecommendation: Server LLM gives the best results. Cloud API is great if you don't have a local PC. GGUF is best for fully offline use.",
+    "answer": "Choose an on-device model for local inference, Ollama for a server you manage, or a cloud provider if you accept its data practices and charges. Speed and accuracy vary. Check every suggested app and target. Manual recording works without a model.",
     "tags": [
       "llm",
       "model",
@@ -237,7 +243,7 @@
   },
   {
     "question": "How do I start the Ollama server?",
-    "answer": "On Windows/macOS, Ollama starts automatically in the background when you launch the application. You can verify it's running by visiting http://localhost:11434 in your browser.",
+    "answer": "Start Ollama on your PC, or run ollama serve if it is not already running. Run ollama list to confirm that a local model is installed. The Agent contacts 127.0.0.1 on port 11434. Leave that port private.",
     "tags": [
       "ollama",
       "server",
@@ -245,8 +251,8 @@
     ]
   },
   {
-    "question": "My phone says 'Ollama Unreachable'. What do it do?",
-    "answer": "1. Ensure Ollama is running on your desktop.\n2. Ensure your phone and desktop are on the same network.\n3. Make sure the Ollama host is bound to 0.0.0.0, not just localhost, so external devices can access it. Set the environment variable OLLAMA_HOST=0.0.0.0 on your desktop and restart Ollama.",
+    "question": "My phone says 'Ollama Unreachable'. What should I do?",
+    "answer": "Keep the PC signed in, run Ollama and confirm your model is installed with ollama list. Check that Cross-Device Sync shows Encrypted, sharing is enabled in the Agent, and both devices are on the same private network. Select Refresh for the paired PC. For a custom server, check its HTTPS certificate and address. The app does not switch to cloud inference when Ollama is unavailable.",
     "tags": [
       "ollama",
       "connection",
@@ -256,7 +262,7 @@
   },
   {
     "question": "What is the Omni-Chatbot?",
-    "answer": "The Omni-Chatbot is your central interface for Autonion. You can type natural language questions or commands to interact with the knowledge base, control local device settings, or send automation tasks to other connected devices.",
+    "answer": "Open the floating chat button on Home for FAQs, help, supported device commands and connected desktop requests. Supported Android automation requests can open the Flow Builder recorder for your review.",
     "tags": [
       "omni-chatbot",
       "what is",
@@ -274,7 +280,7 @@
   },
   {
     "question": "What is an 'Intent' in the context of the Omni-Chatbot?",
-    "answer": "An Intent defines the category of your message. Autonion classifies your request into: \n- DIRECT_ACTION (e.g., turn on Wi-Fi)\n- SEMANTIC_AUTOMATION (e.g., open an app and do something)\n- CROSS_DEVICE (e.g., remote control desktop)\n- QUESTION (e.g., asking for help).",
+    "answer": "An intent is the category Autonion assigns to a request, such as a help question, direct input, timer, Android recording or desktop command. Supported Android recording requests open Flow Builder so you can review the steps.",
     "tags": [
       "intent",
       "omni-chatbot",
@@ -283,7 +289,7 @@
   },
   {
     "question": "How do I force a specific intent in Omni-Chatbot?",
-    "answer": "While intent classification is automatic, you can often guide it by using clear keywords. For cross-device, start with 'On my pc...'. For direct actions, use 'Turn on/off...'. For questions, use 'How to...'.",
+    "answer": "Try the /android or /desktop prefix to choose the device. To record a flow, open Flow Builder and tap the Trace face. For a help question, open the FAQ tab.",
     "tags": [
       "intent",
       "force",
@@ -293,7 +299,7 @@
   },
   {
     "question": "Why did Omni-Chatbot misunderstand my command?",
-    "answer": "Misclassification can happen if the sentence structure is ambiguous. If a command like 'search for a flight' is classified as a Question instead of Semantic Automation, try rephrasing it to include a clear verb: 'Open the browser and search for a flight.'",
+    "answer": "Name the app and one specific action. To avoid ambiguity, open Flow Builder, tap Trace and choose Show me on screen. Point to the control and describe its action.",
     "tags": [
       "intent",
       "error",
@@ -303,7 +309,7 @@
   },
   {
     "question": "What is Accessibility Service on Android?",
-    "answer": "The Android Accessibility Service is a system feature that allows Autonion to read the screen content (UI elements) and perform actions (taps, swipes) on your behalf. It is strictly required for Semantic Automation and Flow Builder tasks.",
+    "answer": "Android Accessibility lets Autonion inspect visible controls, labels, text and identifiers, detect app changes and perform actions such as taps, swipes and text entry. These details can contain personal data. Check the disclosure and your assistant selection before enabling it.",
     "tags": [
       "accessibility",
       "service",
@@ -313,7 +319,7 @@
   },
   {
     "question": "How do I enable the Accessibility Service?",
-    "answer": "Go to Android Settings -> Accessibility -> Installed Apps (or Downloaded Apps) -> Autonion Automation Companion. Toggle 'Use Autonion' to ON. You may need to bypass Android's 'Restricted Setting' warning by tapping the 3 dots in the app information screen.",
+    "answer": "Read the in-app notice first. If you agree, open Android Settings → Accessibility, select Autonion under the installed services and enable it. You can disable it there later. Labels vary by device.",
     "tags": [
       "accessibility",
       "enable",
@@ -323,7 +329,7 @@
   },
   {
     "question": "Is it safe to give Autonion Accessibility Access?",
-    "answer": "Accessibility reads the chosen app’s visible controls to help record a tap. With a server or cloud model, the recorder discloses the destination and asks before sharing your target and a shortlist of controls. Choose an on-device model or manual recording to keep this screen information on your phone.",
+    "answer": "Accessibility is powerful. It can access personal information visible in other apps and perform configured interactions. With a remote assistant, relevant labels, roles, positions and IDs may be sent to the selected server or cloud provider. Keep sensitive screens closed. Decline or disable access if you do not want this.",
     "tags": [
       "accessibility",
       "safety",
@@ -343,7 +349,7 @@
   },
   {
     "question": "What happens if I don't grant Accessibility permission?",
-    "answer": "Without Accessibility permission, Autonion cannot read the screen or perform taps/swipes. Semantic Automation, Flow Builder, and Gesture Recording will fail to operate, though basic features like Intent classification and RAG Q&A will still work.",
+    "answer": "You can still read the offline FAQ. Features that rely on inspecting controls or performing gestures, including Flow Builder recording, require Accessibility. You can stop and decline the request.",
     "tags": [
       "accessibility",
       "permission",
@@ -400,7 +406,7 @@
   },
   {
     "question": "When should I use Manual IP entry?",
-    "answer": "If your network blocks multi-cast traffic (common on public Wi-Fi or restrictive corporate networks), mDNS won't work. In these cases, you must manually enter the Desktop Agent's IP address in the Android app to connect.",
+    "answer": "Use an HTTPS base URL for a separately secured Ollama server. For Autonion Agent, use local discovery and confirm the security code during pairing. A bare IP address cannot establish trust.",
     "tags": [
       "manual ip",
       "connection",
@@ -410,7 +416,7 @@
   },
   {
     "question": "What permissions does the Android app need?",
-    "answer": "Autonion requires:\n- Accessibility Service (for automation)\n- Notifications (to show active status and stop button)\n- Network Access (for websocket and Ollama connections)\n- Overlay / Display over other apps (for gesture recording indicators).",
+    "answer": "Permissions depend on the feature. Recording and interacting with app controls use Accessibility. Image Match may require Android screen sharing. Some floating controls need Display over other apps. System Context asks for access relevant to the chosen trigger or action. Review each request before allowing it.",
     "tags": [
       "permissions",
       "android",
@@ -437,7 +443,7 @@
   },
   {
     "question": "What is the difference between Direct Action and Semantic Automation?",
-    "answer": "Direct key commands perform a specified key action. Device automation and toggle requests open the recorder so you can choose and save the steps.",
+    "answer": "Direct input commands can act immediately. Semantic Automation has moved into Flow Builder as Record with assistance. There you review and save steps for a flow. If you choose to try a step, it acts on the current screen.",
     "tags": [
       "direct action",
       "semantic automation",
@@ -455,7 +461,7 @@
   },
   {
     "question": "Where are the log files stored for the Android app?",
-    "answer": "Logs are kept in memory and can be viewed via the Automation Debugger screen in the app. They are not stored persistently in a file to save space and ensure privacy.",
+    "answer": "Open Debugger to inspect events by feature. Logs can persist in the local database and may be included in a database backup. Check for sensitive information before sharing any export.",
     "tags": [
       "logs",
       "android",
@@ -474,7 +480,7 @@
   },
   {
     "question": "What triggers an auto-fallback in Omni-Chatbot?",
-    "answer": "If the requested app, control or action is unclear, the assistant can ask you to clarify, scan again or select a target manually. Review the action before saving it.",
+    "answer": "In Flow Builder the assistant may ask a question or offer manual selection if a target is unclear. When the chosen model is unavailable, retry or switch assistants explicitly. Check the destination before sending another request.",
     "tags": [
       "fallback",
       "omni-chatbot",
@@ -483,7 +489,7 @@
   },
   {
     "question": "What is the UI State Builder?",
-    "answer": "The UI State Builder is an engine running on your device that scans the current screen content (using Accessibility Services). It translates buttons, text boxes, and icons into a structured text format (DOM-like string) that the AI model can read and understand.",
+    "answer": "During recording, Flow Builder inspects exposed controls in the active app. A remote assistant can receive the target and a shortlist of control labels, roles, positions and IDs to suggest a match. The recorder processes image crops locally.",
     "tags": [
       "ui state",
       "builder",
@@ -493,7 +499,7 @@
   },
   {
     "question": "Why does Semantic Automation take a few seconds to start?",
-    "answer": "Ask the assistant to interpret your request, then confirm the app launch and first search. The selected model looks for a visible control and asks you to review its suggestion.",
+    "answer": "The recorder may be loading a model, checking the server or waiting for a response. Large requests and busy providers can take longer. Check the status or choose Show me on screen to point to the target yourself.",
     "tags": [
       "delay",
       "speed",
@@ -503,7 +509,7 @@
   },
   {
     "question": "What is a 'Predictor Fallback'?",
-    "answer": "Prediction fallback is a reliability mechanism. If the powerful external LLM fails, times out, or returns invalid JSON, Autonion falls back to smaller, faster heuristic methods or local on-device miniature models to guess the intent, though it's less accurate.",
+    "answer": "If the selected recorder model cannot answer, check the error, retry or choose another assistant. A local rule may handle a simple instruction without model inference. A saved server model name does not guarantee that the server is online.",
     "tags": [
       "fallback",
       "predictor",
@@ -513,7 +519,7 @@
   },
   {
     "question": "Can Semantic Automation read text from images?",
-    "answer": "You can select a crop and record a tap on its unique visual match. For text recognition, configure an OCR node in Flow Builder.",
+    "answer": "Image Match compares a selected crop. For text inside an image, use Screen Understanding in OCR mode and verify the detected text. Android may require screen sharing. Protected screens cannot be recorded.",
     "tags": [
       "vision",
       "images",
@@ -524,7 +530,7 @@
   },
   {
     "question": "Why did the agent tap the wrong button?",
-    "answer": "Open the affected step in Flow Builder and choose Select target again. Verify the control’s label and position or choose a more distinctive image crop.",
+    "answer": "Stop the flow. Check for duplicate controls, stale labels or a crop that matches more than one area. During guided recording use Retry search or select the target yourself. Tapping an interactive highlight can save and perform the tap immediately.",
     "tags": [
       "tap",
       "wrong",
@@ -545,7 +551,7 @@
   },
   {
     "question": "What is the NLU Intent Classifier?",
-    "answer": "NLU stands for Natural Language Understanding. Instead of sending every chat message straight to Semantic Automation, Autonion uses a fast keyword/regex-based classifier to check if the message is a simple direct query before involving the heavy LLM.",
+    "answer": "The on-device classifier routes a message to a feature such as help, direct commands, timers, Flow Builder or a paired desktop. A selected assistant may receive a subsequent request.",
     "tags": [
       "nlu",
       "intent",
@@ -555,8 +561,10 @@
   },
   {
     "question": "How do I chain multiple actions?",
-    "answer": "Choose Save, tap and continue to try the approved action and let the assistant search the new screen. If a control is missing, show it to the assistant or record an intermediate tap. Finish opens the steps in Flow Builder for review.",
+    "answer": "In Show me on screen, save the first step. Navigate to the next screen, then choose Add next step or type a description. Repeat, then choose Finish and review flow. In guided recording, Save, tap and continue performs the approved tap and checks the next screen.",
     "tags": [
+      "add next step",
+      "show me on screen",
       "chain",
       "multiple",
       "actions",
@@ -565,7 +573,7 @@
   },
   {
     "question": "What is the maximum number of steps an automation will take?",
-    "answer": "The recorder adds the steps you approve. Replay follows their connections and configured repeat counts. A wait runs once unless you choose to retry. Choose a fixed limit or Retry until found or stopped for an unlimited loop.",
+    "answer": "You can record more than one step. Check the steps, repeat counts and branch limits in the graph. A watch that runs until stopped needs a tap limit before the next step. An unlimited missing-target retry can continue when the target is found.",
     "tags": [
       "limit",
       "steps",
@@ -575,7 +583,7 @@
   },
   {
     "question": "How does automation know when it's done?",
-    "answer": "After every action, the screen is re-evaluated. If it detects UI elements confirming success (like a 'Sent' message or the target app's home screen) or if the model declares the goal achieved, it emits a 'terminate' action.",
+    "answer": "A run follows the saved nodes and connections until the path ends, it reaches a stop condition, a blocking error occurs or you choose Stop. A configured continuous watch can keep running until stopped.",
     "tags": [
       "done",
       "terminate",
@@ -585,8 +593,10 @@
   },
   {
     "question": "Why does the agent get stuck in a loop?",
-    "answer": "Sometimes the agent taps a button that doesn't change the screen state, so it tries tapping it again indefinitely. Upgrading to a smarter LLM helps prevent this. You can also press the 'Stop' button to manually interrupt it.",
+    "answer": "Choose Stop. Inspect Repeat nodes, retry branches and appearance watches. Set a finite count if you need an endpoint. An unlimited retry on a missing target continues until it matches or the run stops.",
     "tags": [
+      "retry",
+      "until found or stopped",
       "loop",
       "stuck",
       "troubleshoot",
@@ -595,7 +605,7 @@
   },
   {
     "question": "Can I automate games with Autonion?",
-    "answer": "No, semantic automation cannot automate 3D games or games that use custom drawing canvases (like Unity/Unreal). The accessibility service can only read standard UI components (like standard Android buttons and text).",
+    "answer": "Game screens often lack stable accessible controls, and many games prohibit automation. Respect each app’s rules and protections. Use a simple non-sensitive screen in an app you control to practice recording.",
     "tags": [
       "games",
       "gaming",
@@ -605,7 +615,7 @@
   },
   {
     "question": "What is the 'System Prompt' in the Model Manager?",
-    "answer": "The System Prompt is a hidden set of instructions sent to the LLM (like 'You are a helpful UI agent. Return only JSON.'). You shouldn't need to change it unless you are experimenting with unsupported LLMs.",
+    "answer": "A system prompt gives the language model instructions for interpreting a request. In Flow Builder you still review the proposed app, target and action. Replay uses saved nodes and connections.",
     "tags": [
       "system prompt",
       "llm",
@@ -615,7 +625,7 @@
   },
   {
     "question": "Why is the generated JSON invalid?",
-    "answer": "Smaller models (e.g., 1.5B parameters) sometimes struggle to follow strict JSON formatting rules. Autonion has a built-in JSON repair tool, but if the model's output is completely broken, the action will fail. Use recommended models like qwen2.5:3b.",
+    "answer": "A model can return a reply the recorder cannot interpret. Try one clear action or use Show me on screen. Review the proposal before saving.",
     "tags": [
       "json",
       "format",
@@ -626,7 +636,7 @@
   },
   {
     "question": "Does Autonion support context tracking in chat?",
-    "answer": "Yes, the Omni-Chatbot maintains conversation history. If you ask 'What's the weather in London?' and then 'What about Paris?', it understands you mean the weather in Paris.",
+    "answer": "Omni-Chat can use recent messages for follow-up questions. If you choose a remote model, that context can be sent to it. Flow Builder keeps its own recording state, including the current step and approved nodes.",
     "tags": [
       "context",
       "memory",
@@ -646,7 +656,7 @@
   },
   {
     "question": "Is there a limit to chat history length?",
-    "answer": "Yes, memory is strictly capped to the last 10 messages to ensure the prompt doesn't exceed the context window constraints of local LLM models.",
+    "answer": "Omni-Chat can use a limited window of recent messages. That context window is separate from the history saved on your phone. Flow Builder keeps the approved steps of its own recording session.",
     "tags": [
       "limit",
       "history",
@@ -656,7 +666,7 @@
   },
   {
     "question": "What happens if the LLM context window is exceeded?",
-    "answer": "If the screen has too many elements or the chat history is too long, the prompt might exceed the model's token limit. Autonion will truncate the oldest chat history or prune non-essential UI elements to fit the payload.",
+    "answer": "A long request can lose context or fail. Shorten it and verify the proposed action. In Flow Builder, add one step at a time with Show me on screen.",
     "tags": [
       "context window",
       "exceeded",
@@ -675,7 +685,7 @@
   },
   {
     "question": "Can I use Autonion to type my essays or emails?",
-    "answer": "While the LLM is capable of generating text, Autonion is primarily a screen-automation tool. You can instruct it to 'Draft an email to X about Y', and it will open your mail app and type the generated text.",
+    "answer": "A configured Input node can enter text into a compatible field. Verify the app and recipient, use non-sensitive test text and review any submit or send action separately. Entering text in an app can change a live draft.",
     "tags": [
       "typing",
       "generation",
@@ -706,7 +716,7 @@
   },
   {
     "question": "Why can't the Android agent read a password field?",
-    "answer": "For security reasons, the Android Accessibility Service obfuscates text in fields marked as passwords (e.g., `<EditText password='true'>`). The agent sees that there is a field, but cannot read its contents.",
+    "answer": "The recorder stops when it detects protected fields or a protected window. Do not put a password or verification code in a prompt, image, clipboard step or flow. Complete sign-in yourself outside recording.",
     "tags": [
       "password",
       "security",
@@ -726,7 +736,7 @@
   },
   {
     "question": "How do visual triggers work?",
-    "answer": "Visual triggers constantly monitor the screen (at a low frame rate) for specific image patterns. When the target UI appears, it triggers the associated automation flow. Note: This feature is battery intensive.",
+    "answer": "You select a reference image, search region and action. During a run, image matching checks the configured area for that pattern. Keep the crop distinctive and review the configured action and repeat behavior.",
     "tags": [
       "visual triggers",
       "screen monitoring",
@@ -736,7 +746,7 @@
   },
   {
     "question": "What is the difference between visual triggers and UI node triggers?",
-    "answer": "Visual triggers use OpenCV pattern matching to find literal pictures on screen. UI Node triggers listen to Accessibility Events for specific text or IDs. Node triggers are highly efficient and recommended over visual triggers.",
+    "answer": "Image Match looks for a visual pattern. Screen Understanding can match a control by its exposed attributes or read text. Use a stable label when available and check the crop if you use an image.",
     "tags": [
       "visual triggers",
       "node triggers",
@@ -746,7 +756,7 @@
   },
   {
     "question": "Can I schedule tasks to run at night?",
-    "answer": "Yes, using the Flow Builder you can attach a Time Trigger. Ensure your device is connected to a charger and set not to go into deep sleep, or the OS might delay the task.",
+    "answer": "For a time-based action, open System Context → Time of Day and choose a supported action. Android can delay delivery. A Delay node in Flow Builder pauses a run that has already started.",
     "tags": [
       "schedule",
       "time",
@@ -768,7 +778,7 @@
   },
   {
     "question": "How does the Automation Loop recover from errors?",
-    "answer": "If an action fails (e.g., clicking a button that just vanished), the system checks the updated screen and retries the current step when needed.",
+    "answer": "Replay follows the configured error or missing-target path. A missing match can trigger a retry you set. Blocked capture and ambiguous matches can stop a run for review. Inspect the affected step before retrying.",
     "tags": [
       "automation loop",
       "error recovery",
@@ -777,7 +787,7 @@
   },
   {
     "question": "What is a 'Scroll' action?",
-    "answer": "If the model determines that the target element might be off-screen, it emits a 'scroll' action. The engine then simulates a swipe up/down and sends the newly revealed UI state back to the model.",
+    "answer": "A recorded swipe or Gesture node moves content in a specified direction. You can put a swipe on a missing-target branch and decide how often to check again.",
     "tags": [
       "scroll",
       "swipe",
@@ -787,7 +797,7 @@
   },
   {
     "question": "Why does the agent scroll randomly?",
-    "answer": "If the LLM can't find a way to achieve the goal on the current screen, it often defaults to scrolling up or down in hopes of finding new information. If it does this endlessly, the model might be hallucinating.",
+    "answer": "Stop the run and inspect the Gesture node, retry interval and the missing-target connection. A loop can keep swiping if the image never matches. Check the target area and direction or choose a finite count.",
     "tags": [
       "scroll",
       "random",
@@ -817,7 +827,7 @@
   },
   {
     "question": "How to backup my flows and recorded gestures?",
-    "answer": "Go to settings and tap 'Export Data'. This creates a JSON backup of your Flow Builder workflows and Gesture recordings. You can 'Import' them later or on a new device.",
+    "answer": "Use Backup & Restore from the Home menu. Select the flows and presets you want to include. Check whether the archive contains saved text, screenshots or image crops. For one saved flow, use its export action. Save important drafts first.",
     "tags": [
       "backup",
       "export",
@@ -828,7 +838,7 @@
   },
   {
     "question": "What is 'System Context' in automations?",
-    "answer": "System context refers to device-level states like whether you are connected to a specific Wi-Fi, your current location, or battery level. These can be used as conditions in the Flow Builder.",
+    "answer": "System Context is a separate tool for configured triggers such as time, battery, location, Wi-Fi and app changes. In Flow Builder, use a connection to select the next step based on a node’s result.",
     "tags": [
       "system context",
       "state",
@@ -838,7 +848,7 @@
   },
   {
     "question": "How do I trigger an automation when I arrive home?",
-    "answer": "In Flow Builder, add a 'Location Trigger' and set your home address or coordinate radius. Ensure Autonion has 'Allow all the time' location permissions in Android settings.",
+    "answer": "Open System Context → Location-Based. Choose a place, radius, schedule and actions. Precise and background location let Google Play services detect entry when the app is closed. The rule can also run if you are already inside when its time window starts. If the rule is inactive, check Location and Google Location Accuracy, then tap Retry.",
     "tags": [
       "location",
       "trigger",
@@ -870,7 +880,7 @@
   },
   {
     "question": "Why does Autonion need a Browser Extension?",
-    "answer": "The Android Accessibility Service can only read the native outer shell of a web browser. It cannot see the internal HTML structure or target specific web elements reliably. The extension injects a content script that reads the true DOM and exposes it to the agent.",
+    "answer": "Browser extensions support browser-specific features such as page snapshots. Flow Builder can also work with a browser’s visible controls and image crops. Results depend on the page and the browser.",
     "tags": [
       "browser extension",
       "dom",
@@ -911,7 +921,7 @@
   },
   {
     "question": "Why is the browser agent failing to click a button?",
-    "answer": "This happens if the DOM IDs in the extension don't match the IDs expected by the Android action execution layer. The extension wraps target elements with a specific `node_X` format. If it fails, check the debugger for 'element resolution error'.",
+    "answer": "A page can change after a control is selected. Check the current label, app and match area. In Flow Builder use Retry search or point again before saving. For extension-based tasks, verify that the correct extension is connected.",
     "tags": [
       "browser",
       "click",
@@ -932,7 +942,7 @@
   },
   {
     "question": "Why are LLM timeouts higher for web tasks?",
-    "answer": "Web pages are incredibly complex. Even after `semantic-dom.js` cleans the page, the resulting text sent to the LLM is much larger than a typical Android settings screen. Reading this context takes the local Ollama instance longer.",
+    "answer": "Complex pages and provider load can increase response times. Try one visible target at a time. Flow Builder replay uses your configured steps and timeouts.",
     "tags": [
       "timeout",
       "web",
@@ -943,7 +953,7 @@
   },
   {
     "question": "What happens if a webpage requires logging in?",
-    "answer": "The agent operates within your browser session. If you are already logged into a website (via saved cookies), the agent bypasses the login step automatically. If not, the agent can type your credentials if you instruct it to, but this requires you to provide them in the prompt.",
+    "answer": "Pause recording and sign in yourself before continuing. Never include passwords or verification codes in a flow or prompt. Respect site restrictions.",
     "tags": [
       "login",
       "authentication",
@@ -953,7 +963,7 @@
   },
   {
     "question": "Does Autonion store my passwords?",
-    "answer": "No. Autonion never stores your passwords or sends them anywhere. They are processed live by the local LLM and immediately discarded when the step finishes.",
+    "answer": "Avoid putting passwords in any flow, prompt, crop or chat. Saved text, screenshots and exports can persist, and remote inference can send text to a provider. Complete sign-in outside the recording.",
     "tags": [
       "passwords",
       "security",
@@ -963,7 +973,7 @@
   },
   {
     "question": "Can the browser agent handle pop-ups?",
-    "answer": "Yes. If a pop-up modifies the active DOM, the next snapshot sent by the extension will contain the pop-up's buttons (e.g., 'Accept All Cookies'). The agent will read this and can decide to click it to proceed.",
+    "answer": "A pop-up can obscure a saved target. Review it yourself and make any consent or permission decision manually. Return to the intended screen and retry the step.",
     "tags": [
       "popups",
       "dialogs",
@@ -1034,7 +1044,7 @@
   },
   {
     "question": "What is the 'Action Execution' stage?",
-    "answer": "After the LLM predicts an action (e.g., `{\"action\": \"click\", \"id\": \"node_5\"}`), the engine enters execution. It sends this JSON over the WebSocket to the extension, which runs native Javascript `document.getElementById('node_5').click()`.",
+    "answer": "In Android Flow Builder, execution follows the saved graph. Each node uses its configured action and connections. A model can help suggest steps during recording. Desktop and browser commands use their respective integrations.",
     "tags": [
       "action",
       "execution",
@@ -1055,7 +1065,7 @@
   },
   {
     "question": "Can the agent solve Captchas?",
-    "answer": "No. The agent relies purely on the text DOM. Without the addition of an advanced Vision model and specific solver integrations, the semantic agent cannot analyze and click image-based Captcha puzzles.",
+    "answer": "Complete verification challenges yourself outside recording. Do not try to bypass a site’s security measures.",
     "tags": [
       "captcha",
       "limitations",
@@ -1075,7 +1085,7 @@
   },
   {
     "question": "Will Autonion slow down my phone?",
-    "answer": "Only when an automation is actively running. Reading the screen with Accessibility services can cause minor UI micro-stutters. If you are not actively using Omni-chatbot or flows, overhead is virtually zero.",
+    "answer": "Screen matching, running a model and repeated checks can use CPU, memory and battery. Set a reasonable interval, stop unused runs and end screen sharing when finished.",
     "tags": [
       "performance",
       "speed",
@@ -1085,7 +1095,7 @@
   },
   {
     "question": "Why is 'run in background' required?",
-    "answer": "To listen for Time Triggers, Location Triggers, or WebSocket commands from your PC when the app is closed, Android requires Autonion to run a persistent foreground service (which is why you see a permanent notification).",
+    "answer": "Background access lets configured features work while the app is closed. Google Play services monitors location boundaries. If notifications are allowed, a status notification lets you pause all location rules. You can also use Stop all in Location Automations. Other features, such as an active desktop connection, can have their own ongoing notifications.",
     "tags": [
       "background",
       "service",
@@ -1095,7 +1105,7 @@
   },
   {
     "question": "Can I hide the persistent notification?",
-    "answer": "You can long-press the notification and minimize it or hide the channel in Android settings. However, doing so increases the risk that Android will forcefully kill the background process.",
+    "answer": "Keep active automation and screen-sharing indicators visible so you can stop the task. To remove an ongoing automation notification, stop the run or the corresponding feature.",
     "tags": [
       "notification",
       "hide",
@@ -1127,7 +1137,7 @@
   },
   {
     "question": "Are cloud AI models better than Ollama?",
-    "answer": "Cloud models (like GPT-4) are drastically smarter than local 3B/7B models. They will almost never fail at reasoning out UI states. However, using them means your private screen data leaves your device. Autonion prioritizes local models for privacy.",
+    "answer": "It depends on the model, hardware and provider load. Compare results on non-sensitive tasks. Review the destination, data handling and potential charges before changing models.",
     "tags": [
       "cloud",
       "gpt4",
@@ -1138,7 +1148,7 @@
   },
   {
     "question": "How do I switch to a Cloud Provider in Autonion?",
-    "answer": "Autonion supports switching the AI Service Provider in the app settings. You can choose 'Cloud API' and input your own strict API key. Note: Doing this waives the 'local-first' privacy guarantee.",
+    "answer": "Open Assistant settings or Omni-Chat settings. Choose Cloud API, read the privacy notice and decide whether to continue. Verify the endpoint, provider and model before entering a key. You can decline and keep using local features.",
     "tags": [
       "cloud",
       "api key",
@@ -1149,7 +1159,7 @@
   },
   {
     "question": "Does Omni-Chat work entirely offline?",
-    "answer": "Yes. If the LLM is hosted locally via Ollama on your PC, you can completely disconnect your router from the internet and the Omni-Chat and automations will still function over the local LAN.",
+    "answer": "The FAQ is available offline. An installed on-device model can also run locally. Ollama needs a connection to its host. Cloud requests and some desktop or browser tasks need network access.",
     "tags": [
       "offline",
       "lan",
@@ -1169,7 +1179,7 @@
   },
   {
     "question": "Can Autonion read QR codes?",
-    "answer": "No. The standard agent reads structured text. QR codes require image processing and a specific QR decoding library, which is outside the scope of current semantic agent loop.",
+    "answer": "Screen Understanding supports text recognition. Image Match can look for a saved pattern. Neither is a dedicated QR decoder.",
     "tags": [
       "qr code",
       "vision",
@@ -1188,7 +1198,7 @@
   },
   {
     "question": "Why does the browser scroll back to the top?",
-    "answer": "When the DOM is injected and re-rendered by the Android Accessibility view, it sometimes forces a layout refresh. This can cause the browser to temporarily reset its scroll position. It is a known visual glitch.",
+    "answer": "The page may have refreshed or changed its layout. Stop the flow, verify your target and check any swipe or repeat settings before trying again.",
     "tags": [
       "glitch",
       "scroll",
@@ -1210,7 +1220,7 @@
   },
   {
     "question": "Can I use Autonion to buy things automatically?",
-    "answer": "Yes, but this is dangerous because AI hallucinations might lead to incorrect purchases or quantities. It is highly recommended to ONLY use Autonion for read-only or low-risk tasks, or ensure manual confirmation steps exist in your flows.",
+    "answer": "Make purchases and payment decisions yourself. Avoid putting payment information in a prompt, saved step or image. Stop recording before opening sensitive checkout screens.",
     "tags": [
       "purchase",
       "dangerous",
@@ -1253,7 +1263,7 @@
   },
   {
     "question": "Can the agent extract data to a CSV?",
-    "answer": "Currently, the semantic agent doesn't have a native 'Data Extraction' mode to CSV. It can extract data and answer in the chat, but formatting it formally and saving it locally requires a custom script execution via the desktop.",
+    "answer": "You can read selected text for a later step in Flow Builder. The Android recorder does not provide a general web-to-CSV extraction mode.",
     "tags": [
       "data extraction",
       "csv",
@@ -1283,7 +1293,7 @@
   },
   {
     "question": "Why does memory usage spike when running a flow?",
-    "answer": "Constructing the Accessibility JSON Tree requires significant object allocation in Android RAM. For complex screens with hundreds of elements (like a long scrollable list), this temporary memory spike is normal and will be garbage collected.",
+    "answer": "Screen capture, image matching, OCR and local model inference can increase memory use. Close unneeded apps and stop recordings and runs when finished.",
     "tags": [
       "ram",
       "memory",
@@ -1294,7 +1304,7 @@
   },
   {
     "question": "What is 'Strict JSON Mode' in settings?",
-    "answer": "Strict JSON Mode enforces standard JSON parsing constraints. If disabled, the app uses relaxed parsing to handle common LLM formatting mistakes (like unescaped quotes or trailing commas). We recommend keeping Strict Mode OFF for smaller models.",
+    "answer": "Flow Builder checks a model’s proposed actions before showing them for review. An unreadable answer may require clarification or a retry. You can always point to the target manually.",
     "tags": [
       "json",
       "strict mode",
@@ -1324,7 +1334,7 @@
   },
   {
     "question": "Can I use Autonion to read my WhatsApp messages aloud?",
-    "answer": "Yes, if you configure a flow triggered by a WhatsApp notification. The flow can extract the message text from the Accessibility event and use Android's native Text-To-Speech (TTS) to read it. Currently, the Omni-Chatbot does not have native global voice output.",
+    "answer": "Android Flow Builder does not provide a WhatsApp notification trigger and read-aloud workflow. Avoid sharing private message content with an assistant.",
     "tags": [
       "whatsapp",
       "tts",
@@ -1355,7 +1365,7 @@
   },
   {
     "question": "Can Autonion interact with Android System UI elements?",
-    "answer": "Yes, it can interact with the notification shade, quick settings, and navigation bar. However, Android restricts interaction with certain secure overlays (like the permission dialog itself or the power-off menu) for safety.",
+    "answer": "Flow Builder recording excludes protected screens and system permission controls. Make system permission decisions yourself. Return to a supported app screen before recording.",
     "tags": [
       "system ui",
       "notifications",
@@ -1365,7 +1375,7 @@
   },
   {
     "question": "What does 'Unable to build UI state' mean in the logs?",
-    "answer": "This error occurs when the Accessibility Service returns an empty node tree. This usually happens if the active app is drawing on a secure surface (like banking apps using FLAG_SECURE) or if the screen is locked.",
+    "answer": "The recorder may not have an accessible app window. Check Accessibility, bring the app into the foreground and wait for the screen to settle. If it is protected, stop recording.",
     "tags": [
       "error",
       "ui state",
@@ -1375,7 +1385,7 @@
   },
   {
     "question": "Will Autonion work on rooted Android devices?",
-    "answer": "Yes, Autonion works on both rooted and non-rooted devices identically. It does not strictly require root access because it leverages Accessibility services instead of raw input injection.",
+    "answer": "Root is not required. Android permissions, supported versions, excluded apps and protected screens still limit what recording can do.",
     "tags": [
       "root",
       "rooted",
@@ -1405,7 +1415,7 @@
   },
   {
     "question": "Is the RAG system sending my data to the cloud?",
-    "answer": "No. The entire RAG (Retrieval-Augmented Generation) pipeline\u2014including document chunking, semantic embedding (using a local MiniLM model), and similarity matching\u2014happens on your device processor.",
+    "answer": "Knowledge retrieval uses local documents and embeddings. If a cloud model answers your question, the provider can receive the question, recent chat context and relevant excerpts. The static FAQ works offline.",
     "tags": [
       "rag",
       "privacy",
@@ -1447,7 +1457,7 @@
   },
   {
     "question": "Does Autonion support Task Scheduling with conditions?",
-    "answer": "Yes, within the Flow Builder you can chain a Time Trigger -> Condition Node (e.g. 'Is Battery > 50%') -> Action Node. If the condition fails, the flow simply aborts.",
+    "answer": "System Context supports configured triggers such as time or battery level. In Android Flow Builder you can branch on a node result, such as a missing image. Check the available trigger and action types in each tool.",
     "tags": [
       "schedule",
       "conditions",
@@ -1457,7 +1467,7 @@
   },
   {
     "question": "What is the 'Action Delay' slider for?",
-    "answer": "This controls the baseline pause between consecutive steps in a semantic flow. Increasing it gives your system more time to render animations or load data before the agent attempts the next action. Default is 500ms.",
+    "answer": "For a saved flow, adjust the Delay node, the delay on a connection or the interval on a repeat or retry. A one-time delay waits once. It does not make a missing-target check repeat.",
     "tags": [
       "delay",
       "action",
@@ -1497,7 +1507,7 @@
   },
   {
     "question": "Does the app support multiple languages?",
-    "answer": "The Omni-Chatbot and underlying intents currently rely on English keywords and English-dominant LLMs. Attempting to use Semantic Automation in other languages might result in significantly lower success rates.",
+    "answer": "Recognition depends on the wording, language and selected model. If a request is misunderstood, name the app and one control, or choose Show me on screen and point to it.",
     "tags": [
       "language",
       "english",
@@ -1555,7 +1565,7 @@
   },
   {
     "question": "Why is my browser extension not connecting?",
-    "answer": "If the extension isn't connecting, try these steps:\n1. Make sure you're using a supported browser (Kiwi, Lemur, or Firefox Nightly).\n2. Verify the extension is loaded and enabled in the browser's extension settings.\n3. Check that port 54321 is not being used by another app.\n4. Restart the browser and reopen the page.\n5. Check the Automation Debugger > Semantic Actions for connection logs.\n6. If the app says 'Browser extension not detected', the extension may need to be reloaded — go to the browser's extensions page and tap the reload button on the Autonion extension.",
+    "answer": "Use a supported browser with the Android extension enabled. Check that the Android app is running and that the browser permits the local connection. For desktop browsers use the Desktop Agent extension. Android Flow Builder can also match visible controls without the extension.",
     "tags": [
       "extension",
       "connection",
@@ -1577,7 +1587,7 @@
   },
   {
     "question": "Do I need the extension for web automation?",
-    "answer": "Yes, the browser extension is essential for effective web automation. Without it, Autonion can only use the Android Accessibility Service, which sees browser UI elements (address bar, tabs) but cannot read or interact with actual web page content like links, buttons, and text fields inside the page. The extension captures the full DOM (Document Object Model) of the webpage, giving the engine precise access to page elements.",
+    "answer": "An extension is useful for browser-specific features. For Android Flow Builder, you can record visible browser controls or a selected image without the extension. Some pages expose limited information.",
     "tags": [
       "extension",
       "web automation",
@@ -1599,7 +1609,7 @@
   },
   {
     "question": "How does OTP/PIN pairing work for cross-device?",
-    "answer": "OTP-based pairing secures the connection between your Android device and the Desktop Agent:\n\n1. Tap a discovered device in the Cross-Device > Devices tab.\n2. A 6-digit PIN appears on the Desktop Agent screen in a pairing dialog.\n3. Enter this PIN on your Android device within 120 seconds.\n4. If the PIN matches, the devices are paired. A unique encrypted secret is exchanged and stored.\n5. Future connections are automatic — no PIN needed again.\n\nThe PIN prevents unauthorized devices from connecting to your desktop. If the PIN expires, tap the device again to generate a new one. The Desktop Agent must have 'Allow New Pairings' enabled for first-time connections.",
+    "answer": "Update Autonion Agent to 2.1.0 or later. Use the same trusted Wi-Fi network and allow new pairings in Connect on the PC. On Android open Cross-Device Sync → Devices and select the PC. Compare the security code on both screens. Cancel if they differ. When they match, confirm and enter the six-digit PIN before it expires. Older pairings need this once to establish the encrypted connection.",
     "tags": [
       "otp",
       "pin",
@@ -1700,7 +1710,7 @@
   },
   {
     "question": "What is the Paired Devices screen?",
-    "answer": "The Paired Devices screen is part of the Desktop Agent's Connect tab. It shows all Android devices that have successfully completed OTP pairing.\n\n**Features:**\n- View all paired companion devices with their names and IP addresses\n- Toggle 'Allow New Pairings' on/off to control whether new devices can pair\n- Revoke individual device pairings\n- See connection status for each paired device\n\nPaired device secrets are stored securely using flutter_secure_storage (encrypted). Once paired, devices reconnect automatically whenever they're on the same network.",
+    "answer": "In Autonion Agent, open Connect to manage paired phones. Revoke removes a phone's access to the Agent and shared Ollama models. Turning off Share local AI models ends model access for all phones while keeping the devices paired.",
     "tags": [
       "paired devices",
       "device management",
@@ -1724,7 +1734,7 @@
   },
   {
     "question": "How do I set up Cloud API for AI features?",
-    "answer": "Cloud API lets you use powerful cloud LLMs without a local PC:\n\n1. Open the AI Engine Hub (settings in Omni-Chat).\n2. Switch to 'Cloud API' mode in the Inference Engine section.\n3. Accept the privacy disclaimer (Cloud API sends screen data to external servers).\n4. Choose your provider: OpenAI, Google Gemini, Groq, DeepSeek, Mistral, Together AI, OpenRouter, Ollama Cloud, or Custom.\n5. Enter your API key from the provider's dashboard.\n6. Select a model from the suggestions or enter a custom model name.\n7. Tap 'Save & Test Connection'.\n\n**Free options:** Groq offers a free tier. OpenRouter has free models (Gemini Flash, Llama 3.3). Google Gemini has a free API tier.\n\n**Privacy note:** Cloud API is the only mode that sends data outside your local network. It's entirely opt-in.",
+    "answer": "Open Assistant settings or Omni-Chat settings and choose Cloud API. Read the notice about data sent to the provider. If you agree, choose the provider and model, verify the HTTPS endpoint, enter your key and test the connection. Text and visible control details may leave the phone. Review provider limits, charges and retention.",
     "tags": [
       "cloud api",
       "setup",
@@ -1744,6 +1754,145 @@
       "remote control",
       "presentation",
       "cross-device"
+    ]
+  },
+  {
+    "question": "Where did Semantic Automation go?",
+    "answer": "Open Home → Flow Builder, then open or create a flow. On Android 14 or later the round Trace face above the green Run button opens Record with assistance. Long-press the face to check the label. Older Android versions can use the manual editor.",
+    "tags": [
+      "semantic automation",
+      "home",
+      "flow builder",
+      "trace",
+      "record with assistance"
+    ]
+  },
+  {
+    "question": "How do I use Show me on screen?",
+    "answer": "Open the Trace recorder and choose Show me on screen. A prompt and model are optional. Navigate to the app, tap Trace and choose Point on screen. Touch a target to select it, choose the action and confirm how the flow should find it. Review start lets you decide how to reach this screen on replay.",
+    "tags": [
+      "show me on screen",
+      "point on screen",
+      "record with assistance",
+      "trace",
+      "orb"
+    ]
+  },
+  {
+    "question": "Can I add another node after the first recording?",
+    "answer": "Yes. After Save step, navigate to the next screen if needed. Choose Add next step or describe the next action in the reply field. Finish and review flow returns to the canvas. For an appearance watch that runs until stopped, use Set a limit and add a step first.",
+    "tags": [
+      "add next step",
+      "one node",
+      "multiple steps",
+      "show me on screen",
+      "review graph"
+    ]
+  },
+  {
+    "question": "Does tapping a highlighted control actually tap the app?",
+    "answer": "If the assistant offers to save and tap by touching the highlight, yes. The shortcut saves that step and tries the real action immediately. In Point on screen, a touch only selects a target. Undo removes a recorded change but cannot undo what happened in another app.",
+    "tags": [
+      "highlight",
+      "tap",
+      "trace",
+      "point on screen",
+      "save and tap",
+      "undo"
+    ]
+  },
+  {
+    "question": "What does Retry search do?",
+    "answer": "It inspects the current screen again without performing the suggested action or adding a node. Check the new highlight. If it is still wrong, point to the target manually. A retry condition on a saved flow controls replay separately.",
+    "tags": [
+      "retry search",
+      "wrong target",
+      "rescan",
+      "highlight"
+    ]
+  },
+  {
+    "question": "Should I choose Image Match or Screen Understanding?",
+    "answer": "Choose Screen Understanding for an accessible label or ID. Choose Image Match for a distinctive visual target, approve Android screen sharing and crop only what you need. For typing, select an editable field. Keep private content out of images.",
+    "tags": [
+      "image match",
+      "screen understanding",
+      "ui element",
+      "crop",
+      "visual trigger"
+    ]
+  },
+  {
+    "question": "How do I retry when an image is missing?",
+    "answer": "Choose Add condition, describe the missing-target action and review it. For “If the image is missing, swipe down every 3 seconds”, choose a count or Until found or stopped. A match can continue to the next step. A delay on its own waits once. Stop ends the run.",
+    "tags": [
+      "condition",
+      "image missing",
+      "retry",
+      "swipe",
+      "delay",
+      "until found or stopped"
+    ]
+  },
+  {
+    "question": "How do I tap an image whenever it appears?",
+    "answer": "In Show me on screen select the target and describe “Tap it whenever it appears”. Check the match method and watch setting. A new appearance requires the target to disappear first. Choose a finite tap limit to continue to a later step, or keep watching until you stop the run.",
+    "tags": [
+      "watch",
+      "appears",
+      "tap limit",
+      "until stopped",
+      "image match"
+    ]
+  },
+  {
+    "question": "Where are my Flow Builder drafts?",
+    "answer": "Choose Keep draft when leaving an unfinished recording. Open the Drafts card in Flow Builder. Check the title, app, node count and date, then tap a row to resume. The trash button asks before discarding that draft. An already saved version is kept.",
+    "tags": [
+      "drafts",
+      "resume",
+      "untitled flow",
+      "discard draft",
+      "flow builder"
+    ]
+  },
+  {
+    "question": "Does switching assistants keep my recording?",
+    "answer": "Yes. The approved steps and current recording state stay in Flow Builder. Use the model picker or Switch assistant to choose a configured on-device, Ollama or cloud model for this recording. Check the new endpoint. Future requests can include step context. The app does not copy a full conversation between models or change your default with this switch.",
+    "tags": [
+      "switch assistant",
+      "memory",
+      "slm",
+      "ollama",
+      "cloud",
+      "flow builder"
+    ]
+  },
+  {
+    "question": "When does Autonion use my cloud API key?",
+    "answer": "Check the HTTPS host before you select Load models, connect or ask for help. These requests use your key. Typing a key in settings does not send it. Autonion saves cloud credentials in encrypted storage on your phone. If storage is unavailable, unlock the device and try again.",
+    "tags": ["cloud", "api key", "models", "privacy", "https"]
+  },
+  {
+    "question": "What can the Flow Builder assistant send off my phone?",
+    "answer": "Review the assistant and host before allowing sharing for a recording. A remote assistant can receive requests, replies, conditions, the current step and candidate control labels, roles, positions and identifiers. These can include personal information. The recorder processes crops and screenshots locally. Use manual recording or an on-device model to avoid sending recording requests to a server.",
+    "tags": [
+      "privacy",
+      "accessibility",
+      "cloud",
+      "ollama",
+      "screen data"
+    ]
+  },
+  {
+    "question": "Can I replay a recorded flow without an AI model?",
+    "answer": "Yes. Check the graph and choose Run. Flow Builder follows your configured steps, branches, limits and delays. Accessibility or Android screen sharing may still be necessary. Apps you open can need a connection. Use Stop to end the run.",
+    "tags": [
+      "replay",
+      "offline",
+      "model",
+      "run",
+      "flow builder"
     ]
   }
 ]

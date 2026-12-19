@@ -1,6 +1,8 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 package com.autonion.automationcompanion.ui.components
 
+import com.autonion.automationcompanion.BuildConfig
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,7 +36,7 @@ private val CardBgLight = Color(0xFFF7F5FD)
  */
 @Composable
 fun WhatsNewCard(
-    versionName: String = "1.1.0",
+    versionName: String = BuildConfig.VERSION_NAME,
     onDismiss: () -> Unit,
     onNavigate: (String) -> Unit
 ) {

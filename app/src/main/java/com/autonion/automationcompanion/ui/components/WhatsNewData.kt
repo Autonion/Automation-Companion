@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.autonion.automationcompanion.BuildConfig
 import com.autonion.automationcompanion.ui.AutomationRoutes
 
 val WhatsNewAccentPurple = Color(0xFF7C4DFF)
@@ -24,78 +25,53 @@ data class WhatsNewItem(
 )
 
 data class WhatsNewRelease(
-    val versionName: String = "1.1.1",
-    val versionCode: Int = 10,
-    val releaseDate: String = "August 2026",
-    val headline: String = "Cross-Device Flows, SLM Inference & Enhanced Nodes",
-    val description: String = "Experience faster local AI inference, seamless desktop pairing, remote desktop unlocks, and powerful new node modes in the Flow Builder.",
+    val versionName: String = BuildConfig.VERSION_NAME,
+    val versionCode: Int = BuildConfig.VERSION_CODE,
+    val releaseDate: String = "December 2026",
+    val headline: String = "Record flows with Trace",
+    val description: String = "Semantic Automation has moved to Flow Builder. Describe a task or show Trace what to look for, then approve each step before saving.",
     val youtubeUrl: String = YouTubeTutorials.WHATS_NEW,
     val features: List<WhatsNewItem>
 )
 
 object WhatsNewRepository {
-    fun getCurrentRelease(versionName: String = "1.1.1"): WhatsNewRelease {
+    fun getCurrentRelease(versionName: String = BuildConfig.VERSION_NAME): WhatsNewRelease {
         return WhatsNewRelease(
             versionName = versionName,
-            versionCode = 10,
-            releaseDate = "August 2026",
-            headline = "Cross-Device Flows, SLM Inference & Enhanced Nodes",
-            description = "Experience faster local AI inference, seamless desktop pairing, remote desktop unlocks, and powerful new node modes in the Flow Builder.",
-            youtubeUrl = YouTubeTutorials.WHATS_NEW,
             features = listOf(
                 WhatsNewItem(
-                    title = "Improved Visual Trigger Feature",
-                    category = "Visual Trigger",
-                    description = "Multi-tap support, faster detection & execution speed. Improved edit screens for UI Recognition AI and Visual Trigger with a cleaner, more intuitive layout.",
-                    icon = Icons.Default.Visibility,
-                    iconTint = WhatsNewAccentRed,
-                    route = AutomationRoutes.VISUAL_TRIGGER,
-                    tag = "IMPROVED"
-                ),
-                WhatsNewItem(
-                    title = "Screen Understanding Node (3 Modes)",
+                    title = "Record with assistance",
                     category = "Flow Builder",
-                    description = "Choose Elements (YOLO + A11y), UI Attribute (A11y-only), or OCR (Text recognition) for precise on-screen target detection.",
+                    description = "On Android 14 or later, tap Trace to describe a task or point to a target. Choose Image Match or Screen Understanding and add more steps.",
                     icon = Icons.Default.AccountTree,
                     iconTint = WhatsNewAccentPurple,
+                    route = AutomationRoutes.FLOW_BUILDER
+                ),
+                WhatsNewItem(
+                    title = "Use Ollama through Autonion Agent",
+                    category = "Cross-Device Sync",
+                    description = "Pair with Agent 2.1.0 or later and turn on Share local AI models. Choose the paired PC in assistant settings. Saved HTTP addresses are blocked.",
+                    icon = Icons.Default.VpnKey,
+                    iconTint = WhatsNewAccentBlue,
+                    route = AutomationRoutes.CROSS_DEVICE,
+                    tag = "UPDATED"
+                ),
+                WhatsNewItem(
+                    title = "Choose when to retry",
+                    category = "Flow Builder",
+                    description = "Set how often to look for a missing target and choose a retry count or keep trying until found or stopped.",
+                    icon = Icons.Default.Refresh,
+                    iconTint = WhatsNewAccentCyan,
                     route = AutomationRoutes.FLOW_BUILDER,
                     tag = "UPDATED"
                 ),
                 WhatsNewItem(
-                    title = "OTP-Based Device Pairing",
-                    category = "Cross-Device Sync",
-                    description = "Secure 6-digit PIN verification for pairing phone and PC. Automatically discovers and reconnects once paired.",
-                    icon = Icons.Default.VpnKey,
-                    iconTint = WhatsNewAccentBlue,
-                    route = AutomationRoutes.CROSS_DEVICE,
-                    tag = "NEW"
-                ),
-                WhatsNewItem(
-                    title = "Desktop Flows Tab",
-                    category = "Cross-Device Sync",
-                    description = "Browse, remotely trigger, and monitor step-by-step execution of Desktop Flows directly from your phone.",
-                    icon = Icons.Default.PlayCircle,
-                    iconTint = WhatsNewAccentCyan,
-                    route = AutomationRoutes.CROSS_DEVICE,
-                    tag = "NEW"
-                ),
-                WhatsNewItem(
-                    title = "On-Device GGUF SLM Engine",
-                    category = "Semantic AI",
-                    description = "Run local small language models (Qwen 2.5, Phi-3.5, Llama 3.2, Gemma 4) on-device with zero cloud dependencies and total privacy.",
-                    icon = Icons.Default.Memory,
-                    iconTint = WhatsNewAccentOrange,
-                    route = AutomationRoutes.SEMANTIC_AUTOMATION,
-                    tag = "UPDATED"
-                ),
-                WhatsNewItem(
-                    title = "Remote Desktop Unlock",
-                    category = "Cross-Device Sync",
-                    description = "Unlock your Windows PC remotely from your phone via the Flows tab, even when on the Windows lock screen.",
-                    icon = Icons.Default.LockOpen,
+                    title = "Manage location automations",
+                    category = "System Context",
+                    description = "Check which boundaries are monitored and pause all location rules from the list, even when notifications are off.",
+                    icon = Icons.Default.LocationOn,
                     iconTint = WhatsNewAccentGreen,
-                    route = AutomationRoutes.CROSS_DEVICE,
-                    tag = "NEW"
+                    tag = "UPDATED"
                 )
             )
         )
