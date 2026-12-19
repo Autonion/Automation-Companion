@@ -24,3 +24,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "Automation Companion"
 include(":app")
+
+// An independent publisher keeps the picker test honest: only the fixture can advertise.
+if (providers.gradleProperty("autonionLanPreview").orNull == "true") {
+    include(":test-fixtures:desktop")
+}
