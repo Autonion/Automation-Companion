@@ -6,7 +6,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -30,7 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,6 +39,8 @@ import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.NodeColors
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.ambientPulse
+import com.autonion.automationcompanion.ui.components.rememberAmbientTime
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.PlayCircle
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
@@ -315,21 +316,7 @@ private fun EmptyFlowState(
     onCreateNew: () -> Unit,
     onImport: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "flowPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f, targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulse"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulseAlpha"
-    )
+    val time by rememberAmbientTime(durationMillis = 2800, saverMillis = 1400)
 
     Box(
         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -342,9 +329,13 @@ private fun EmptyFlowState(
                 Box(
                     modifier = Modifier
                         .size(120.dp)
-                        .scale(pulseScale)
-                        .clip(CircleShape)
-                        .background(NodeColors.VisualTriggerPurple.copy(alpha = pulseAlpha * 0.3f))
+                        .graphicsLayer {
+                            val pulse = ambientPulse(time, 1400)
+                            scaleX = 1f + 0.12f * pulse
+                            scaleY = scaleX
+                            alpha = 0.09f + 0.09f * pulse
+                        }
+                        .background(NodeColors.VisualTriggerPurple, CircleShape)
                 )
                 // Inner icon container
                 Box(

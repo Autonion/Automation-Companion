@@ -33,6 +33,10 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import com.autonion.automationcompanion.ui.components.AmbientMotionBox
+import com.autonion.automationcompanion.ui.components.ambientPulse
+import com.autonion.automationcompanion.ui.components.rememberAmbientTime
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -142,7 +146,7 @@ fun OmniChatbotScaffold(
         viewModel.collapse()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    AmbientMotionBox(modifier = Modifier.fillMaxSize()) {
         // ── App Content (with walkthrough trigger available to all screens) ──
         CompositionLocalProvider(
             LocalStartWalkthrough provides { featureId -> viewModel.startWalkthrough(featureId, fromOmniChat = false) }
@@ -194,16 +198,7 @@ fun OmniChatbotScaffold(
 
 @Composable
 private fun OmniFAB(onClick: () -> Unit) {
-    val infiniteTransition = rememberInfiniteTransition(label = "fabGlow")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow"
-    )
+    val time by rememberAmbientTime(durationMillis = 4000, saverMillis = 1600)
 
     FloatingActionButton(
         onClick = onClick,
@@ -216,15 +211,10 @@ private fun OmniFAB(onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            AccentPurple,
-                            AccentBlue.copy(alpha = glowAlpha)
-                        )
-                    ),
-                    CircleShape
-                ),
+                .drawBehind {
+                    val glow = 0.4f + 0.4f * ambientPulse(time, 2000)
+                    drawCircle(Brush.radialGradient(listOf(AccentPurple, AccentBlue.copy(alpha = glow))))
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(
