@@ -65,6 +65,7 @@ fun DeviceManagementScreen(
     val viewModel = viewModel { DeviceManagementViewModel(manager) }
     val devices by viewModel.devices.collectAsState()
     val isEnabled by viewModel.isFeatureEnabled.collectAsState()
+    val connected = devices.any { it.isSelected && it.isConnected }
     val activePairingDevice by viewModel.activePairingDevice.collectAsState()
     val pairingError by viewModel.pairingError.collectAsState()
 
@@ -134,8 +135,13 @@ fun DeviceManagementScreen(
                             fontSize = 15.sp
                         )
                         Text(
-                            if (isEnabled) "Running in background" else "Disabled",
-                            color = if (isEnabled) OnlineGreen.copy(alpha = 0.8f) else disabledColor,
+                            when {
+                                !isEnabled -> "Disabled"
+                                connected -> "Connected"
+                                devices.any { it.isSelected } -> "Reconnecting to selected devices…"
+                                else -> "Looking for devices…"
+                            },
+                            color = if (isEnabled && connected) OnlineGreen else secondaryTextColor,
                             fontSize = 12.sp
                         )
                     }
@@ -753,12 +759,16 @@ private fun DeviceGlassCard(
     }
     val statusLabel = when (device.connectionState) {
         com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState.CONNECTED ->
-            if (device.isServiceOnly) "Service Connected" else "Connected"
+            if (device.isServiceOnly) "Service Connected" else "Encrypted"
         com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState.CONNECTING -> "Connecting…"
         com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState.AUTHENTICATING -> "Authenticating…"
         com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState.PAIRING -> "PIN Required"
         com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState.RECONNECTING -> "Reconnecting…"
-        else -> if (device.status == DeviceStatus.ONLINE) "Available" else "Offline"
+        else -> when {
+            device.status != DeviceStatus.ONLINE -> "Offline"
+            !device.isServiceOnly && device.tlsFingerprint == null -> "Update Agent to 2.1+"
+            else -> "Available"
+        }
     }
 
     val iconBgColor = when (device.role) {

@@ -31,6 +31,24 @@ class DeviceAuthManager(private val context: Context) {
         private const val KEY_PAIRED_AGENTS = "paired_agent_ids"
     }
 
+    // Do not use the legacy preference fallback for signed-in Agent credentials.
+    private val secureAgents by lazy {
+        val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(context, "agent_tls_v1", key,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+    }
+
+    fun trustedPin(agent: String): String? = runCatching { secureAgents.getString("pin_$agent", null) }.getOrNull()
+
+    fun trustedSecret(agent: String, pin: String): String? = runCatching {
+        if (isAgentPaired(agent) && trustedPin(agent) == pin) secureAgents.getString("key_$agent", null) else null
+    }.getOrNull()
+
+    fun saveTrust(agent: String, pin: String, secret: String): Boolean = runCatching {
+        secureAgents.edit().putString("pin_$agent", pin).putString("key_$agent", secret).commit()
+    }.getOrDefault(false)
+
     private val prefs: SharedPreferences by lazy {
         try {
             val masterKey = MasterKey.Builder(context)
@@ -124,6 +142,7 @@ class DeviceAuthManager(private val context: Context) {
                     name = data.get("name").asString, ipAddress = data.get("ip").asString,
                     port = data.get("port").asInt, isSelected = data.get("selected").asBoolean,
                     isServiceOnly = data.get("serviceOnly").asBoolean,
+                    tlsFingerprint = if (data.get("serviceOnly").asBoolean) null else trustedPin(agentId),
                     role = DeviceRole.valueOf(data.get("role").asString)).takeIf {
                     it.agentId == agentId && it.ipAddress.isNotBlank() && it.port in 1..65535
                 }?.copy(status = DeviceStatus.OFFLINE, connectionState = ConnectionState.DISCONNECTED,
@@ -152,7 +171,7 @@ class DeviceAuthManager(private val context: Context) {
         return secret
     }
 
-    private fun newSecret(): String {
+    internal fun newSecret(): String {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -163,6 +182,7 @@ class DeviceAuthManager(private val context: Context) {
         if (agentId.isBlank()) return
         val current = prefs.getStringSet(KEY_PAIRED_AGENTS, emptySet())?.toMutableSet() ?: mutableSetOf()
         current.remove(agentId)
+        runCatching { secureAgents.edit().remove("pin_$agentId").remove("key_$agentId").commit() }
         prefs.edit().putStringSet(KEY_PAIRED_AGENTS, current)
             .putString("agent_secret_$agentId", newSecret()).apply()
         Log.d(TAG, "Removed paired agent: $agentId")

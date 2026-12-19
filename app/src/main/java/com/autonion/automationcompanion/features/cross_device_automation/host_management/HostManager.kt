@@ -215,6 +215,8 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
             agent.contains("prelogin", true)
         val id = agentId ?: UUID.nameUUIDFromBytes(serviceName.toByteArray()).toString()
         deviceRepository.addOrUpdateDevice(Device(id = id, name = serviceName, ipAddress = ipv4,
+            tlsFingerprint = txt["tls_sha256"]?.toString(Charsets.US_ASCII)
+                ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) && !serviceOnly },
             port = info.port, status = DeviceStatus.ONLINE, agentId = agentId, isServiceOnly = serviceOnly))
         val stored = deviceRepository.getAllDevices().first().firstOrNull {
             it.id == id || (agentId != null && it.agentId == agentId)

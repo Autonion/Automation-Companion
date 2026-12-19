@@ -1,5 +1,8 @@
 package com.autonion.automationcompanion.features.cross_device_automation.presentation
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -36,12 +39,14 @@ fun PairingBottomSheet(
     onDismiss: () -> Unit,
     onSubmitPin: (String) -> Unit
 ) {
-    var pin by remember { mutableStateOf("") }
+    val fingerprint = device.tlsFingerprint ?: return
+    var checked by remember(fingerprint) { mutableStateOf(false) }
+    var pin by remember(fingerprint) { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+    LaunchedEffect(checked) {
+        if (checked) focusRequester.requestFocus()
     }
 
     ModalBottomSheet(
@@ -54,7 +59,8 @@ fun PairingBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .padding(bottom = 36.dp),
+                .imePadding().verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Lock Icon Container
@@ -86,7 +92,7 @@ fun PairingBottomSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Enter the 6-digit PIN displayed on your PC screen to establish a trusted connection.",
+                text = "Compare this security code with the one in Autonion Agent. Cancel if they differ.",
                 style = MaterialTheme.typography.bodyMedium.copy(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 ),
@@ -95,9 +101,17 @@ fun PairingBottomSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
 
+            Text(AgentTransport.code(fingerprint), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked, onCheckedChange = { checked = it; pin = "" })
+                Text("The codes match")
+            }
+            Text(if (checked) "Enter the 6-digit PIN on your PC screen" else "Verify the code to enter the PIN")
+            Spacer(Modifier.height(8.dp))
             // 6-Box OTP PIN Input Display
             BasicTextField(
                 value = pin,
+                enabled = checked,
                 onValueChange = { input ->
                     val filtered = input.filter { it.isDigit() }.take(6)
                     pin = filtered
@@ -211,7 +225,7 @@ fun PairingBottomSheet(
                             onSubmitPin(pin)
                         }
                     },
-                    enabled = pin.length == 6,
+                    enabled = checked && pin.length == 6,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {

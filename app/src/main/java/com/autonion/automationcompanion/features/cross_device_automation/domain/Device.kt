@@ -29,6 +29,7 @@ data class Device(
     val isSelected: Boolean = false,
     val isServiceOnly: Boolean = false,
     val agentId: String? = null,
+    val tlsFingerprint: String? = null,
     val isPaired: Boolean = false,
     val isPairingRequired: Boolean = false,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED

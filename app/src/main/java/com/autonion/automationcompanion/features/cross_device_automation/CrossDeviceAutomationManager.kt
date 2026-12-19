@@ -376,7 +376,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     fun submitPairingPin(deviceId: String, pin: String) {
         if (::networkingManager.isInitialized) {
             _pairingError.value = null
-            networkingManager.submitPairingPin(deviceId, pin)
+            val shown = _activePairingDevice.value?.takeIf { it.id == deviceId } ?: return
+            networkingManager.submitPairingPin(deviceId, pin, shown.tlsFingerprint)
         }
     }
 
