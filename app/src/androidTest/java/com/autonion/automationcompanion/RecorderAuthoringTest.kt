@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import com.autonion.automationcompanion.features.semantic_automation.security.SecurePrefsHelper
 import android.app.UiAutomation
 import android.content.Intent
 import android.os.Build
@@ -76,15 +77,10 @@ class RecorderAuthoringTest {
         val key = cloud.apiKey
         val url = cloud.baseUrl
         val model = cloud.modelName
-        cloud.setBaseUrl(loopback)
-        cloud.setModelName(name)
-        cloud.setApiKey("loopback-test")
+        val provider = SecurePrefsHelper.getProviderId(context)
+        check(SecurePrefsHelper.saveConfiguration(context, "custom", loopback, name, "loopback-test"))
         return {
-            cloud.setApiKey(key)
-            cloud.setBaseUrl(url)
-            cloud.setModelName(model)
-            com.autonion.automationcompanion.features.semantic_automation.security.SecurePrefsHelper
-                .getSecurePrefs(context).edit().commit()
+            check(SecurePrefsHelper.saveConfiguration(context, provider, url, model, key))
         }
 
     }
@@ -135,7 +131,8 @@ class RecorderAuthoringTest {
         }
     }
 
-    private fun press(label: String, prefix: Boolean = false, targetPackage: String? = context.packageName) {
+    private fun press(label: String, prefix: Boolean = false, targetPackage: String? = context.packageName,
+                      acceptRecorderNotice: Boolean = true) {
         await("Could not press '$label'") {
             val visible = nodes()
             val target = visible.firstOrNull {
@@ -156,6 +153,25 @@ class RecorderAuthoringTest {
                 ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         }
         SystemClock.sleep(250)
+        // These tests exercise recording using synthetic fixtures. Only respond to the
+        // app's specific recording prompts, never to OS permission dialogs.
+        if (acceptRecorderNotice && targetPackage == context.packageName) {
+            fun displayed(title: String): Boolean {
+                val end = SystemClock.uptimeMillis() + 2500
+                do {
+                    if (nodes().any { it.packageName == context.packageName && it.text?.toString() == title }) return true
+                    SystemClock.sleep(80)
+                } while (SystemClock.uptimeMillis() < end)
+                return false
+            }
+            when {
+                label == "Show me on screen" || label.startsWith("Allow · open ") ||
+                    label.startsWith("Yes, open ") && label != "Yes, open this chat" ->
+                    if (displayed("Allow Accessibility for recording?")) press("Allow and continue")
+                label == "Ask assistant" || label == "Allow and continue" ->
+                    if (displayed("Share with this assistant?")) press("Allow for this recording")
+            }
+        }
     }
 
     private fun enterReply(value: String) {
@@ -380,6 +396,29 @@ class RecorderAuthoringTest {
     private fun shortsSelected() = nodes().any {
         it.packageName?.toString() == "com.google.android.youtube" && it.isSelected &&
             listOf(it.contentDescription, it.text).any { value -> value?.toString() == "Shorts" }
+    }
+
+    @Test fun decliningRecordingPreservesTheSetupAndDoesNotStartTheOrb() {
+        assumeTrue(Build.MODEL.contains("sdk", true))
+        prepareDemo()
+        val before = repo.listDrafts()
+        val intent = Intent(context, SemanticAutomationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val scenario = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent)
+        try {
+            press("Show me on screen", acceptRecorderNotice = false)
+            await("Missing disclosure with Accessibility already connected") {
+                nodes().any { it.text?.toString() == "Allow Accessibility for recording?" }
+            }
+            press("Cancel")
+            await("Setup did not survive decline") {
+                val tree = nodes()
+                tree.any { it.text?.toString() == "Show me on screen" } &&
+                    tree.none { it.contentDescription?.toString() == "Show assistant controls" }
+            }
+            assertEquals(before, repo.listDrafts())
+            assertEquals(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityRouter.eventMask())
+        } finally { scenario.close() }
     }
 
     @Test fun revokingAccessibilityEndsRecordingAndKeepsApprovedStep() {
@@ -630,7 +669,7 @@ class RecorderAuthoringTest {
             openFixture()
             val intent = Intent(context, SemanticAutomationActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("command", prompt)
-            androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use { activity ->
+            val fixtureId = androidx.test.core.app.ActivityScenario.launch<SemanticAutomationActivity>(intent).use { activity ->
                 lateinit var editor: FlowEditorViewModel
                 activity.onActivity { editor = androidx.lifecycle.ViewModelProvider(it)[FlowEditorViewModel::class.java] }
                 // The canvas button has the same name as the sheet. Wait for the editable prompt
@@ -660,11 +699,17 @@ class RecorderAuthoringTest {
                     check(RecorderModel.selected(context) == initial)
                     test(editor)
                 } finally {
-                    activity.onActivity { editor.recorder?.close() }
-                    repo.clearDraft(id)
+                    activity.onActivity {
+                        editor.closeRecorder()
+                        // Prevent ON_STOP from recreating this synthetic recording.
+                        check(editor.state.value.graph.id == id)
+                        editor.discardRecording()
+                    }
                     check(RecorderModel.selected(context) == initial)
                 }
+                id
             }
+            check(repo.draft(fixtureId) == null) { "Fixture draft survived editor teardown" }
         }
 
         evidence("TRACE $mode model=${model.name} starting")
@@ -841,7 +886,7 @@ class RecorderAuthoringTest {
         val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
         val engineModel = server.selectedModelName.value
         try {
-            cloud.setBaseUrl("http://127.0.0.1:${cloudTrap.localPort}/v1/chat/completions")
+            check(SecurePrefsHelper.saveConfiguration(context, "custom", "http://127.0.0.1:${cloudTrap.localPort}/v1/chat/completions", cloud.modelName, cloud.apiKey))
             prefs.edit().putString("mode", "CLOUD_API").commit()
             server.setServerUrl(endpoint)
             val model = requireNotNull(RecorderModel.configured(context, InferenceMode.SERVER_LLM))
@@ -886,7 +931,11 @@ class RecorderAuthoringTest {
                 status("Offline")
                 press("Cancel")
                 status("Offline")
-                press("Ask assistant")
+                press("Ask assistant", acceptRecorderNotice = false)
+                press("Cancel")
+                check(nodes().any { it.isEditable && it.text?.toString() == text })
+                press("Ask assistant", acceptRecorderNotice = false)
+                press("Allow for this recording")
                 await("Missing explicit Ollama connection error") {
                     nodes().any { it.text?.startsWith("Ollama is offline") == true }
                 }
@@ -920,6 +969,63 @@ class RecorderAuthoringTest {
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             try { check(ui.injectInputEvent(event, true)) } finally { event.recycle() }
         }
+    }
+
+    // Window bounds during the transition are separate from the eventual
+    // placement check. Sample only the synthetic fixture when opted in.
+    private fun observeKeyboardOpening(description: String, settle: Long, focus: () -> Unit) {
+        if (InstrumentationRegistry.getArguments().getString("sampleKeyboard") != "true") {
+            focus()
+            SystemClock.sleep(settle)
+            return
+        }
+        val panel = nodes().first { it.contentDescription == "Minimize assistant" }.windowId
+        evidence("Watching keyboard for $description")
+        val start = SystemClock.uptimeMillis()
+        focus()
+        var samples = 0
+        var overlaps = 0
+        var peak = 0
+        var lastOverlap = -1L
+        do {
+            val windows = ui.windows
+            val keyboard = windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val assistant = windows.firstOrNull { it.id == panel }
+            if (keyboard != null && assistant != null) {
+                val ime = android.graphics.Rect().also(keyboard::getBoundsInScreen)
+                val bounds = android.graphics.Rect().also(assistant::getBoundsInScreen)
+                if (ime.height() > 100 && !bounds.isEmpty) {
+                    samples++
+                    if (bounds.intersect(ime)) {
+                        overlaps++
+                        peak = maxOf(peak, bounds.height())
+                        lastOverlap = SystemClock.uptimeMillis() - start
+                    }
+                }
+            }
+            SystemClock.sleep(16)
+        } while (SystemClock.uptimeMillis() - start < 1000)
+        evidence("$description IME samples=$samples overlap=$overlaps maxPx=$peak lastOverlapMs=$lastOverlap")
+    }
+
+    // The dock can clear the IME while its own ScrollView clips the reply row.
+    // Check both touch targets, including padding inside the rounded panel.
+    private fun fullReplyRow(description: String) {
+        val minHeight = (context.resources.displayMetrics.density * 48).toInt()
+        val gap = (context.resources.displayMetrics.density * 8).toInt()
+        await("Clipped reply field or send button during $description", 4000) {
+            val tree = nodes()
+            val handle = tree.firstOrNull { it.contentDescription == "Minimize assistant" } ?: return@await false
+            val panel = android.graphics.Rect().also(handle.window::getBoundsInScreen)
+            val controls = tree.filter { it.windowId == handle.windowId && it.isVisibleToUser }
+            val field = controls.singleOrNull { it.isEditable } ?: return@await false
+            val send = controls.singleOrNull { it.contentDescription == "Reply" } ?: return@await false
+            listOf(field, send).all { view ->
+                val box = android.graphics.Rect().also(view::getBoundsInScreen)
+                panel.contains(box) && box.height() >= minHeight && panel.bottom - box.bottom >= gap
+            }
+        }
+        evidence("Full reply and send controls visible during $description")
     }
 
     private fun aboveKeyboard(description: String) {
@@ -963,7 +1069,7 @@ class RecorderAuthoringTest {
                     choose(display(initial))
                     choose("Use for this recording")
                 }
-                choose("Ask assistant")
+                press("Ask assistant")
                 await("Review missing after rapid height changes") {
                     nodes().any { it.isVisibleToUser && it.text?.startsWith("Yes, open Recorder fixture and find Bookmarks") == true }
                 }
@@ -1180,16 +1286,21 @@ class RecorderAuthoringTest {
             assertEquals(listOf("Home", "Search"), graph.nodes.filterIsInstance<ScreenMLNode>().map { it.recordedSelector?.title })
             assertEquals(3, graph.nodes.size)
             val field = nodes().first { it.packageName == pkg && it.isEditable }
-            touchCenter(android.graphics.Rect().also(field::getBoundsInScreen))
-            SystemClock.sleep(650)
+            observeKeyboardOpening("app input", 650) {
+                touchCenter(android.graphics.Rect().also(field::getBoundsInScreen))
+            }
             aboveKeyboard("app input")
+            fullReplyRow("app input")
             press("Minimize assistant")
             aboveKeyboard("minimized Trace")
             press("Show assistant controls")
+            fullReplyRow("expanded Trace with app keyboard")
             val reply = nodes().single { it.packageName == context.packageName && it.isEditable }
-            check(reply.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            SystemClock.sleep(700)
+            observeKeyboardOpening("Trace reply", 700) {
+                check(reply.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
             aboveKeyboard("Trace reply")
+            fullReplyRow("Trace reply")
             enterReply("Actually play something else")
             assertEquals(3, repo.draft(id)!!.nodes.size)
             evidence("Direct Home and Search taps saved once each. Retry made no edits. App and recorder keyboards passed.")
