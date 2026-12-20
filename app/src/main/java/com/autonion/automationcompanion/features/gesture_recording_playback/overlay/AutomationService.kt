@@ -13,6 +13,7 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.os.Build
 import android.util.Log
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import android.view.accessibility.AccessibilityEvent
@@ -267,6 +268,12 @@ class AutomationService : AccessibilityService() {
             if (!action.isEnabled) continue
 
             if (action.delayBefore > 0) delay(action.delayBefore)
+            // A fold can happen during the delay, before the overlay has received its new layout.
+            if (action.screen != null && action.screen != GestureScreen.current(this)) {
+                stopPlayback()
+                LocalBroadcastManager.getInstance(this).sendBroadcast(Intent(OverlayService.ACTION_STOP))
+                return
+            }
             Log.d("AutomationService", "Executing action: ${action.type}")
             executeAction(action)
 

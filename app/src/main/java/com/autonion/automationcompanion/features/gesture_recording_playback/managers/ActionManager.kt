@@ -16,6 +16,7 @@ import android.widget.Toast
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.Action
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import com.autonion.automationcompanion.features.gesture_recording_playback.views.ActionMarker
 import com.autonion.automationcompanion.features.gesture_recording_playback.views.ConnectionLineView
 
@@ -133,7 +134,8 @@ object ActionManager {
 
         // LONG_CLICK needs a longer duration (default 1500ms for comfortable long press)
         val defaultDuration = if (type == ActionType.LONG_CLICK) 1500L else 100L
-        pendingAction = Action(id = -1, type = type, points = mutableListOf(startPoint), duration = defaultDuration)
+        pendingAction = Action(id = -1, type = type, points = mutableListOf(startPoint), duration = defaultDuration,
+            screen = GestureScreen.current(container.context))
 
         val label = if (type == ActionType.CLICK) "Click $nextId" else "$type Start"
 
@@ -599,6 +601,35 @@ object ActionManager {
         }
     }
 
+    /** Keep live views and the serialized model in sync without dismissing a pending delay edit. */
+    internal fun resizeMarkers(container: ViewGroup, screen: GestureScreen): Boolean {
+        val origin = IntArray(2)
+        container.getLocationOnScreen(origin)
+        var changed = false
+        fun resize(action: Action, markers: List<ActionMarker>?, line: ConnectionLineView?): Action {
+            val updated = screen.fit(action)
+            if (updated === action || action.screen == null) return updated
+            changed = true
+            markers?.forEachIndexed { index, marker ->
+                val pt = updated.points.getOrNull(index) ?: return@forEachIndexed
+                marker.x = pt.x - origin[0] - marker.width / 2f
+                marker.y = pt.y - origin[1] - marker.height / 2f
+            }
+            if (line != null && updated.points.size >= 2) {
+                val (a, b) = updated.points
+                line.updatePosition(a.x - origin[0], a.y - origin[1], b.x - origin[0], b.y - origin[1])
+            }
+            return updated
+        }
+        val visuals = actionVisuals.associateBy { it.actionId }
+        actions.forEachIndexed { index, action ->
+            val visual = visuals[action.id]
+            actions[index] = resize(action, visual?.markers, visual?.line)
+        }
+        pendingAction = pendingAction?.let { resize(it, pendingMarkers, pendingLine) }
+        return changed
+    }
+
     fun recreateVisuals(container: ViewGroup) {
         // Defer execution until the container is laid out to ensure its location is accurate.
         container.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
@@ -627,6 +658,7 @@ object ActionManager {
                 val overlayY = overlayLocation[1]
                 Log.d("ACTION_MANAGER", "recreateVisuals: Overlay container on-screen at ($overlayX, $overlayY)")
 
+                resizeMarkers(container, GestureScreen.current(container.context))
                 for (action in actions) {
                     val markers = mutableListOf<ActionMarker>()
                     var line: ConnectionLineView? = null

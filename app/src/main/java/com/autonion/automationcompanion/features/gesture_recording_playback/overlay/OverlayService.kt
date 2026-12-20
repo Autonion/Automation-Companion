@@ -33,6 +33,7 @@ import com.autonion.automationcompanion.features.flow_automation.engine.FlowOver
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.ActionManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.SettingsManager
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import kotlinx.serialization.json.Json
 import java.io.File
 import kotlin.math.abs
@@ -244,6 +245,13 @@ class OverlayService : Service() {
             x = 0
             y = 0
         }
+        markersView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (markersView.width == 0 || markersView.height == 0) return@addOnLayoutChangeListener
+            if (ActionManager.resizeMarkers(markersView, GestureScreen.current(this))) {
+                if (isPlaying) broadcastIntent(ACTION_STOP)
+                Toast.makeText(this, "Screen size changed. Check the gesture positions before playing.", Toast.LENGTH_LONG).show()
+            }
+        }
         windowManager.addView(markersView, markersParams)
 
         // Ensure markers are drawn once layout is ready
@@ -309,12 +317,14 @@ class OverlayService : Service() {
         setupMinimizedOverlayHandle()
 
         binding.btnAdd.setOnClickListener {
+            binding.toolScroll.scrollTo(0, 0)
             binding.mainControls.visibility = View.GONE
             binding.addControls.visibility = View.VISIBLE
             updateControlLayout()
         }
 
         binding.btnBack.setOnClickListener {
+            binding.toolScroll.scrollTo(0, 0)
             binding.addControls.visibility = View.GONE
             binding.mainControls.visibility = View.VISIBLE
             updateControlLayout()
@@ -378,6 +388,7 @@ class OverlayService : Service() {
 
         // When adding an action, we MUST enable setup mode (touchable markers window)
         val onAddAction = {
+            binding.toolScroll.scrollTo(0, 0)
             if (!isSetupMode) {
                 isSetupMode = true
                 enableSetupMode()
@@ -535,8 +546,7 @@ class OverlayService : Service() {
         // List of buttons (LinearLayouts)
         val buttons = listOf(
             binding.btnPlay, binding.btnStop, binding.btnRestart, 
-            binding.btnToggleInput, binding.btnAdd, binding.btnSave, 
-            binding.btnClear, binding.btnClose,
+            binding.btnToggleInput, binding.btnAdd, binding.btnClear,
             binding.btnAddClick, binding.btnAddLongClick, binding.btnAddSwipe, 
             binding.btnBack, binding.btnToggleLayout, binding.btnToggleGestures
         )
@@ -672,6 +682,7 @@ class OverlayService : Service() {
         isPlaying = true
 
         // Show only the Stop button during playback
+        binding.toolScroll.scrollTo(0, 0)
         binding.btnStop.visibility = View.VISIBLE
 
         // Hide Setup/Main controls

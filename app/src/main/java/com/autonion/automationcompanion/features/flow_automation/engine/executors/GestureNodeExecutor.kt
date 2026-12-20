@@ -2,6 +2,8 @@ package com.autonion.automationcompanion.features.flow_automation.engine.executo
 
 import android.graphics.PointF
 import android.util.Log
+import com.autonion.automationcompanion.AccessibilityRouter
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.model.CoordinateSource
@@ -100,6 +102,16 @@ class GestureNodeExecutor : NodeExecutor {
             for (action in actions) {
                 if (action.delayBefore > 0) kotlinx.coroutines.delay(action.delayBefore)
                 currentCoroutineContext().ensureActive()
+                if (action.screen != null) {
+                    val service = AccessibilityRouter.getService()
+                        ?: return NodeResult.Failure("AccessibilityService not connected")
+                    if (GestureScreen.current(service) != action.screen) {
+                        return NodeResult.Failure(
+                            "The screen size changed. Restore the original display or review and save the gesture on this screen.",
+                            allowRecovery = false
+                        )
+                    }
+                }
                 
                 val success = when (action.type) {
                     com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType.CLICK -> {
