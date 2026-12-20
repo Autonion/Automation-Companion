@@ -76,6 +76,11 @@ internal suspend fun runScreenWatch(
         if (scan == null) {
             gate.interrupted()
             if (image != null) frames?.suspendFrames()
+            // Retry the full shareability check once after a fold. The handoff itself
+            // cannot establish absence or authorize a tap.
+            val before = previous
+            previous = null
+            if (before != null && RecorderWindow.awaitResize(pkg, before)) continue
             confirmScreen(pkg, paused)
             continue
         }
@@ -117,6 +122,14 @@ internal suspend fun runScreenWatch(
             gate.interrupted()
         } catch (e: RecorderWindowChanged) {
             if (dispatching) throw e
+            gate.interrupted()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            if (dispatching || image == null || frames?.isActive() != true) throw e
+            frames.suspendFrames()
+            if (!RecorderWindow.awaitResize(pkg, scan.stamp)) throw e
+            previous = null
             gate.interrupted()
         }
         if (!gate.complete) delay(550)

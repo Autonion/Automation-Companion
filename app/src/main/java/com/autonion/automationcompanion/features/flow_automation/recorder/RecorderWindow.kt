@@ -137,6 +137,31 @@ internal object RecorderWindow {
         }) delay(50)
     }
 
+    /** A display handoff can briefly leave no focused app. Never follow a different app or a lock. */
+    suspend fun awaitResize(pkg: String, previous: WindowStamp): Boolean {
+        val service = service()
+        val keyguard = service.getSystemService(android.app.KeyguardManager::class.java)
+        val deadline = SystemClock.uptimeMillis() + 2500L
+        var candidate: WindowStamp? = null
+        var since = 0L
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (keyguard.isKeyguardLocked || AccessibilityRouter.getService() !== service) return false
+            val focused = service.windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            val owner = focused?.root?.packageName?.toString()
+            if (owner != null && owner != pkg) return false
+            val current = if (owner == null) null else try { stamp(pkg) } catch (_: IllegalStateException) { null }
+            if (current != candidate) {
+                candidate = current
+                since = SystemClock.uptimeMillis()
+            }
+            if (current != null && SystemClock.uptimeMillis() - since >= 350L) {
+                return previous.width != current.width || previous.height != current.height
+            }
+            delay(100)
+        }
+        return false
+    }
+
     /** Discover an app only after the user asks to inspect the screen. */
     fun foregroundPackage(): String {
         val service = service()

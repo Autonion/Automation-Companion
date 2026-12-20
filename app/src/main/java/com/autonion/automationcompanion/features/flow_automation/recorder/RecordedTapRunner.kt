@@ -371,14 +371,20 @@ internal object RecordedTapRunner {
                             }
                         }
                     }
-                    if (bitmap == null) delay(50)
+                    if (bitmap == null) {
+                        // A fold can invalidate the window between requesting and receiving a frame.
+                        // Return to the caller's guarded rescan instead of waiting for the old size.
+                        RecorderWindow.verify(pkg, stamp)
+                        delay(50)
+                    }
                 }
                 bitmap
             }
         }
+        if (frame == null) RecorderWindow.verify(pkg, stamp)
         checkNotNull(frame) { "No current full-display frame. Check screen sharing and try again." }
         try {
-            check(RecorderWindow.imageBounds(pkg, stamp).contains(area)) { "The screen changed during capture." }
+            if (!RecorderWindow.imageBounds(pkg, stamp).contains(area)) throw RecorderWindowChanged()
             return frame
         } catch (e: Exception) {
             frame.recycle()

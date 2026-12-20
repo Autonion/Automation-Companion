@@ -667,13 +667,15 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
                             // A full-image crop may alias the source.
                             if (crop !== source) crop.recycle()
                         }
-                        savedRegions[region.id] = VisionRegion.fromRect(
+                        val savedRegion = VisionRegion.fromRect(
                             id = region.id, rect = region.rect, templatePath = template.absolutePath,
                             action = region.action, color = region.color, sourceCapturePath = capturePath,
                             matchThreshold = region.matchThreshold, rotationDegrees = region.rotationDegrees,
                             searchRect = region.searchRect, matchMode = region.matchMode,
                             movingMatchThreshold = region.movingMatchThreshold, tapLeadMs = region.tapLeadMs
                         )
+                        savedRegions[region.id] = if (keepScreenshot) savedRegion else
+                            savedRegion.copy(sourceWidth = source.width, sourceHeight = source.height)
                     }
                 } finally {
                     source.recycle()

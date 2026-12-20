@@ -12,6 +12,7 @@ import android.os.SystemClock
 import com.autonion.automationcompanion.core.vision.MatchResultNative
 import com.autonion.automationcompanion.core.vision.TapBounds
 import com.autonion.automationcompanion.core.vision.predictMovingTap
+import com.autonion.automationcompanion.core.vision.remapVisionBounds
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionMatchMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -207,12 +208,32 @@ class VisualTriggerNodeExecutor(
         try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
     }?.map { PointF(it.x, it.y) }
 
+    /** Use the original capture for every resize, so folding back never compounds rounding. */
+    private fun VisionPreset.forDisplay(stamp: WindowStamp): VisionPreset = copy(regions = regions.map { region ->
+        var width = region.sourceWidth
+        var height = region.sourceHeight
+        if (width <= 0 || height <= 0) {
+            val path = region.sourceCapturePath ?: captureImagePath ?: return@map region
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, size)
+            width = size.outWidth
+            height = size.outHeight
+        }
+        if (width <= 0 || height <= 0 || (width == stamp.width && height == stamp.height)) return@map region
+        val rect = region.toSearchRect()
+        val mapped = remapVisionBounds(TapBounds(rect.left, rect.top, rect.right, rect.bottom),
+            width, height, stamp.width, stamp.height)
+        check(mapped.right > mapped.left && mapped.bottom > mapped.top) { "Search area is outside the display." }
+        region.copy(searchX = mapped.left, searchY = mapped.top,
+            searchWidth = mapped.right - mapped.left, searchHeight = mapped.bottom - mapped.top)
+    })
+
     /** One fresh observation. Never dispatch while checking for disappearance. */
     internal suspend fun observeImage(node: VisualTriggerNode, stamp: WindowStamp, tap: Boolean,
                                       beforeDispatch: () -> Unit): Boolean {
         val provider = checkNotNull(screenCaptureProvider)
         val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)
-        val region = checkNotNull(preset.regions.singleOrNull()) { "Select one image to watch." }
+        val region = checkNotNull(preset.forDisplay(stamp).regions.singleOrNull()) { "Select one image to watch." }
         check(region.action == VisionAction.Click && region.matchMode == VisionMatchMode.STATIC) {
             "Use a single static tap region for this image."
         }
@@ -225,8 +246,8 @@ class VisualTriggerNodeExecutor(
                 region.matchThreshold, allowFullscreenFallback = false, trackRoiToMatch = false)
             val frame = checkNotNull(capture(provider, app))
             val matches = try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
-            check(matches.any { it.id == region.id }) { "Could not check the image." }
             app.bounds()
+            check(matches.any { it.id == region.id }) { "Could not check the image." }
             val hit = matches.regionHit(region.id, true) ?: return false
             val initial = PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
             val point = settledPoints(provider, app, listOf(region to initial))?.single() ?: throw RecorderWindowChanged()
@@ -254,7 +275,7 @@ class VisualTriggerNodeExecutor(
                     RecorderWindow.awaitForeground(pkg, forImage = true)
                     val before = RecorderWindow.scan(pkg)
                     app = AppWindow(pkg, before.stamp, node.assistedImageWaitMs)
-                    val result = executePresetOnce(node, preset, provider, context, app)
+                    val result = executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, app)
                     if (result is NodeResult.NoImageMatch) app.bounds()
                     if (result == NodeResult.Success && node.recordedSearchResult) {
                         RecordedTapRunner.awaitOpenedResult(pkg, null, before.controls.map { it.selector }.toSet())

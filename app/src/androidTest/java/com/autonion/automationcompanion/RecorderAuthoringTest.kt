@@ -234,7 +234,7 @@ class RecorderAuthoringTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", count))
         await("Fixture did not reach its requested layout") {
             val tree = nodes().filter { it.packageName == inst.context.packageName }
-            tree.count { it.text?.toString().equals("Bookmarks", true) } == count &&
+            tree.count { it.text?.toString().equals("Bookmarks", true) } == (if (count == -81) 1 else count) &&
                 tree.any { it.text?.toString() == "Taps 0" }
         }
     }
@@ -1398,6 +1398,58 @@ class RecorderAuthoringTest {
     @Test fun demonstrateImageFromEmptyPrompt() = demonstrate(true)
     @Test fun replayDemonstratedImage() = demonstrate(true, replay = true)
 
+    /** Only on a disposable Pixel Fold AVD. Exercise Android's actual capture and replay grants. */
+    @Test fun replayImageAcrossFold() = replayBetweenDisplays(startClosed = true)
+    @Test fun replayImageAcrossRefold() = replayBetweenDisplays(startClosed = false)
+
+    private fun replayBetweenDisplays(startClosed: Boolean) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("foldReplay") == "true" &&
+            Build.HARDWARE in listOf("ranchu", "goldfish") && Build.VERSION.SDK_INT >= 34)
+        val states = shellOutput("cmd device_state print-states")
+        assumeTrue("identifier=0, name='CLOSED'" in states && "identifier=2, name='OPENED'" in states)
+        val broadcasts = androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(context)
+        val errors = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: Intent) {
+                evidence("Replay failed: ${intent.getStringExtra("message")}")
+            }
+        }
+        broadcasts.registerReceiver(errors, android.content.IntentFilter("com.autonion.automationcompanion.flow.STATE_ERROR"))
+        try {
+            changePosture(if (startClosed) 0 else 2)
+            demonstrate(true, replay = true, replayPosture = if (startClosed) 2 else 0)
+        } finally {
+            broadcasts.unregisterReceiver(errors)
+            shellOutput("cmd device_state state reset")
+            shellOutput("input keyevent KEYCODE_WAKEUP")
+            shellOutput("wm dismiss-keyguard")
+        }
+    }
+
+    private fun shellOutput(command: String) =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    private fun changePosture(state: Int): Boolean {
+        val previous = shellOutput("cmd device_state print-state").trim()
+        val before = shellOutput("wm size")
+        shellOutput("cmd device_state state $state")
+        await("Display did not switch to posture $state", 15000) {
+            shellOutput("cmd device_state print-state").trim() == state.toString() &&
+                (previous == state.toString() || shellOutput("wm size") != before)
+        }
+        SystemClock.sleep(1200)
+        val locked = context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        shellOutput("input keyevent KEYCODE_WAKEUP")
+        shellOutput("wm dismiss-keyguard")
+        evidence("Posture $state " + shellOutput("wm size").trim() + " locked=$locked")
+        return locked
+    }
+
+    private fun bookmarkBounds(): android.graphics.Rect {
+        val target = nodes().single { it.packageName == inst.context.packageName && it.text?.toString().equals("Bookmarks", true) }
+        return android.graphics.Rect().also(target::getBoundsInScreen)
+    }
+
     @Test fun addingALaterStepRequiresAnAppearanceLimit() = demonstrate(false, continueWatch = true)
 
     // press() can open More automatically. Check the actual front of the panel before using it.
@@ -1461,10 +1513,29 @@ class RecorderAuthoringTest {
         }
     }
 
-    private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false) {
+    private fun startFixtureReplay(flowId: String, screen: Int) {
+        context.startActivity(Intent(context, FlowMediaProjectionActivity::class.java)
+            .setAction(FlowMediaProjectionActivity.ACTION_RUN_FLOW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(FlowMediaProjectionActivity.EXTRA_FLOW_ID, flowId))
+        demoConsent(true)
+        // Navigate back to the prepared screen before confirming Ready.
+        context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", screen))
+        await("Fixture after screen sharing") { nodes().any { it.text?.toString() == "Taps 0" } }
+        ui.waitForIdle(500, 4000)
+        await("Missing Ready button") {
+            nodes().firstOrNull { it.text?.toString()?.endsWith("Tap when ready") == true }
+                ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        await("First image tap", 15000) { nodes().any { it.text?.toString() == "Taps 1" } }
+    }
+
+    private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false, replayPosture: Int? = null) {
+        val folding = replayPosture != null
         prepareDemo()
         demoEditor { _, id ->
-            openFixture()
+            openFixture(if (folding) -81 else 1)
+            if (folding) evidence("Recording target ${bookmarkBounds()}")
             ui.waitForIdle(600, 4000)
             press("Show assistant controls")
             if (image) replyToRecorder("Tap Bookmarks whenever it appears")
@@ -1529,31 +1600,60 @@ class RecorderAuthoringTest {
             if (replay) {
                 press("Stop")
                 val saved = repo.save(requireNotNull(repo.draft(id)).also { check(it.id == id && !repo.exists(id)) })
+                val screen = if (folding) -81 else -80
                 try {
-                    context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -80))
-                    await("Missing fixture") { nodes().any { it.text?.toString() == "Taps 0" } }
-                    context.startActivity(Intent(context, FlowMediaProjectionActivity::class.java)
-                        .setAction(FlowMediaProjectionActivity.ACTION_RUN_FLOW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(FlowMediaProjectionActivity.EXTRA_FLOW_ID, saved.id))
-                    demoConsent(true)
-                    // Consent returns to the editor's task. In prepared-screen mode the user
-                    // navigates to the desired screen before confirming the Ready prompt.
-                    context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", -80))
-                    await("Fixture after screen sharing") { nodes().any { it.text?.toString() == "Taps 0" } }
-                    ui.waitForIdle(500, 4000)
-                    await("Missing Ready button") {
-                        nodes().firstOrNull { it.text?.toString()?.endsWith("Tap when ready") == true }
-                            ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    if (folding) {
+                        val json = saved.nodes.filterIsInstance<VisualTriggerNode>().single().visionPresetJson
+                        val crop = kotlinx.serialization.json.Json.decodeFromString<
+                            com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(json)
+                        val region = crop.regions.single()
+                        evidence("Saved crop source ${region.sourceWidth}x${region.sourceHeight}")
+                        assertTrue(region.sourceWidth > 0 && region.sourceHeight > 0)
+                        assertNull(region.sourceCapturePath)
+                        assertNull(crop.captureImagePath)
                     }
-                    await("First image tap", 15000) { nodes().any { it.text?.toString() == "Taps 1" } }
+                    context.startActivity(Intent().setClassName(inst.context.packageName, RecorderFixtureActivity::class.java.name)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("count", screen))
+                    await("Missing fixture") { nodes().any { it.text?.toString() == "Taps 0" } }
+                    startFixtureReplay(saved.id, screen)
+                    val original = if (folding) bookmarkBounds() else null
                     SystemClock.sleep(3000)
                     assertTrue(nodes().any { it.text?.toString() == "Taps 1" })
                     press("Hide cover", targetPackage = inst.context.packageName)
+                    var locked = false
+                    if (replayPosture != null) {
+                        evidence("One tap at $original, target hidden")
+                        locked = changePosture(replayPosture)
+                        await("Missing counter after switching displays") { nodes().any { it.text?.toString() == "Taps 1" } }
+                    }
                     SystemClock.sleep(4000)
                     press("Show cover", targetPackage = inst.context.packageName)
+                    if (original != null) {
+                        await("Target hidden after fold") { nodes().any { it.text?.toString().equals("Bookmarks", true) } }
+                        val moved = bookmarkBounds()
+                        evidence("Resized target $moved")
+                        assertFalse(android.graphics.Rect.intersects(original, moved))
+                    }
+                    if (locked) {
+                        // Android revokes MediaProjection at the keyguard. A new grant must
+                        // be explicit and use the original saved flow on the new display.
+                        assertEquals(0, replayPosture)
+                        await("Sharing did not stop on lock") {
+                            com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.value == null
+                        }
+                        SystemClock.sleep(1200)
+                        assertTrue(nodes().any { it.text?.toString() == "Taps 1" })
+                        evidence("Lock stopped replay without a second tap. Requesting fresh consent.")
+                        startFixtureReplay(saved.id, screen)
+                        evidence("First tap after fresh cover-screen consent")
+                        SystemClock.sleep(3000)
+                        assertTrue(nodes().any { it.text?.toString() == "Taps 1" })
+                        press("Hide cover", targetPackage = inst.context.packageName)
+                        SystemClock.sleep(4000)
+                        press("Show cover", targetPackage = inst.context.packageName)
+                    }
                     await("Second image tap", 15000) { nodes().any { it.text?.toString() == "Taps 2" } }
+                    if (folding) evidence("Two verified fixture taps")
                     await("Did not stop at the chosen limit") {
                         com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.value == null
                     }

@@ -20,6 +20,13 @@ import android.widget.TextView;
 public class RecorderFixtureActivity extends Activity {
     private int taps;
     private int searches;
+    private boolean hidden;
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("fixtureTaps", taps);
+        state.putBoolean("fixtureHidden", hidden);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,11 +105,24 @@ public class RecorderFixtureActivity extends Activity {
             return;
         }
         counter.setText("Taps 0");
-        if (config.getInt("count", 1) == -80) {
+        boolean folding = config.getInt("count", 1) == -81;
+        if (config.getInt("count", 1) == -80 || folding) {
             addBookmark(layout, counter);
             android.view.View bookmark = layout.getChildAt(0);
-            addControl(layout, "Hide cover", () -> bookmark.setVisibility(android.view.View.INVISIBLE));
-            addControl(layout, "Show cover", () -> bookmark.setVisibility(android.view.View.VISIBLE));
+            if (folding) {
+                // Same image, disjoint hit boxes on the two displays. A stale tap cannot pass.
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(420, 128);
+                params.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+                bookmark.setLayoutParams(params);
+                if (state != null) {
+                    taps = state.getInt("fixtureTaps");
+                    hidden = state.getBoolean("fixtureHidden");
+                    counter.setText("Taps " + taps);
+                    if (hidden) bookmark.setVisibility(android.view.View.INVISIBLE);
+                }
+            }
+            addControl(layout, "Hide cover", () -> { hidden = true; bookmark.setVisibility(android.view.View.INVISIBLE); });
+            addControl(layout, "Show cover", () -> { hidden = false; bookmark.setVisibility(android.view.View.VISIBLE); });
             layout.addView(counter);
             setContentView(layout);
             return;
