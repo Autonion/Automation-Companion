@@ -824,7 +824,7 @@ fun TabletBrandingPanel(
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "v1.0.6  ·  ",
+                    text = "v${com.autonion.automationcompanion.BuildConfig.VERSION_NAME}  ·  ",
                     style = MaterialTheme.typography.bodySmall.copy(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         fontSize = 12.sp

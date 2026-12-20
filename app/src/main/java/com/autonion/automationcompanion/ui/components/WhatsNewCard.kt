@@ -98,15 +98,19 @@ fun WhatsNewCard(
                 Spacer(Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = "What's New",
+                            modifier = Modifier.align(Alignment.CenterVertically),
                             color = textColor,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.width(8.dp))
                         Surface(
+                            modifier = Modifier.align(Alignment.CenterVertically),
                             shape = RoundedCornerShape(6.dp),
                             color = AccentPurple.copy(alpha = if (isDark) 0.25f else 0.12f)
                         ) {
@@ -182,10 +186,9 @@ fun WhatsNewCard(
             Spacer(Modifier.height(10.dp))
 
             // Footer Actions
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(
                     onClick = { isExpanded = !isExpanded },
@@ -213,7 +216,7 @@ fun WhatsNewCard(
                         containerColor = AccentPurple
                     ),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
+                    modifier = Modifier.heightIn(min = 40.dp).align(Alignment.CenterVertically)
                 ) {
                     Text(
                         "Got It",
@@ -267,17 +270,18 @@ private fun WhatsNewRow(
             verticalArrangement = Arrangement.Center
         ) {
             // Category Tag
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = item.category.uppercase(),
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     color = item.iconTint,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp
                 )
                 if (item.tag != null) {
-                    Spacer(Modifier.width(6.dp))
                     Surface(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         shape = RoundedCornerShape(4.dp),
                         color = item.iconTint.copy(alpha = if (isDark) 0.22f else 0.12f)
                     ) {
