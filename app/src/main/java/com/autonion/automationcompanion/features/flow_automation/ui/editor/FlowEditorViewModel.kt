@@ -42,6 +42,7 @@ data class FlowEditorState(
     val selectedEdgeId: String? = null,
     val canvasOffset: Offset = Offset.Zero,
     val canvasZoom: Float = 1f,
+    val viewportAdjusted: Boolean = false,
     val isConnecting: Boolean = false,
     val connectFromNodeId: String? = null,
     val connectFromFailurePort: Boolean = false,
@@ -513,7 +514,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
 
     fun loadFlow(flowId: String) {
         val graph = repository.load(flowId) ?: return
-        _state.update { it.copy(graph = graph, isDirty = false) }
+        _state.update { it.copy(graph = graph, isDirty = false, viewportAdjusted = false) }
     }
 
     fun createNewFlow(name: String) {
@@ -525,7 +526,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             name = name,
             nodes = listOf(startNode)
         )
-        _state.update { it.copy(graph = graph, isDirty = true) }
+        _state.update { it.copy(graph = graph, isDirty = true, viewportAdjusted = false) }
     }
 
     // ─── Save ────────────────────────────────────────────────────────────
@@ -603,6 +604,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
      * Bug #9 fix: Call this at drag START (not on every move) to push undo once.
      */
     fun onDragStart(nodeId: String) {
+        _state.update { it.copy(viewportAdjusted = true) }
         pushUndo()
     }
 
@@ -754,7 +756,15 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
     // ─── Canvas ──────────────────────────────────────────────────────────
 
     fun updateCanvasTransform(offset: Offset, zoom: Float) {
-        _state.update { it.copy(canvasOffset = offset, canvasZoom = zoom) }
+        _state.update { it.copy(canvasOffset = offset, canvasZoom = zoom, viewportAdjusted = true) }
+    }
+
+    internal fun frameCanvas(graphId: String, offset: Offset, zoom: Float) {
+        // A pending automatic fit must never override a newer pan, zoom or minimap jump.
+        _state.update {
+            if (it.viewportAdjusted || it.graph.id != graphId) it
+            else it.copy(canvasOffset = offset, canvasZoom = zoom)
+        }
     }
 
     fun toggleNodePalette() {

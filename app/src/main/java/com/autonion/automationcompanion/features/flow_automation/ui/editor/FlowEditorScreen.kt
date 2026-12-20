@@ -22,6 +22,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.app.Activity
 import android.content.Context
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -101,12 +103,11 @@ fun FlowEditorScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
 
     // Frame each newly recorded graph below the toolbar until the user adjusts the canvas.
-    var navigated by remember(state.graph.id) { mutableStateOf(false) }
     val toolbarBottom = WindowInsets.statusBars.getTop(density) + with(density) { 72.dp.toPx() }
-    LaunchedEffect(state.graph.id, state.graph.nodes.size, canvasSize.width, toolbarBottom) {
+    LaunchedEffect(state.graph.id, state.graph.nodes.size, canvasSize, toolbarBottom) {
         val nodes = state.graph.nodes
         val startOnly = nodes.singleOrNull() is StartNode
-        if (navigated || canvasSize.isEmpty() || (!startOnly && nodes.none { it.isRecordedInteraction() })) return@LaunchedEffect
+        if (state.viewportAdjusted || canvasSize.isEmpty() || (!startOnly && nodes.none { it.isRecordedInteraction() })) return@LaunchedEffect
         val left = nodes.minOf { it.position.x }
         val top = nodes.minOf { it.position.y }
         val width = nodes.maxOf { it.position.x } + NodeDimensions.WIDTH - left
@@ -114,7 +115,7 @@ fun FlowEditorScreen(
         val availableHeight = canvasSize.height - toolbarBottom - with(density) { 200.dp.toPx() }
         val zoom = minOf(canvasSize.width / (width + 2 * NodeDimensions.PORT_HIT_RADIUS),
             availableHeight / height).coerceIn(0.3f, 1f)
-        viewModel.updateCanvasTransform(Offset((canvasSize.width - width * zoom) / 2 - left * zoom,
+        viewModel.frameCanvas(state.graph.id, Offset((canvasSize.width - width * zoom) / 2 - left * zoom,
             toolbarBottom - top * zoom), zoom)
     }
 
@@ -213,14 +214,13 @@ fun FlowEditorScreen(
             executionState = execState,
             editorColors = editorColors,
             onCanvasTransform = { offset, zoom ->
-                navigated = true
                 viewModel.updateCanvasTransform(offset, zoom)
                 // Show MiniMap on interaction
                 showMiniMap = true
                 lastInteractionTime = System.currentTimeMillis()
             },
             onNodeTap = { viewModel.selectNode(it) },
-            onNodeDragStart = { navigated = true; viewModel.onDragStart(it) },
+            onNodeDragStart = viewModel::onDragStart,
             onNodeDrag = { id, pos -> viewModel.updateNodePosition(id, pos) },
             onEdgeTap = { viewModel.selectEdge(it) },
             onCanvasTap = {
@@ -252,12 +252,13 @@ fun FlowEditorScreen(
             }
 
             // Editable flow title
-            var showEditTitleDialog by remember { mutableStateOf(false) }
+            var showEditTitleDialog by rememberSaveable { mutableStateOf(false) }
+            val compactBar = canvasSize.width < with(density) { 460.dp.toPx() } * density.fontScale.coerceAtLeast(1f)
             
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = if (compactBar) 2.dp else 8.dp)
                     .clickable { showEditTitleDialog = true }
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -266,9 +267,9 @@ fun FlowEditorScreen(
                     text = state.graph.name.ifEmpty { "Untitled Flow" },
                     color = if (state.graph.name.isEmpty()) editorColors.topBarDimText else editorColors.topBarText,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    fontSize = if (compactBar) 14.sp else 16.sp,
                     modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
+                    maxLines = if (compactBar) 2 else 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.width(8.dp))
@@ -282,7 +283,7 @@ fun FlowEditorScreen(
 
             if (showEditTitleDialog) {
                 val initialText = state.graph.name.ifEmpty { "Untitled Flow" }
-                var titleValue by remember {
+                var titleValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
                     mutableStateOf(
                         androidx.compose.ui.text.input.TextFieldValue(
                             text = initialText,
@@ -294,7 +295,7 @@ fun FlowEditorScreen(
                 
                 AlertDialog(
                     onDismissRequest = { showEditTitleDialog = false },
-                    title = { Text("Edit Flow Name", color = Color.White) },
+                    title = { Text("Edit Flow Name", color = editorColors.panelText) },
                     text = {
                         OutlinedTextField(
                             value = titleValue,
@@ -374,7 +375,7 @@ fun FlowEditorScreen(
             }
 
             // Node count badge
-            Surface(
+            if (!compactBar) Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = editorColors.topBarBadgeBg
             ) {
