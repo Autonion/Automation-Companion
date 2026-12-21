@@ -252,6 +252,17 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         select(steps.last().id)
     }
 
+    // One target edit is one undo operation, including reordering and typing.
+    private var beforeEdit: List<AutomationStep>? = null
+    fun beginEdit() { beforeEdit = steps }
+    fun finishEdit(apply: Boolean) {
+        val previous = beforeEdit ?: return
+        beforeEdit = null
+        val edited = steps
+        steps = previous
+        if (apply && edited != previous) change(edited)
+    }
+
     fun update(step: AutomationStep) = change(steps.map { if (it.id == step.id) step else it })
     fun remove(id: String) { change(steps.filterNot { it.id == id }); if (selectedId == id) select(null) }
     fun move(id: String, delta: Int) {
@@ -263,6 +274,10 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         change(updated)
     }
     private fun change(updated: List<AutomationStep>) {
+        if (beforeEdit != null) {
+            steps = updated.mapIndexed { index, step -> step.copy(orderIndex = index) }
+            return
+        }
         undo.addLast(steps)
         if (undo.size > 30) undo.removeFirst()
         steps = updated.mapIndexed { index, step -> step.copy(orderIndex = index) }

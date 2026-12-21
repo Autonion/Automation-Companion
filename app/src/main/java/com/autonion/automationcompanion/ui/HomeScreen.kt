@@ -82,12 +82,12 @@ internal fun AdaptivePanels(splitWide: Boolean = true, content: @Composable (Hom
 }
 
 @Composable
-internal fun separatingFold(): FoldingFeature? {
+internal fun separatingFold(includeFlatFold: Boolean = false): FoldingFeature? {
     val activity = LocalActivity.current ?: return null
     if (LocalInspectionMode.current) return null
     val updates = remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }
     val layout by updates.collectAsState(initial = null)
-    return layout?.displayFeatures?.filterIsInstance<FoldingFeature>()?.firstOrNull { it.isSeparating }
+    return layout?.displayFeatures?.filterIsInstance<FoldingFeature>()?.firstOrNull { it.isSeparating || includeFlatFold }
 }
 
 @Composable

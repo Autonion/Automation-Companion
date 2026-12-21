@@ -38,6 +38,7 @@ import com.autonion.automationcompanion.ui.theme.AppTheme
 class FlowMediaProjectionActivity : ComponentActivity() {
 
     companion object {
+        const val ACTION_RESTART_CAPTURE = "ACTION_RESTART_CAPTURE"
         const val ACTION_RECORD_CROP = "ACTION_RECORD_ASSISTED_CROP"
         const val ACTION_START_VISUAL_OVERLAY = "ACTION_START_VISUAL_OVERLAY"
         const val ACTION_START_SCREEN_ML = "ACTION_START_SCREEN_ML"
@@ -106,13 +107,16 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                         grantDelivered = true
                     }
                 }
-                ACTION_START_VISUAL_OVERLAY -> {
+                ACTION_START_VISUAL_OVERLAY, ACTION_RESTART_CAPTURE -> {
                     val nodeId = intent.getStringExtra(EXTRA_NODE_ID)
                     val serviceIntent = Intent(this, CaptureOverlayService::class.java).apply {
                         action = "ACTION_START_OVERLAY" // Needs to match CaptureOverlayService onStartCommand
                         putExtra("EXTRA_RESULT_CODE", result.resultCode)
                         putExtra("EXTRA_RESULT_DATA", result.data)
-                        putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, true)
+                        putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, intent.action == ACTION_START_VISUAL_OVERLAY ||
+                            intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false))
+                        putExtra("EXTRA_PRESET_NAME", intent.getStringExtra("EXTRA_PRESET_NAME"))
+                        putExtra("EXTRA_APPEND_TO_PRESET_ID", intent.getStringExtra("EXTRA_APPEND_TO_PRESET_ID"))
                         putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID, nodeId)
                         intent.getStringExtra("EXTRA_FLOW_VISION_JSON")?.let { putExtra("EXTRA_FLOW_VISION_JSON", it) }
                         intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false).let { if (it) putExtra("EXTRA_CLEAR_ON_START", true) }
@@ -194,11 +198,26 @@ class FlowMediaProjectionActivity : ComponentActivity() {
 
         setContent {
             AppTheme {
-                PermissionDisclosureDialog(
+                if (intent.action == ACTION_RESTART_CAPTURE && showMediaProjectionDisclosure) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { finish() },
+                        title = { androidx.compose.material3.Text("Screen sharing stopped") },
+                        text = { androidx.compose.material3.Text("Allow screen sharing again to capture a new image. Saved targets are safe.") },
+                        dismissButton = { androidx.compose.material3.TextButton(onClick = { finish() }) { androidx.compose.material3.Text("Close") } },
+                        confirmButton = {
+                            androidx.compose.material3.Button(onClick = {
+                                showMediaProjectionDisclosure = false
+                                requestProjectionIfAvailable()
+                            }) { androidx.compose.material3.Text("Share again") }
+                        }
+                    )
+                } else PermissionDisclosureDialog(
                     showDialog = showMediaProjectionDisclosure,
                     title = "Screen Capture Required",
                     description = if (intent.action == ACTION_RECORD_CROP) {
                         "The Visual Trigger editor uses a capture of the selected app. Saving stores its image and target regions with this flow on your device. Finish recording to end sharing."
+                    } else if (intent.action == ACTION_START_VISUAL_OVERLAY) {
+                        "Use Capture image to select a region for this flow. Saved target images are stored locally. You can also choose to keep the full screenshot."
                     } else if (requiresFullScreenCapture) {
                         "Android will request the entire display so Autonion can locate visual targets during replay. Screen content is processed on this device and is not stored or shared."
                     } else {

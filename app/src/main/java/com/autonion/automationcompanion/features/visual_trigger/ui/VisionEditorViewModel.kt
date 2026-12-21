@@ -342,6 +342,16 @@ class VisionEditorViewModel(application: Application) : AndroidViewModel(applica
         _regions.value = currentList
     }
 
+    private var beforeEdit: TempRegion? = null
+    internal fun beginEdit(region: TempRegion?) { beforeEdit = region }
+    internal fun finishEdit(apply: Boolean) {
+        val original = beforeEdit
+        beforeEdit = null
+        if (!apply && original != null) {
+            _regions.value = _regions.value.map { if (it.id == original.id) original else it }
+        }
+    }
+
     fun updateRegionAction(id: Int, action: VisionAction) {
         val currentList = _regions.value.toMutableList()
         val index = currentList.indexOfFirst { it.id == id }

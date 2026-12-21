@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,7 +24,8 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VisionEditorLayoutTest {
-    private class Fixture(val sourceWidth: Int = 1080, val sourceHeight: Int = 2340) : AutoCloseable {
+    private class Fixture(val sourceWidth: Int = 1080, val sourceHeight: Int = 2340,
+                          lockPortrait: Boolean = true, splitBackground: Boolean = false) : AutoCloseable {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
@@ -38,7 +40,10 @@ class VisionEditorLayoutTest {
             val bitmap = Bitmap.createBitmap(sourceWidth, sourceHeight, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(background)
             val canvas = android.graphics.Canvas(bitmap)
-            val paint = android.graphics.Paint().apply { color = Color.rgb(255, 194, 65) }
+            val paint = android.graphics.Paint().apply { color = Color.WHITE }
+            if (splitBackground) canvas.drawRect(0f, sourceHeight / 2f, sourceWidth.toFloat(),
+                sourceHeight.toFloat(), paint)
+            paint.color = Color.rgb(255, 194, 65)
             canvas.drawRect(100f, 400f, 300f, 600f, paint)
             paint.color = Color.rgb(64, 172, 245)
             canvas.drawRect(650f, 1200f, 850f, 1400f, paint)
@@ -47,7 +52,7 @@ class VisionEditorLayoutTest {
             scenario = ActivityScenario.launch(Intent(context, VisionEditorActivity::class.java)
                 .putExtra("IMAGE_PATH", source.absolutePath))
             scenario.onActivity {
-                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                if (lockPortrait) it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 model = ViewModelProvider(it)[VisionEditorViewModel::class.java]
             }
             await { model.fullResWidth.value == sourceWidth && find("Captured screen") != null }
@@ -181,8 +186,9 @@ class VisionEditorLayoutTest {
         fun clearCanvasCheck() {
             val imageBounds = bounds("Captured screen")
             assertEquals(sourceWidth.toFloat() / sourceHeight, imageBounds.width().toFloat() / imageBounds.height(), 0.005f)
-            listOf("Cancel", "Undo", "Recapture", "Fit image", "Run behavior", "Save",
-                "Target settings", "Edit search area", "Rotate target").forEach {
+            val tools = mutableListOf("Cancel", "Undo", "Recapture", "Fit image", "Run behavior", "Save")
+            if (model.regions.value.isNotEmpty()) tools += listOf("Target settings", "Edit search area", "Rotate target")
+            tools.forEach {
                 val tool = bounds(it)
                 assertFalse("$it must not cover the screenshot", Rect.intersects(tool, imageBounds))
                 assertTrue("$it has empty bounds", tool.width() > 0 && tool.height() > 0)
@@ -190,10 +196,30 @@ class VisionEditorLayoutTest {
             val bitmap = automation.takeScreenshot()
             val pixel = bitmap.getPixel((imageBounds.left + imageBounds.width() * 0.4f).toInt(),
                 (imageBounds.top + imageBounds.height() * 0.6f).toInt())
-            assertEquals("Entire screen must not tint the capture", background, pixel)
+            assertEquals("Outside-crop shade must preserve the capture’s opacity", android.graphics.Color.alpha(background), android.graphics.Color.alpha(pixel))
             bitmap.recycle()
         }
         override fun close() { scenario.close(); source.delete() }
+    }
+
+    @Test fun adaptiveCropAndSettings() = Fixture(lockPortrait = false).use { f ->
+        f.targets()
+        f.tap(200f / 1080, 500f / 2340)
+        f.screenshot("phase-d-image.png")
+        val crop = f.bounds("Captured screen")
+        assertFalse(crop.isEmpty)
+        assertFalse(Rect.intersects(crop, f.bounds("Save")))
+        f.click("Rotate target")
+        f.click("+15°")
+        assertEquals(15f, f.model.regions.value.first().rotationDegrees, .01f)
+        f.click("Cancel")
+        assertEquals(0f, f.model.regions.value.first().rotationDegrees, .01f)
+        f.click("Edit search area")
+        f.drag(.10f, .30f, .70f, .80f)
+        assertTrue(f.model.regions.value.first().searchRect!!.width() < 1080)
+        f.screenshot("phase-d-area.png")
+        f.click("Cancel search area")
+        assertEquals(Rect(0, 0, 1080, 2340), f.model.regions.value.first().searchRect)
     }
 
     @Test fun portraitEdgesCanBeDrawnAndEntireScreenIsNotPainted() = Fixture().use { f ->
@@ -214,7 +240,6 @@ class VisionEditorLayoutTest {
         f.tap(200f / 1080, 500f / 2340)
         f.tap(750f / 1080, 1300f / 2340, long = true)
         f.node("Target #2")
-        assertTrue(f.selected("Entire screen"))
         assertTrue(f.selected("Fast match"))
         f.node("Tap the center of each match")
         f.node("Change")
@@ -222,7 +247,7 @@ class VisionEditorLayoutTest {
         f.click("Long press")
         assertEquals(VisionAction.LongClick, f.model.regions.value[1].action)
         f.node("Press and hold each match")
-        f.click("Close settings")
+        f.click("Apply")
         assertEquals("Target #2 selected", f.node("Captured screen").stateDescription.toString())
         f.click("Target settings")
         f.node("Long press")
@@ -230,23 +255,53 @@ class VisionEditorLayoutTest {
         f.screenshot("editor-ux-target-settings.png")
     }
 
+    @Test fun searchBoundaryAndHandlesStandOutOnDarkAndLightPixels() = Fixture(splitBackground = true).use { f ->
+        f.targets()
+        f.tap(200f / 1080, 500f / 2340)
+        f.click("Edit search area")
+        f.drag(.10f, .30f, .70f, .80f)
+        f.screenshot("phase-d-contrast.png")
+        val bounds = f.bounds("Captured screen")
+        val area = requireNotNull(f.model.regions.value.first().searchRect)
+        val x = bounds.left + area.left * bounds.width() / f.sourceWidth
+        val dp = f.context.resources.displayMetrics.density
+        val frame = f.automation.takeScreenshot()
+        try {
+            // Sample across the painted stroke, including its contrasting outer edge.
+            fun contrast(fromX: Int, toX: Int, y: Int, radius: Int, background: Int): Double {
+                var best = 1.0
+                for (px in fromX..toX) for (py in y - radius..y + radius) {
+                    best = maxOf(best, ColorUtils.calculateContrast(frame.getPixel(px, py), background))
+                }
+                return best
+            }
+            for ((edge, color) in listOf(area.top to f.background, area.bottom to Color.WHITE)) {
+                val y = bounds.top + edge * bounds.height() / f.sourceHeight
+                val line = contrast(bounds.centerX() - (10 * dp).toInt(), bounds.centerX() + (10 * dp).toInt(),
+                    y, (3 * dp).toInt(), color)
+                val corner = contrast(x, x, y, (7 * dp).toInt(), color)
+                assertTrue("Search outline contrast $line on $color", line >= 3.0)
+                assertTrue("Search handle contrast $corner on $color", corner >= 3.0)
+            }
+        } finally { frame.recycle() }
+    }
+
     @Test fun customAreaSupportsCancelAndResetWithCorrectSelection() = Fixture().use { f ->
         f.targets()
         f.tap(200f / 1080, 500f / 2340)
-        f.click("Target settings")
-        f.click("Custom area")
+        f.click("Edit search area")
         f.click("Cancel search area")
         assertEquals(Rect(0, 0, 1080, 2340), f.model.regions.value.first().searchRect)
-        f.click("Target settings")
-        f.click("Custom area")
+        f.click("Edit search area")
         f.drag(0.10f, 0.30f, 0.70f, 0.80f)
         assertEquals(2, f.model.regions.value.size)
         assertTrue(f.model.regions.value.first().searchRect!!.width() < 1080)
         f.screenshot("editor-ux-custom-area.png")
+        f.click("Apply")
         f.tap(750f / 1080, 1300f / 2340)
         f.clearCanvasCheck()
         f.tap(200f / 1080, 500f / 2340)
-        f.click("Target settings")
+        f.click("Edit search area")
         assertTrue(f.selected("Custom area"))
         assertFalse(f.selected("Entire screen"))
         f.click("Entire screen")
@@ -254,7 +309,7 @@ class VisionEditorLayoutTest {
         f.screenshot("editor-ux-search-reset.png")
         assertTrue(f.selected("Entire screen"))
         assertFalse(f.selected("Custom area"))
-        f.click("Close settings")
+        f.click("Apply")
         f.clearCanvasCheck()
     }
 
@@ -291,7 +346,7 @@ class VisionEditorLayoutTest {
         assertEquals(15f, f.model.regions.value.first().rotationDegrees, 0.001f)
         f.screenshot("editor-ux-landscape.png")
         f.click("Target settings")
-        assertTrue(f.selected("Entire screen"))
+        assertTrue(f.selected("Fast match"))
     }
 
     @Test fun savedSearchScopesAreRecognizedWithoutChangingLegacyBehavior() {

@@ -15,6 +15,8 @@ import android.widget.Toast
 import android.app.AlertDialog
 import android.widget.EditText
 import com.autonion.automationcompanion.core.ui.OverlayStyles
+import com.autonion.automationcompanion.core.ui.LiveControls
+import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.RecorderStyle
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.UIElement
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.ActionType
 
@@ -58,7 +60,7 @@ class ScreenAgentOverlay(
     /** Make the save button visible — called after the first successful capture */
     fun showSaveButton() {
         runOnMainThread {
-            btnSaveRef?.visibility = View.VISIBLE
+            if (currentMode == "capture") showCaptureControls(true) else btnSaveRef?.visibility = View.VISIBLE
         }
     }
     
@@ -71,7 +73,20 @@ class ScreenAgentOverlay(
     private var btnPlay: android.widget.ImageButton? = null
     private var btnSaveRef: android.widget.ImageButton? = null
 
+    private fun showCaptureControls(saved: Boolean) {
+        (controlsView as? LiveControls)?.capture(saved, currentName, onCapture) {
+            val name = currentName
+            if (name.isNullOrBlank()) showSaveDialog() else onSave(name, emptyList())
+        }
+    }
+
     private fun updatePlayButtonState() {
+        if (currentMode == "playback") {
+            (controlsView as? LiveControls)?.playback(!isPlaybackActive, currentName, start = !started) {
+                if (isPlaybackActive) onPausePlayback() else onPlay(getSelectedElements(), getSelectionConfig())
+            }
+            return
+        }
         android.util.Log.d("ScreenAgentOverlay", "updatePlayButtonState: isPlaybackActive=$isPlaybackActive, btnPlay=$btnPlay")
         if (isPlaybackActive) {
             btnPlay?.setImageResource(com.autonion.automationcompanion.R.drawable.ic_pause)
@@ -82,7 +97,9 @@ class ScreenAgentOverlay(
         }
     }
 
+    private var started = false
     fun setPlaybackState(isPlaying: Boolean) {
+        if (isPlaying) started = true
         if (isPlaybackActive != isPlaying) {
             isPlaybackActive = isPlaying
             runOnMainThread {
@@ -142,6 +159,7 @@ class ScreenAgentOverlay(
             width = WindowManager.LayoutParams.MATCH_PARENT
             height = WindowManager.LayoutParams.MATCH_PARENT
         }
+        if (mode != "full" && Build.VERSION.SDK_INT >= 31) layoutParams?.alpha = if (mode == "debug") .75f else 0f
         windowManager.addView(overlayView, layoutParams)
         android.util.Log.d("ScreenAgentOverlay", "Overlay shown with initialName: '$initialName', Mode: $mode")
         
@@ -158,7 +176,19 @@ class ScreenAgentOverlay(
         
 
 
-        // Icon-based Compact Control Bar — unified dark pill style
+        if (mode != "full") {
+            val bar = LiveControls(context, false, onStop)
+            controlsView = bar
+            when (mode) {
+                "debug" -> showDebugControls(bar)
+                "playback" -> updatePlayButtonState()
+                else -> showCaptureControls(false)
+            }
+            windowManager.addView(bar, bar.params)
+            return
+        }
+
+        // Legacy interactive inspection mode.
         val dp = context.resources.displayMetrics.density
         val panel = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
@@ -263,36 +293,11 @@ class ScreenAgentOverlay(
         // 5. Stop
         val btnStop = createIconButton(com.autonion.automationcompanion.R.drawable.ic_close, "Stop/Close") { onStop() }
         
-        when (mode) {
-            "capture" -> {
-                // Capture mode: Snap + Save + Close
-                val btnSnap = createIconButton(com.autonion.automationcompanion.R.drawable.ic_camera, "Snap") {
-                    onCapture()
-                }
-                panel.addView(btnSnap)
-                btnSave.visibility = View.GONE  // Hidden until first capture completes
-                panel.addView(btnSave)
-                panel.addView(btnStop)
-            }
-            "playback" -> {
-                // Playback mode: Play/Pause + Stop
-                panel.addView(btnPlay!!)
-                panel.addView(btnStop)
-            }
-            "debug" -> {
-                // Debug/Test mode: just Close button
-                panel.addView(btnStop)
-            }
-            else -> {
-                // Full mode: all buttons
-                panel.addView(btnInspect)
-                panel.addView(btnMode)
-                panel.addView(btnPlay!!)
-                panel.addView(btnSave)
-                panel.addView(btnStop)
-            }
-        }
-        
+        panel.addView(btnInspect)
+        panel.addView(btnMode)
+        panel.addView(btnPlay!!)
+        panel.addView(btnSave)
+        panel.addView(btnStop)
         btnSaveRef = btnSave
         
         controlsView = panel
@@ -345,24 +350,24 @@ class ScreenAgentOverlay(
     private fun showSaveDialog() {
         if (saveDialogView != null) return
 
-        val dialogDp = context.resources.displayMetrics.density
+        val style = RecorderStyle(context)
         val dialogView = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            background = OverlayStyles.createPanelBackground(dialogDp)
+            background = style.panel()
             setPadding(32, 32, 32, 32)
         }
 
         val title = android.widget.TextView(context).apply {
             text = "Save Preset"
             textSize = 18f
-            setTextColor(Color.WHITE)
+            setTextColor(style.ink)
             setPadding(0, 0, 0, 16)
         }
 
         val input = android.widget.EditText(context).apply {
             hint = "Enter preset name"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#99FFFFFF"))
+            setTextColor(style.ink)
+            setHintTextColor(style.sub)
             textSize = 16f
         }
 
@@ -372,18 +377,18 @@ class ScreenAgentOverlay(
             setPadding(0, 16, 0, 0)
         }
 
-        val dialogBtnDp = context.resources.displayMetrics.density
         val btnCancel = android.widget.Button(context).apply {
             text = "Cancel"
-            setTextColor(Color.WHITE)
-            background = OverlayStyles.createButtonBackground(dialogBtnDp, OverlayStyles.BUTTON_PRESSED_COLOR)
+            setTextColor(style.ink)
+            background = style.rounded(style.field, 14)
             setOnClickListener { dismissSaveDialog() }
         }
 
         val btnConfirm = android.widget.Button(context).apply {
             text = "Save"
-            setTextColor(Color.WHITE)
-            background = OverlayStyles.createButtonBackground(dialogBtnDp, OverlayStyles.ACCENT_GREEN)
+            setTextColor(style.ink)
+            background = style.primary()
+            setTextColor(style.onPrimary)
             setOnClickListener {
                 val name = input.text.toString()
                 if (name.isNotBlank()) {
@@ -476,6 +481,7 @@ class ScreenAgentOverlay(
     }
 
     fun dismiss() {
+        dismissSaveDialog()
         if (overlayView != null) {
             windowManager.removeView(overlayView)
             overlayView = null
@@ -508,8 +514,35 @@ class ScreenAgentOverlay(
 
     var debugMode = false
 
+    private var showMetrics = false
+    private var latestMetrics: DebugMetrics? = null
+
+    private fun showDebugControls(bar: LiveControls) {
+        bar.debug(showMetrics) {
+            showMetrics = !showMetrics
+            showDebugControls(bar)
+        }
+        latestMetrics?.let { updateMetrics(it) }
+        bar.reposition()
+    }
+
     fun updateMetrics(metrics: DebugMetrics) {
-        overlayView?.setMetrics(metrics)
+        if (!debugMode) return
+        runOnMainThread {
+            latestMetrics = metrics
+            val bar = controlsView as? LiveControls ?: return@runOnMainThread
+            bar.updateDetail(with(metrics) {
+                val summary = "$elementCount controls · ${inferenceMs.toInt()} ms"
+                if (!showMetrics) summary else buildString {
+                    appendLine(summary)
+                    appendLine("$modelName · $delegate")
+                    appendLine("%.1f fps · %.1f ms average".format(fps, avgInferenceMs))
+                    appendLine("${elementCount - a11yElementCount} visual · $a11yElementCount UI")
+                    append("$inferenceCount of $frameCount frames")
+                    if (temperature >= 0) append(" · %.1f°C".format(temperature))
+                }
+            })
+        }
     }
     
     data class SelectionState(
@@ -577,38 +610,12 @@ class ScreenAgentOverlay(
         private var elements: List<UIElement> = emptyList()
         private val selectionStates: MutableList<SelectionState> = mutableListOf() 
         private var validationMode = false
-        private var currentMetrics: DebugMetrics? = null
-
-        private val paintMetricsBg = Paint().apply {
-            color = Color.parseColor("#CC000000")
-            style = Paint.Style.FILL
-        }
-        private val paintMetricsText = Paint().apply {
-            color = Color.parseColor("#00FF00")
-            textSize = 28f
-            style = Paint.Style.FILL
-            typeface = android.graphics.Typeface.MONOSPACE
-            isAntiAlias = true
-        }
-        private val paintMetricsLabel = Paint().apply {
-            color = Color.parseColor("#AAAAAA")
-            textSize = 24f
-            style = Paint.Style.FILL
-            typeface = android.graphics.Typeface.MONOSPACE
-            isAntiAlias = true
-        }
-
         fun setElements(newElements: List<UIElement>) {
             if (validationMode) return 
             elements = newElements
             invalidate()
         }
 
-        fun setMetrics(metrics: DebugMetrics) {
-            currentMetrics = metrics
-            invalidate()
-        }
-        
         fun setValidationMode(enabled: Boolean) {
             validationMode = enabled
             if (!enabled) selectionStates.clear() 
@@ -753,11 +760,6 @@ class ScreenAgentOverlay(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
 
-            // Always draw debug metrics HUD if debugMode is on
-            if (debugMode) {
-                drawMetricsHud(canvas)
-            }
-            
             // Only draw UI elements if we are in "Inspect" (validation) mode.
             if (!validationMode && !debugMode) return
 
@@ -826,44 +828,5 @@ class ScreenAgentOverlay(
                 }
             }
         }
-        private fun drawMetricsHud(canvas: Canvas) {
-            val metrics = currentMetrics ?: return
-            val statusBarHeight = 80f // approximate status bar offset
-            val padding = 16f
-            val lineHeight = 32f
-            val lines = mutableListOf<Pair<String, String>>()
-
-            lines.add("MODEL" to metrics.modelName)
-            lines.add("DELEGATE" to metrics.delegate)
-            lines.add("FPS" to "%.1f".format(metrics.fps))
-            lines.add("INFERENCE" to "%.0fms".format(metrics.inferenceMs))
-            lines.add("AVG INFERENCE" to "%.1fms".format(metrics.avgInferenceMs))
-            val yoloCount = metrics.elementCount - metrics.a11yElementCount
-            lines.add("ELEMENTS" to "${metrics.elementCount} (YOLO: $yoloCount, A11y: ${metrics.a11yElementCount})")
-            lines.add("FRAMES" to "${metrics.frameCount} (inferred: ${metrics.inferenceCount})")
-            if (metrics.temperature >= 0) {
-                val tempColor = when {
-                    metrics.temperature > 45 -> Color.RED
-                    metrics.temperature > 38 -> Color.YELLOW
-                    else -> Color.parseColor("#00FF00")
-                }
-                lines.add("TEMP" to "%.1f°C".format(metrics.temperature))
-            }
-
-            val hudHeight = statusBarHeight + padding * 2 + lines.size * lineHeight + padding
-            canvas.drawRect(0f, 0f, width.toFloat(), hudHeight, paintMetricsBg)
-
-            var y = statusBarHeight + padding + lineHeight
-            for ((label, value) in lines) {
-                canvas.drawText("$label: ", padding, y, paintMetricsLabel)
-                canvas.drawText(value, padding + 220f, y, paintMetricsText)
-                y += lineHeight
-            }
-        }
     }
-    
-    
-    // Moved out of inner class to be safe and clear
-
 }
-

@@ -258,7 +258,7 @@ class ScreenMlEditorTest {
             editor.replaceText("Ad", "Sponsored")
             editor.await { editor.model.steps.first().anchor.text == "Sponsored" }
             editor.screenshot("screen-ml-editor-settings.png")
-            editor.click("Close settings")
+            editor.click("Apply")
             editor.scenario.recreate()
             editor.scenario.onActivity { editor.model = ViewModelProvider(it)[CaptureEditorViewModel::class.java] }
             editor.await { !editor.model.loading && editor.find("Captured screen") != null }
@@ -280,11 +280,47 @@ class ScreenMlEditorTest {
         }
     }
 
+    @Test fun adaptivePanelRetainsDraftOnResize() = Data().use { data ->
+        Editor(data).use { editor ->
+            editor.main {
+                editor.model.chooseMode(EditorDisplayMode.ELEMENTS)
+                editor.model.select(data.preset.steps[1].id)
+            }
+            editor.await { !editor.model.scanning }
+            editor.await { !editor.bounds("Target settings").isEmpty }
+            editor.screenshot("phase-d-screen.png")
+            val capture = editor.bounds("Captured screen")
+            assertFalse(capture.isEmpty)
+            for (label in listOf("Save", "Fit image", "Target settings")) {
+                val tool = editor.bounds(label)
+                assertFalse("$label has no bounds", tool.isEmpty)
+                assertFalse(label, Rect.intersects(tool, capture))
+            }
+            editor.click("Target settings")
+            editor.click("Choose action")
+            editor.screenshot("phase-d-actions.png")
+            editor.scrollTo("Scroll up")
+            editor.click("Scroll up")
+            editor.scenario.recreate()
+            editor.scenario.onActivity { editor.model = ViewModelProvider(it)[CaptureEditorViewModel::class.java] }
+            editor.await { editor.find("Apply") != null }
+            assertEquals(ActionType.SCROLL_UP, editor.model.steps[1].actionType)
+            editor.screenshot("phase-d-settings.png")
+            editor.click("Cancel")
+            assertEquals(ActionType.SCROLL_DOWN, editor.model.steps[1].actionType)
+        }
+    }
+
     @Test fun landscapeKeepsDraftAndToolsOutsideTheScreenshot() = Data().use { data ->
         Editor(data).use { editor ->
             editor.main { editor.model.select(data.preset.steps[0].id); editor.model.move(data.preset.steps[0].id, 1) }
             editor.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-            editor.await { editor.bounds("Captured screen").width() > editor.bounds("Captured screen").height() }
+            // In a narrow landscape window the capture itself can still be portrait.
+            editor.await {
+                val shot = editor.bounds("Captured screen")
+                val save = editor.bounds("Save")
+                !shot.isEmpty && !save.isEmpty && shot.right <= save.left
+            }
             editor.settle()
             assertEquals(data.preset.steps[1].id, editor.model.steps.first().id)
             for (label in listOf("Save", "Cancel", "Target settings", "Selected elements", "Fit image", "Next page")) {
@@ -293,10 +329,11 @@ class ScreenMlEditorTest {
             editor.screenshot("screen-ml-editor-landscape.png")
             editor.click("Next page")
             editor.await { !editor.model.loading && editor.model.pageIndex == 1 }
-            editor.click("Selected elements")
-            editor.await { editor.find("Edit target #3") != null }
+            if (editor.model.mode != EditorDisplayMode.SELECTED) editor.click("Selected elements")
+            assertEquals(EditorDisplayMode.SELECTED, editor.model.mode)
+            editor.scrollTo("Edit target #3")
             editor.click("Edit target #3")
-            editor.await { editor.find("Text to enter") != null }
+            editor.scrollTo("Text to enter")
         }
     }
 
@@ -330,9 +367,9 @@ class ScreenMlEditorTest {
             editor.tapBitmap(bottom.bounds.centerX(), bottom.bounds.centerY())
             editor.await { editor.model.steps.size == 1 }
             assertEquals(bottom.bounds, editor.model.steps.single().anchor.bounds)
-            editor.main { editor.model.chooseMode(EditorDisplayMode.SELECTED) }
-            assertEquals(1, editor.model.steps.size)
             editor.click("Selected elements")
+            editor.await { editor.model.mode == EditorDisplayMode.SELECTED }
+            assertEquals(1, editor.model.steps.size)
             editor.click("Edit target #1")
             editor.await { editor.find("Scroll down") != null || editor.find("Tap") != null }
         }
@@ -455,8 +492,10 @@ class ScreenMlEditorTest {
             assertTrue("Editor state timed out", condition())
         }
         private fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+            if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
             fun visit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
                 try {
+                    if (android.os.Build.VERSION.SDK_INT < 33 && !node.refresh()) return null
                     if (predicate(node)) return AccessibilityNodeInfo.obtain(node)
                     for (i in 0 until node.childCount) node.getChild(i)?.let { child -> visit(child)?.let { return it } }
                     return null
@@ -466,6 +505,19 @@ class ScreenMlEditorTest {
         }
         fun find(label: String): AccessibilityNodeInfo? = find { it.contentDescription?.toString() == label ||
             it.text?.toString()?.split("\n")?.contains(label) == true || it.hintText?.toString() == label }
+        fun scrollTo(label: String) {
+            settle()
+            repeat(6) {
+                if (!bounds(label).isEmpty) return
+                find { it.isScrollable }?.let { scroll ->
+                    try { scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+                    finally { scroll.recycle() }
+                }
+                settle()
+            }
+            if (bounds(label).isEmpty) screenshot("phase-d-missing.png")
+            assertFalse("Could not reach $label", bounds(label).isEmpty)
+        }
         fun click(label: String) {
             await { find(label) != null }
             var node = find(label)!!

@@ -28,7 +28,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import com.autonion.automationcompanion.R
-import com.autonion.automationcompanion.core.ui.OverlayStyles
+import com.autonion.automationcompanion.core.ui.LiveControls
 import com.autonion.automationcompanion.core.vision.MatchResultNative
 import com.autonion.automationcompanion.core.vision.VisionNativeBridge
 import com.autonion.automationcompanion.core.vision.VisionCaptureGeometry
@@ -121,7 +121,6 @@ class VisionExecutionService : Service() {
     @Volatile private var isPaused = true
     @Volatile private var executionGeneration = 0
     @Volatile private var resetMotionRequested = false
-    private var playPauseIcon: ImageView? = null
     @Volatile private var overlayInteracting = false
 
     @Volatile
@@ -212,101 +211,14 @@ class VisionExecutionService : Service() {
 
     // ── Execution Overlay ──────────────────────────────────────────────
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun showExecutionOverlay() {
         if (overlayView != null) return
-        val dp = resources.displayMetrics.density
-        val panelWidthDp = OverlayStyles.CLOSE_BUTTON_SIZE_DP * 2 +
-            OverlayStyles.BUTTON_SPACING_DP + OverlayStyles.PANEL_PADDING_H_DP * 2
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_SECURE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (resources.displayMetrics.widthPixels - ((panelWidthDp + 16) * dp).toInt()).coerceAtLeast(0)
-            y = resources.displayMetrics.heightPixels / 4
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val horizontalPadding = (OverlayStyles.PANEL_PADDING_H_DP * dp).toInt()
-            val verticalPadding = (OverlayStyles.PANEL_PADDING_V_DP * dp).toInt()
-            setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
-            background = OverlayStyles.createPanelBackground(dp)
-            elevation = OverlayStyles.PANEL_ELEVATION_DP * dp
-        }
-
-        val playPauseBtn = OverlayStyles.createIconButton(
-            this,
-            if (isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
-            if (isPaused) "Start preset" else "Pause preset"
-        ) { togglePause() }.apply { background = null }
-        playPauseIcon = playPauseBtn
-
-        val spacer = View(this)
-        spacer.layoutParams = LinearLayout.LayoutParams((OverlayStyles.BUTTON_SPACING_DP * dp).toInt(), 1)
-
-        val exitBtn = OverlayStyles.createIconButton(
-            this, android.R.drawable.ic_menu_close_clear_cancel, "Close preset"
-        ) { stopSelf() }.apply { background = null }
-
-        container.addView(playPauseBtn)
-        container.addView(spacer)
-        container.addView(exitBtn)
-
-        // Share drag handling with the buttons so they stay accessible and draggable.
-        var initialX = 0; var initialY = 0; var touchX = 0f; var touchY = 0f; var isDragging = false
-        val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop
-        val dragListener = View.OnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    overlayInteracting = true
-                    initialX = lp.x; initialY = lp.y
-                    touchX = event.rawX; touchY = event.rawY
-                    isDragging = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - touchX; val dy = event.rawY - touchY
-                    if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) isDragging = true
-                    if (isDragging) {
-                        val displayFrame = android.graphics.Rect()
-                        container.getWindowVisibleDisplayFrame(displayFrame)
-                        lp.x = (initialX + dx.toInt()).coerceIn(0, (displayFrame.width() - container.width).coerceAtLeast(0))
-                        lp.y = (initialY + dy.toInt()).coerceIn(0, (displayFrame.height() - container.height).coerceAtLeast(0))
-                        windowManager?.updateViewLayout(container, lp)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    overlayInteracting = false
-                    if (!isDragging) view.performClick()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    overlayInteracting = false
-                    isDragging = false
-                    true
-                }
-                else -> false
-            }
-        }
-
-        container.setOnTouchListener(dragListener)
-        playPauseBtn.setOnTouchListener(dragListener)
-        exitBtn.setOnTouchListener(dragListener)
-
-        overlayView = container
-        overlayLayoutParams = lp
-        windowManager?.addView(overlayView, lp)
+        val bar = LiveControls(this, true, { stopSelf() }) { overlayInteracting = it }
+        bar.params.flags = bar.params.flags or WindowManager.LayoutParams.FLAG_SECURE
+        bar.playback(isPaused, activePreset?.name, start = isPaused, toggle = ::togglePause)
+        overlayView = bar
+        overlayLayoutParams = bar.params
+        windowManager?.addView(bar, bar.params)
         updateExecutionOverlayTouchPolicy()
     }
 
@@ -317,10 +229,7 @@ class VisionExecutionService : Service() {
         if (!isPaused) {
             resetMotionRequested = true
         }
-        playPauseIcon?.setImageResource(
-            if (isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
-        )
-        playPauseIcon?.contentDescription = if (isPaused) "Resume preset" else "Pause preset"
+        (overlayView as? LiveControls)?.playback(isPaused, activePreset?.name, start = false, toggle = ::togglePause)
         updateExecutionOverlayTouchPolicy()
         startForegroundServiceNotification()
         Log.d(TAG, if (isPaused) "PAUSED" else "RESUMED")
@@ -437,6 +346,7 @@ class VisionExecutionService : Service() {
                 return@launch
             }
             val preset = activePreset ?: return@launch
+            withContext(Dispatchers.Main) { (overlayView as? LiveControls)?.updateDetail(preset.name) }
             val metrics = withContext(Dispatchers.Main) { getRealDisplayMetrics() }
             referenceDisplay = metrics
             desiredDisplay = metrics
@@ -601,13 +511,7 @@ class VisionExecutionService : Service() {
     }
 
     private fun clampExecutionOverlay() {
-        val view = overlayView ?: return
-        val lp = overlayLayoutParams ?: return
-        val frame = android.graphics.Rect()
-        view.getWindowVisibleDisplayFrame(frame)
-        lp.x = lp.x.coerceIn(0, (frame.width() - view.width).coerceAtLeast(0))
-        lp.y = lp.y.coerceIn(0, (frame.height() - view.height).coerceAtLeast(0))
-        windowManager?.updateViewLayout(view, lp)
+        (overlayView as? LiveControls)?.reposition()
     }
 
     private fun canDispatch(generation: Int): Boolean =

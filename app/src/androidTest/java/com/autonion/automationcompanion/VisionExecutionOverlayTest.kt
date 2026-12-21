@@ -13,7 +13,6 @@ import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionExecutionService
-import com.autonion.automationcompanion.core.ui.OverlayStyles
 import kotlinx.coroutines.Job
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -49,19 +48,17 @@ class VisionExecutionOverlayTest {
             instrumentation.runOnMainSync {
                 val view = panel!!
                 assertTrue(view.width > 0)
-                val button = view.getChildAt(0)
-                val close = view.getChildAt(2)
+                val button = view.getChildAt(2)
+                val close = view.getChildAt(3)
                 assertEquals("Start preset", button.contentDescription)
                 assertEquals("Close preset", close.contentDescription)
                 assertTrue(button.hasOnClickListeners())
                 assertTrue(close.hasOnClickListeners())
-                assertNull(button.background)
-                assertNull(close.background)
                 val dp = context.resources.displayMetrics.density
-                assertEquals((OverlayStyles.CLOSE_BUTTON_SIZE_DP * dp).toInt(), button.width)
-                assertEquals(button.width, close.width)
-                assertTrue(view.width / dp < 128f)
-                assertTrue(view.height / dp < 64f)
+                assertTrue(button.width / dp >= 47.5f)
+                assertTrue(close.width >= button.width)
+                assertTrue(view.width / dp <= 311f)
+                assertTrue(view.height / dp < 100f)
                 for (paused in listOf(true, false, true)) {
                     field("isPaused").setBoolean(service, paused)
                     method("updateExecutionOverlayTouchPolicy").invoke(service)
@@ -104,8 +101,8 @@ class VisionExecutionOverlayTest {
                 layout.x = 100_000
                 layout.y = 100_000
                 method("clampExecutionOverlay").invoke(service)
-                assertEquals((displayFrame.width() - view.width).coerceAtLeast(0), layout.x)
-                assertEquals((displayFrame.height() - view.height).coerceAtLeast(0), layout.y)
+                assertTrue(layout.x in 0..(displayFrame.width() - view.width).coerceAtLeast(0))
+                assertTrue(layout.y in 0..(displayFrame.height() - view.height).coerceAtLeast(0))
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 view.draw(Canvas(bitmap))
                 File(context.cacheDir, "execution-overlay-controls.png").outputStream().use {

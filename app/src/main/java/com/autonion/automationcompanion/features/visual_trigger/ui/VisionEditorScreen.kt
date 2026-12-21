@@ -3,32 +3,29 @@ package com.autonion.automationcompanion.features.visual_trigger.ui
 import android.graphics.Rect
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import com.autonion.automationcompanion.core.ui.*
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.CropFree
-import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.*
-import androidx.compose.material.icons.filled.FitScreen
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,6 +55,26 @@ import kotlin.math.sqrt
 private enum class DragMode { NONE, DRAW, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE, SEARCH_AREA }
 
 private const val RotationHandleOffsetPx = 56f
+
+// Screenshot brightness is independent of the editor theme. Pair the mint ink with a dark edge.
+private fun DrawScope.drawSearchArea(topLeft: Offset, area: Size, handles: Boolean) {
+    val mint = Color(0xFF83E8CC)
+    val edge = Color(0xFF101527)
+    val dash = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 4.dp.toPx()))
+    drawRect(mint.copy(alpha = 0.14f), topLeft, area)
+    drawRect(edge, topLeft, area, style = Stroke(4.5.dp.toPx(), pathEffect = dash))
+    drawRect(mint, topLeft, area, style = Stroke(2.5.dp.toPx(), pathEffect = dash))
+    if (handles) {
+        fun corner(at: Offset) {
+            drawCircle(edge, 6.5.dp.toPx(), at)
+            drawCircle(mint, 5.dp.toPx(), at)
+        }
+        corner(topLeft)
+        corner(topLeft + Offset(area.width, 0f))
+        corner(topLeft + Offset(0f, area.height))
+        corner(topLeft + Offset(area.width, area.height))
+    }
+}
 
 private fun normalizeRotationDegrees(degrees: Float): Float {
     var normalized = degrees % 360f
@@ -240,7 +257,6 @@ fun VisionEditorScreen(
     val tapDispatchMode by viewModel.tapDispatchMode.collectAsState()
     val capturePages by viewModel.capturePages.collectAsState()
     val currentPageIndex by viewModel.currentPageIndex.collectAsState()
-    val isMultiPage = capturePages.size > 1
     val hasTapRegion = regions.any { it.action is VisionAction.Click }
 
     // Drawing / editing state
@@ -255,37 +271,31 @@ fun VisionEditorScreen(
             selectProposal = false
         }
     }
-    var searchAreaRegionId by remember { mutableStateOf<Int?>(null) }
-    var editingRect by remember { mutableStateOf<Rect?>(null) } // live rect during move/resize
+    var panel by rememberSaveable { mutableStateOf(VisionPanel.CROP) }
+    val dialogRegion = regions.find { it.id == selectedRegionId }
+    val c = overlayColors
+    var custom by rememberSaveable { mutableStateOf(false) }
+    val searchAreaRegionId = selectedRegionId.takeIf { panel == VisionPanel.SEARCH && custom }
+    var editingRect by remember { mutableStateOf<Rect?>(null) }
     var editingRotation by remember { mutableStateOf<Float?>(null) }
     var rotationDragOffset by remember { mutableFloatStateOf(0f) }
-
-    // Region detail dialog
-    val dialogRegion = regions.find { it.id == selectedRegionId }
-    var showRunSettings by rememberSaveable { mutableStateOf(false) }
-    var showRegionDialog by rememberSaveable { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-
-    val handleRadius = 18f  // Larger handles for easier grab
-    val handleHitRadius = handleRadius * 3.5f  // Even larger hit area for finger touch
-
+    val handleRadius = with(LocalDensity.current) { 5.dp.toPx() }
+    val handleHitRadius = with(LocalDensity.current) { 19.dp.toPx() }
     var userScale by remember { mutableFloatStateOf(1f) }
     var userOffset by remember { mutableStateOf(Offset.Zero) }
-
-    val startSearchAreaSelection: (Int) -> Unit = { regionId ->
-        selectedRegionId = regionId
-        searchAreaRegionId = regionId
-        dragStart = null
-        dragCurrent = null
-        editingRect = null
-        editingRotation = null
-        dragMode = DragMode.NONE
-        showRegionDialog = false
+    fun open(kind: VisionPanel, region: VisionEditorViewModel.TempRegion? = dialogRegion) {
+        viewModel.beginEdit(region)
+        custom = kind == VisionPanel.SEARCH
+        panel = kind
     }
-
-    BackHandler(enabled = searchAreaRegionId != null) { searchAreaRegionId = null }
+    fun close(apply: Boolean) {
+        viewModel.finishEdit(apply)
+        panel = VisionPanel.CROP
+        custom = false
+    }
+    BackHandler(enabled = panel != VisionPanel.CROP) { close(false) }
     LaunchedEffect(canvasSize, currentPageIndex) {
         userScale = 1f
         userOffset = Offset.Zero
@@ -296,19 +306,14 @@ fun VisionEditorScreen(
         dragMode = DragMode.NONE
     }
 
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF111416))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
-        val landscape = maxWidth > maxHeight
-        val toolbarHeight = if (isMultiPage) 145.dp else 97.dp
-        BoxWithConstraints(
-            Modifier.fillMaxSize().padding(
-                end = if (landscape) 104.dp else 0.dp,
-                bottom = if (landscape) 0.dp else toolbarHeight
-            ).padding(12.dp).clipToBounds(),
-            contentAlignment = Alignment.Center
-        ) {
+    CaptureWorkspace("Visual Trigger", Icons.Default.Image, presetName, regions.isNotEmpty() && !isSaving, {
+        viewModel.undoLastRegion()
+        if (viewModel.regions.value.none { it.id == selectedRegionId }) selectedRegionId = null
+    }, { if (panel != VisionPanel.CROP) close(false) else if (!isSaving) onCancel() },
+        { userScale = 1f; userOffset = Offset.Zero }, currentPageIndex, capturePages.size,
+        { viewModel.navigateToPage(it); selectedRegionId = null }, panel != VisionPanel.CROP,
+        canvas = {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (bitmap != null && fullResWidth > 0 && fullResHeight > 0) {
             val imageBitmap = bitmap!!.asImageBitmap()
             val imageWidth = fullResWidth    // coordinate space = full-res
@@ -357,8 +362,8 @@ fun VisionEditorScreen(
                             } while (event.changes.any { it.pressed })
                         }
                     }
-                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex) {
-                        if (canvasSize == IntSize.Zero) return@pointerInput
+                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex, panel) {
+                        if (canvasSize == IntSize.Zero || (panel != VisionPanel.CROP && searchAreaRegionId == null)) return@pointerInput
                         var resizeGrabOffset = Offset.Zero
                         var originalSelection: Int? = null
 
@@ -395,6 +400,14 @@ fun VisionEditorScreen(
                                 editingRotation = null
                                 if (searchAreaRegionId != null) {
                                     selectedRegionId = searchAreaRegionId
+                                    val existing = regions.find { it.id == searchAreaRegionId }?.searchRect
+                                    if (existing != null && !isEntireScreenSearch(existing, imageWidth, imageHeight, executionMode)) {
+                                        val corners = rotatedRectCorners(existing, scale, 0f)
+                                        val nearest = corners.indices.minBy { (corners[it].second - pos).getDistanceSquared() }
+                                        if ((corners[nearest].second - pos).getDistance() <= handleHitRadius) {
+                                            dragStart = corners[(nearest + 2) % 4].second
+                                        }
+                                    }
                                     dragMode = DragMode.SEARCH_AREA
                                     return@detectDragGestures
                                 }
@@ -444,7 +457,7 @@ fun VisionEditorScreen(
                                             searchAreaRegionId?.let { id ->
                                                 if (rect != null) viewModel.updateRegionSearchRect(id, rect)
                                             }
-                                            searchAreaRegionId = null
+
                                         } else if (rect != null) {
                                             viewModel.addRegion(rect)
                                             selectedRegionId = viewModel.regions.value.lastOrNull()?.id
@@ -482,8 +495,8 @@ fun VisionEditorScreen(
                             }
                         )
                     }
-                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex) {
-                        if (fitScale <= 0f || searchAreaRegionId != null) return@pointerInput
+                    .pointerInput(fitScale, imageWidth, imageHeight, regions, searchAreaRegionId, currentPageIndex, panel) {
+                        if (fitScale <= 0f || panel != VisionPanel.CROP) return@pointerInput
                         fun targetAt(position: Offset) = regions.asReversed().find {
                             pointInRotatedRect(position - userOffset, it.rect, imageScale(), it.rotationDegrees)
                         }
@@ -493,7 +506,7 @@ fun VisionEditorScreen(
                                 val region = targetAt(offset)
                                 if (region != null) {
                                     selectedRegionId = region.id
-                                    showRegionDialog = true
+                                    open(VisionPanel.SETTINGS, region)
                                 }
                             }
                         )
@@ -509,13 +522,12 @@ fun VisionEditorScreen(
                     )
 
                     // Draw regions
-                    regions.forEachIndexed { index, region ->
+                    regions.forEach { region ->
                         // Use live editing rect during drag
                         val r = if (region.id == selectedRegionId && editingRect != null) editingRect!! else region.rect
                         val isSelected = region.id == selectedRegionId
                         val rotation = if (isSelected) editingRotation ?: region.rotationDegrees else region.rotationDegrees
 
-                        val center = regionCenter(r, scale)
                         val corners = rotatedRectCorners(r, scale, rotation)
                         val cornerPoints = corners.map { it.second }
                         val regionPath = Path().apply {
@@ -524,89 +536,36 @@ fun VisionEditorScreen(
                             close()
                         }
 
-                        region.searchRect?.takeIf {
-                            isSelected && !isEntireScreenSearch(it, imageWidth, imageHeight, executionMode)
-                        }?.let { searchRect ->
-                            val roiColor = Color(0xFF00E5FF)
-                            val roiTopLeft = Offset(searchRect.left * scale, searchRect.top * scale)
-                            val roiSize = Size(searchRect.width() * scale, searchRect.height() * scale)
-                            drawRect(
-                                color = roiColor.copy(alpha = if (isSelected) 0.14f else 0.06f),
-                                topLeft = roiTopLeft,
-                                size = roiSize
-                            )
-                            drawRect(
-                                color = roiColor,
-                                topLeft = roiTopLeft,
-                                size = roiSize,
-                                style = Stroke(width = if (isSelected) 3f else 1.5f)
-                            )
+                        if (isSelected && panel != VisionPanel.SEARCH) {
+                            clipPath(regionPath, ClipOp.Difference) {
+                                drawRect(Color(0x58070B22), Offset.Zero, imageSize)
+                            }
                         }
-
-                        drawPath(color = Color(region.color), path = regionPath, alpha = if (isSelected) 0.18f else 0.06f)
-                        if (isSelected) drawPath(color = Color.White, path = regionPath, style = Stroke(width = 7f))
-                        drawPath(color = Color(region.color), path = regionPath, style = Stroke(width = if (isSelected) 4f else 2.5f))
-
-                        // Sequence number badge (#1, #2, ...)
-                        val seqText = "#${index + 1}"
-                        val badgePaint = android.graphics.Paint().apply { color = 0xDD000000.toInt(); isAntiAlias = true }
-                        val seqPaint = android.graphics.Paint().apply {
-                            color = 0xFFFFFFFF.toInt(); textSize = 11.sp.toPx()
-                            typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
-                        }
-                        val seqWidth = seqPaint.measureText(seqText)
-                        val badgeCx = center.x
-                        val badgeCy = center.y
-                        val badgeW = seqWidth + 16f
-                        val badgeH = seqPaint.textSize + 10f
-                        drawContext.canvas.nativeCanvas.drawRoundRect(
-                            badgeCx - badgeW / 2, badgeCy - badgeH / 2,
-                            badgeCx + badgeW / 2, badgeCy + badgeH / 2,
-                            8f, 8f, badgePaint
-                        )
-                        drawContext.canvas.nativeCanvas.drawText(seqText, badgeCx - seqWidth / 2, badgeCy + seqPaint.textSize / 3, seqPaint)
-
-                        // Action label at top
-                        val actionText = when (region.action) {
-                            is VisionAction.Click -> "TAP"
-                            is VisionAction.LongClick -> "LONG"
-                            is VisionAction.Scroll -> "SCROLL ${(region.action as VisionAction.Scroll).direction.name}"
-                        }
-                        val actionPaint = android.graphics.Paint().apply {
-                            color = region.color; textSize = 9.sp.toPx()
-                            typeface = android.graphics.Typeface.DEFAULT_BOLD; isAntiAlias = true
-                        }
-                        val actionWidth = actionPaint.measureText(actionText)
-                        val labelAnchor = cornerPoints.minByOrNull { it.y } ?: Offset.Zero
-                        val aBadgeLeft = labelAnchor.x
-                        val aBadgeTop = labelAnchor.y - actionPaint.textSize - 8f
-                        if (aBadgeTop > 0) {
-                            drawContext.canvas.nativeCanvas.drawRoundRect(
-                                aBadgeLeft, aBadgeTop,
-                                aBadgeLeft + actionWidth + 12f, labelAnchor.y - 2f,
-                                6f, 6f, badgePaint
-                            )
-                            drawContext.canvas.nativeCanvas.drawText(actionText, aBadgeLeft + 6f, labelAnchor.y - 6f, actionPaint)
-                        }
-
-                        // Corner handles when selected — larger and more visible
-                        if (isSelected) {
+                        drawPath(regionPath, Color(0xAC181633), style = Stroke(width = 3.dp.toPx()))
+                        drawPath(regionPath, if (isSelected) Color.White else Color(c.accent), style = Stroke(width = 1.6.dp.toPx()))
+                        if (isSelected && panel != VisionPanel.SEARCH) {
                             cornerPoints.forEach { corner ->
-                                // Outer ring for better visibility
-                                drawCircle(color = Color.White, radius = handleRadius, center = corner)
-                                drawCircle(color = Color(region.color), radius = handleRadius - 4f, center = corner)
+                                drawCircle(Color(0xFF564390), handleRadius + 1.dp.toPx(), corner)
+                                drawCircle(Color.White, handleRadius, corner)
                             }
                             val topCenter = rotatedTopCenter(r, scale, rotation)
                             val rotateHandle = rotationHandlePosition(r, scale, rotation, imageSize)
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.75f),
-                                start = topCenter,
-                                end = rotateHandle,
-                                strokeWidth = 3f
-                            )
-                            drawCircle(color = Color.White, radius = handleRadius, center = rotateHandle)
-                            drawCircle(color = Color(0xFF0D0D1A), radius = handleRadius - 4f, center = rotateHandle)
-                            drawCircle(color = Color(region.color), radius = 6f, center = rotateHandle)
+                            drawLine(Color.White, topCenter, rotateHandle, 1.6.dp.toPx())
+                            drawCircle(Color.White, 11.dp.toPx(), rotateHandle)
+                            drawCircle(Color(0xFF17172F), 10.dp.toPx(), rotateHandle)
+                            val radius = 5.dp.toPx()
+                            drawArc(Color.White, 185f, 280f, false, rotateHandle - Offset(radius, radius),
+                                Size(radius * 2, radius * 2), style = Stroke(1.5.dp.toPx()))
+                        }
+                    }
+
+                    // Keep the boundary above the dimming layer and show only one outline during resize.
+                    if (dragMode != DragMode.SEARCH_AREA) {
+                        dialogRegion?.searchRect?.takeUnless {
+                            isEntireScreenSearch(it, imageWidth, imageHeight, executionMode)
+                        }?.let {
+                            drawSearchArea(Offset(it.left * scale, it.top * scale),
+                                Size(it.width() * scale, it.height() * scale), handles = panel == VisionPanel.SEARCH)
                         }
                     }
 
@@ -616,9 +575,24 @@ fun VisionEditorScreen(
                         val end = dragCurrent!!
                         val tl = Offset(minOf(start.x, end.x), minOf(start.y, end.y))
                         val sz = Size(abs(end.x - start.x), abs(end.y - start.y))
-                        val dragColor = if (dragMode == DragMode.SEARCH_AREA) Color(0xFF00E5FF) else Color.White
-                        drawRect(color = dragColor, topLeft = tl, size = sz, style = Stroke(width = 3f))
-                        drawRect(color = dragColor.copy(alpha = 0.15f), topLeft = tl, size = sz)
+                        if (dragMode == DragMode.SEARCH_AREA) {
+                            drawSearchArea(tl, sz, handles = true)
+                        } else {
+                            drawRect(Color.White, tl, sz, style = Stroke(width = 2.dp.toPx()))
+                            drawRect(Color.White.copy(alpha = 0.15f), tl, sz)
+                        }
+                    }
+
+                    // A search boundary may cross another target. Keep its number legible.
+                    regions.forEachIndexed { index, region ->
+                        if (region.id != selectedRegionId) {
+                            val center = regionCenter(region.rect, scale)
+                            drawCircle(Color(c.tint), radius = 12.dp.toPx(), center = center)
+                            drawContext.canvas.nativeCanvas.drawText("${index + 1}", center.x, center.y + 4.sp.toPx(),
+                                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = c.ink; textSize = 12.sp.toPx(); textAlign = android.graphics.Paint.Align.CENTER
+                                })
+                        }
                     }
                 }
             }
@@ -626,80 +600,36 @@ fun VisionEditorScreen(
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = Color(0xFF00C853))
+                    CircularProgressIndicator(color = Color(c.accent))
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text("Loading capture...", color = Color.White.copy(alpha = 0.7f))
+                    Text("Loading capture...", color = Color(c.sub))
                 }
             }
         }
 
         }
-        val selectedTarget = regions.find { it.id == selectedRegionId }
-        val primary = listOf(
-            EditorToolAction("Cancel", Icons.Default.Close, enabled = !isSaving, onClick = onCancel),
-            EditorToolAction("Undo", Icons.AutoMirrored.Filled.Undo, enabled = regions.isNotEmpty() && !isSaving) {
-                viewModel.undoLastRegion()
-                if (viewModel.regions.value.none { it.id == selectedRegionId }) selectedRegionId = null
-            },
-            EditorToolAction("Recapture", Icons.Default.CameraAlt, enabled = !isSaving, onClick = onRecapture),
-            EditorToolAction("Fit image", Icons.Default.FitScreen) { userScale = 1f; userOffset = Offset.Zero },
-            EditorToolAction("Run behavior", Icons.Default.Settings) { showRunSettings = true },
-            EditorToolAction("Save", Icons.Default.Check, enabled = regions.isNotEmpty() && !isSaving, tint = Color(0xFF47E78B)) {
-                if (isFlowMode && flowNodeId != null) {
-                    viewModel.saveForFlowMode(flowNodeId, keepScreenshot) { path -> onSaved(path) }
-                } else viewModel.savePreset(presetName) { id -> onSaved(id) }
+    }, footer = {
+        when (panel) {
+            VisionPanel.RUN -> CaptureButton("Done", Modifier.fillMaxWidth()) { close(true) }
+            VisionPanel.CROP -> CaptureSave(regions.size, regions.isNotEmpty() && !isSaving, onRecapture, { open(VisionPanel.RUN) }) {
+                if (isFlowMode && flowNodeId != null) viewModel.saveForFlowMode(flowNodeId, keepScreenshot, onSaved)
+                else viewModel.savePreset(presetName, onSaved)
             }
-        )
-        val targetTools = if (searchAreaRegionId != null) listOf(
-            EditorToolAction("Cancel search area", Icons.Default.Close) { searchAreaRegionId = null }
-        ) else listOf(
-            EditorToolAction("Target settings", Icons.Default.Tune, enabled = selectedTarget != null) { showRegionDialog = true },
-            EditorToolAction("Edit search area", Icons.Default.CropFree, enabled = selectedTarget != null) {
-                selectedTarget?.let { startSearchAreaSelection(it.id) }
-            },
-            EditorToolAction("Rotate target", Icons.AutoMirrored.Filled.RotateRight, enabled = selectedTarget != null) {
-                selectedTarget?.let { viewModel.updateRegionRotation(it.id, normalizeRotationDegrees(it.rotationDegrees + 15f)) }
-            }
-        )
-        VisionEditorToolbar(
-            modifier = if (landscape) Modifier.align(Alignment.CenterEnd).width(104.dp).fillMaxHeight()
-                else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(toolbarHeight),
-            landscape = landscape, primary = primary, target = targetTools,
-            targetLabel = selectedTarget?.let { "Target #${regions.indexOf(it) + 1}" } ?: "No target selected",
-            searchLabel = when {
-                searchAreaRegionId != null -> "Editing search area"
-                selectedTarget == null -> ""
-                isEntireScreenSearch(selectedTarget.searchRect, fullResWidth, fullResHeight, executionMode) -> "Entire screen"
-                selectedTarget.searchRect != null -> "Custom area"
-                else -> "Near target (saved)"
-            },
-            page = currentPageIndex, pages = capturePages.size,
-            onPage = {
-                viewModel.navigateToPage(it)
-                selectedRegionId = null
-                searchAreaRegionId = null
-                showRegionDialog = false
-            }
-        )
-    }
-
-    if (showRunSettings) {
-        VisionRunSettings(executionMode, tapDispatchMode, hasTapRegion,
-            regions.any { it.matchMode == VisionMatchMode.MOVING },
-            viewModel::updateExecutionMode, viewModel::updateTapDispatchMode,
-            keepScreenshot = keepScreenshot.takeIf { isFlowMode },
-            onKeepScreenshot = { keepScreenshot = it },
-            onDismiss = { showRunSettings = false })
-    }
-    if (showRegionDialog && dialogRegion != null) {
-        VisionTargetSettings(
-            region = dialogRegion, number = regions.indexOf(dialogRegion) + 1, mode = executionMode,
-            entireScreen = isEntireScreenSearch(dialogRegion.searchRect, fullResWidth, fullResHeight, executionMode),
-            onEntireScreen = { viewModel.updateRegionSearchRect(dialogRegion.id, Rect(0, 0, fullResWidth, fullResHeight)) },
-            onCustomArea = { startSearchAreaSelection(dialogRegion.id) },
-            model = viewModel, onDelete = { showDeleteConfirm = true },
-            onDismiss = { showRegionDialog = false }
-        )
+            else -> ApplyRow({ close(false) }, if (panel == VisionPanel.SEARCH) "Cancel search area" else "Cancel",
+                enabled = !custom || (dialogRegion?.searchRect != null &&
+                    !isEntireScreenSearch(dialogRegion.searchRect, fullResWidth, fullResHeight, executionMode))) { close(true) }
+        }
+    }) { roomy ->
+        if (panel == VisionPanel.RUN) {
+            VisionRunSettings(executionMode, tapDispatchMode, hasTapRegion,
+                regions.any { it.matchMode == VisionMatchMode.MOVING },
+                viewModel::updateExecutionMode, viewModel::updateTapDispatchMode,
+                keepScreenshot = keepScreenshot.takeIf { isFlowMode }, onKeepScreenshot = { keepScreenshot = it })
+        } else VisionTargetControls(dialogRegion, regions.indexOfFirst { it.id == dialogRegion?.id } + 1, executionMode, panel,
+            bitmap, fullResWidth, fullResHeight, viewModel, roomy, custom, { draw ->
+                custom = draw
+                if (!draw && dialogRegion != null) viewModel.updateRegionSearchRect(dialogRegion.id, Rect(0, 0, fullResWidth, fullResHeight))
+            }, { open(it) }, { showDeleteConfirm = true })
     }
 
     if (isSaving) {
@@ -736,20 +666,19 @@ fun VisionEditorScreen(
     if (showDeleteConfirm && dialogRegion != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = Color(0xFF22252B),
-            title = { Text("Delete target?", color = Color.White) },
-            text = { Text("This target will be removed.", color = Color.White.copy(alpha = 0.7f)) },
+            containerColor = Color(c.base),
+            title = { Text("Delete target?", color = Color(c.ink)) },
+            text = { Text("This target will be removed.", color = Color(c.sub)) },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.removeRegion(dialogRegion.id)
-                    showDeleteConfirm = false; showRegionDialog = false
+                    showDeleteConfirm = false; close(true)
                     selectedRegionId = null
-                    searchAreaRegionId = null
-                }) { Text("Delete", color = Color(0xFFFF1744)) }
+                }) { Text("Delete", color = Color(c.bad)) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                    Text("Cancel", color = Color(c.sub))
                 }
             }
         )

@@ -30,7 +30,7 @@ class CaptureEditorActivity : ComponentActivity() {
         model = ViewModelProvider(this)[CaptureEditorViewModel::class.java]
         model.load(intent)
         setEdgeToEdgeContent {
-            AppTheme(darkTheme = true) {
+            AppTheme {
                 CaptureEditorScreen(model,
                     onCancel = { finish() },
                     onSaved = {
@@ -46,7 +46,7 @@ class CaptureEditorActivity : ComponentActivity() {
                                 putExtra("EXTRA_EDITOR_DRAFT_PATH", draftPath)
                             })
                         } else {
-                            Toast.makeText(this, "Navigate to the screen, then tap Snap", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Navigate to the screen, then tap Capture screen", Toast.LENGTH_SHORT).show()
                             moveTaskToBack(true)
                         }
                         finish()

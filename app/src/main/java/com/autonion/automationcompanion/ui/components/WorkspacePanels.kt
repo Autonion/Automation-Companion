@@ -32,9 +32,10 @@ internal data class WorkspaceSize(
 @Composable
 internal fun Workspace(
     modifier: Modifier = Modifier,
+    includeFlatFold: Boolean = false,
     content: @Composable (WorkspaceSize) -> Unit
 ) {
-    val fold = separatingFold()
+    val fold = separatingFold(includeFlatFold)
     var origin by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(modifier.onGloballyPositioned { origin = it.positionInWindow() }) {
         val horizontal = fold?.orientation == FoldingFeature.Orientation.HORIZONTAL
@@ -47,7 +48,9 @@ internal fun Workspace(
         val end = bounds?.let { with(density) {
             (if (horizontal) it.bottom - origin.y else it.right - origin.x).toDp()
         } }
-        val separates = start != null && end != null && start > 0.dp && end < extent
+        // A flat crease can fall near a window edge after resizing. Only reserve it when both panes fit.
+        val separates = start != null && end != null && start > 0.dp && end < extent &&
+            (fold?.isSeparating == true || minOf(start, extent - end) >= if (horizontal) 222.dp else 300.dp)
         CompositionLocalProvider(LocalContentColor provides panels.ink) {
             content(WorkspaceSize(maxWidth, maxHeight, horizontal && separates,
                 start?.takeIf { separates }, end?.takeIf { separates }))

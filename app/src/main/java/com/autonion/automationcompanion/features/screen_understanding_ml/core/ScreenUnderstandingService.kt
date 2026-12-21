@@ -22,7 +22,6 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
@@ -583,21 +582,11 @@ class ScreenUnderstandingService : Service() {
     }
 
     private fun startProjectionCapture(resultCode: Int, data: Intent) {
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val (width, height, density) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.maximumWindowMetrics.bounds
-            Triple(bounds.width(), bounds.height(), resources.configuration.densityDpi)
-        } else {
-            val metrics = android.util.DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
-        }
         mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val core = MediaProjectionCore(this, mediaProjectionManager!!) { recoverProjection() }
         mediaProjectionCore = core
         try {
-            core.startProjection(resultCode, data, width, height, density)
+            core.startProjection(resultCode, data)
             collectFrames(core)
         } catch (e: Exception) {
             Log.e(TAG, "Could not start screen capture", e)
@@ -899,6 +888,7 @@ class ScreenUnderstandingService : Service() {
                 setOverlayVisibility(false)
                 // Allow overlay removal to reach the compositor before refreshing the capture surface.
                 delay(120)
+                core.refreshDisplaySize()
                 withContext(Dispatchers.Default) {
                     bitmap = core.captureFreshBitmap()
                 }
