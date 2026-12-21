@@ -28,7 +28,7 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val scope = CoroutineScope(dispatcher + SupervisorJob())
-    private val serviceType = "_myautomation._tcp"
+    private val serviceType = DesktopLan.SERVICE_TYPE
     private var enabled = false
     private var generation = 0L
     private var discovery: NsdManager.DiscoveryListener? = null

@@ -49,8 +49,6 @@ class NetworkingManager(
         var secret = ""
         var pairingSubmitted = false
         var helperSecret = ""
-        var advertised = true
-        var ollamaToken: String? = null
         var timeout: Job? = null
     }
 
@@ -179,13 +177,6 @@ class NetworkingManager(
             if (device == null || !wanted(attempt, device)) {
                 retryJobs.remove(id)?.cancel()
                 finish(attempt, retry = false, reason = "Selection, network access or address changed")
-            } else {
-                val advertised = device.status != DeviceStatus.UNADVERTISED
-                if (attempt.advertised != advertised) {
-                    attempt.advertised = advertised
-                    // An Ollama request can open another HTTPS socket. Wait for fresh resolution.
-                    publishOllamaAccess(attempt)
-                }
             }
         }
         for (id in retryJobs.keys.toList()) if (selected[id]?.let { DesktopLan.canConnect(context, it) } != true) {
@@ -205,8 +196,8 @@ class NetworkingManager(
     private fun wanted(attempt: Attempt, device: Device): Boolean {
         if (!current(attempt) || !device.isSelected || endpoint(device) != attempt.endpoint) return false
         if (device.status != DeviceStatus.UNADVERTISED) return DesktopLan.canConnect(context, device)
-        // A missed multicast refresh is not a dead WebSocket. Keep only the original
-        // authenticated socket on the same network. OkHttp's pings still detect loss.
+        // Keep the authenticated session only while the original WebSocket is live.
+        // The Agent client also checks Android access on each Ollama request.
         return attempt.authenticated && activeConnections[device.id]?.socket === attempt.socket &&
             device.canKeepSocketFrom(attempt.device)
     }
@@ -214,9 +205,16 @@ class NetworkingManager(
     private suspend fun wanted(attempt: Attempt): Boolean =
         deviceRepository.getDeviceById(attempt.device.id)?.let { wanted(attempt, it) } == true
 
-    @Synchronized private fun publishOllamaAccess(attempt: Attempt) {
-        if (current(attempt) && !attempt.device.isServiceOnly)
-            AgentTransport.update(attempt.device, attempt.ollamaToken.takeIf { attempt.advertised })
+    @Synchronized private fun publishOllamaAccess(attempt: Attempt, token: String?) {
+        val device = attempt.device
+        if (!current(attempt) || !attempt.authenticated || device.isServiceOnly) return
+        // Discovery expiry alone doesn't end the paired session. wanted() still retires it
+        // on route/identity changes, deselection and permission loss.
+        AgentTransport.update(device, token) {
+            enabled && generation == attempt.generation &&
+                activeConnections[device.id]?.socket === attempt.socket &&
+                DesktopLan.canUseAgentSession(context, device)
+        }
     }
 
     private suspend fun setState(id: String, state: ConnectionState) {
@@ -510,8 +508,7 @@ class NetworkingManager(
             if (!attempt.authenticated) return
             if (type == "ollama_access") {
                 // A grant received just before Stop must not restore access after clear().
-                attempt.ollamaToken = jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString
-                publishOllamaAccess(attempt)
+                publishOllamaAccess(attempt, jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString)
                 return // Never log or forward session tokens to command handlers.
             }
             listener?.onMessageReceived(device.id, text)

@@ -84,13 +84,18 @@ class AgentOllamaInteropTest {
             if (route != null) {
                 val target = network.remoteTarget()
                 assertTrue(target.connected())
-                // An expired discovery record must not rotate the authenticated socket.
+                // Expiry cannot start a new WebSocket, but the existing session remains usable.
+                val original = AgentTransport.sessions.value.getValue(id)
                 repo.mutateDevice(id) { it.copy(status = DeviceStatus.UNADVERTISED) }
-                waitUntil { AgentTransport.sessions.value[id] == null }
+                delay(300)
+                assertSame(original, AgentTransport.sessions.value[id])
                 assertTrue(target.connected())
                 assertFalse(DesktopLan.canConnect(context, requireNotNull(repo.getDeviceById(id))))
+                val tags = Request.Builder().url(original.url + "/api/tags").build()
+                original.client.newCall(tags).execute().use { assertTrue(it.isSuccessful) }
                 repo.mutateDevice(id) { it.copy(status = DeviceStatus.ONLINE) }
-                waitUntil { AgentTransport.sessions.value[id] != null }
+                delay(300)
+                assertSame(original, AgentTransport.sessions.value[id])
                 assertTrue(target.connected())
             }
             val access = AgentTransport.sessions.value.getValue(id)

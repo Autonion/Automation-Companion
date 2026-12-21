@@ -23,6 +23,30 @@ class AgentTransportTest {
     @Test fun stopInvalidatesAccessImmediatelyAndCancelsOffCallerThread() = retireSession(false)
     @Test fun rotatingAccessCancelsOnlyThePreviousClient() = retireSession(true)
 
+    @Test fun deniedGrantBlocksRequestBeforeItLeavesTheClient() =
+        assertRequestBlocked { false }
+
+    @Test fun revokedSessionCannotSendAfterAnInFlightGrantCheck() =
+        assertRequestBlocked {
+            AgentTransport.clear()
+            true
+        }
+
+    private fun assertRequestBlocked(grant: () -> Boolean) {
+        var checked = false
+        AgentTransport.update(desktop, "a".repeat(43) + "=") {
+            checked = true
+            grant()
+        }
+        val access = AgentTransport.sessions.value.getValue(desktop.id)
+        val client = access.client.newBuilder().addInterceptor {
+            throw AssertionError("Request passed the Agent access check")
+        }.build()
+        val request = Request.Builder().url(access.url + "/api/tags").build()
+        assertThrows(IOException::class.java) { client.newCall(request).execute().close() }
+        assertTrue(checked)
+    }
+
     private fun retireSession(replace: Boolean) {
         AgentTransport.update(desktop, "a".repeat(43) + "=")
         val old = AgentTransport.sessions.value.getValue(desktop.id)

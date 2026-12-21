@@ -3,6 +3,7 @@ package com.autonion.automationcompanion.features.omni_chatbot.ui
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
 import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaAgentPicker
 import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaLanNotice
 import com.autonion.automationcompanion.features.semantic_automation.ui.rememberOllamaLanRequest
@@ -783,7 +784,9 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             exit = shrinkVertically(tween(150)) + fadeOut()
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Status Banner
+                val agents by AgentTransport.sessions.collectAsState()
+                val savedAgent = OllamaEndpoint.isAgent(serverUrl)
+                val sharing = agents.values.any { it.url == serverUrl }
                 val statusConfig = when (connectionStatus) {
                     ServerConnectionStatus.CONNECTED -> Triple(
                         "Connected", AccentGreen, Icons.Default.Cloud
@@ -792,7 +795,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         "Connecting…", AccentOrange, Icons.Default.Wifi
                     )
                     ServerConnectionStatus.DISCONNECTED -> Triple(
-                        "No AI Server", AccentRed, Icons.Default.CloudOff
+                        when {
+                            serverUrl.isBlank() -> "Choose an AI server"
+                            savedAgent && !sharing -> "Agent sharing unavailable"
+                            else -> "Ollama unavailable"
+                        }, AccentRed, Icons.Default.CloudOff
                     )
                 }
 
@@ -835,7 +842,12 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         }
                         if (connectionStatus == ServerConnectionStatus.DISCONNECTED) {
                             Text(
-                                "Choose an Agent or HTTPS server",
+                                when {
+                                    serverUrl.isBlank() -> "Choose an Agent or HTTPS server"
+                                    savedAgent && !sharing -> "Check Cross-Device and local AI sharing on your desktop."
+                                    savedAgent -> "Check that Ollama is running on your PC, then refresh."
+                                    else -> "Check the server address and retry."
+                                },
                                 color = textColor.copy(alpha = 0.5f),
                                 fontSize = 11.sp
                             )

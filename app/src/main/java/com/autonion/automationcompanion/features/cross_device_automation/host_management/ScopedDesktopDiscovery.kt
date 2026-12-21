@@ -152,7 +152,7 @@ internal class ScopedDesktopDiscovery(
             val key = name ?: return
             if (!current() || route != network) return
             // Android may expire a multicast record while unicast traffic is still flowing.
-            // Block new connections immediately. Permission loss still invalidates the route.
+            // Block new pairings and reconnects. Permission loss still invalidates the live route.
             scope.launch {
                 if (!current() || route != network) return@launch
                 if (route == null) lost(key, null) else {

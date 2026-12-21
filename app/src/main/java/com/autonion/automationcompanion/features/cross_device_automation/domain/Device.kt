@@ -11,7 +11,7 @@ enum class DeviceRole {
 
 enum class DeviceStatus {
     ONLINE,
-    // Only an existing authenticated socket may outlive an expired mDNS record.
+    // Only an existing authenticated session may outlive an expired mDNS record.
     UNADVERTISED,
     OFFLINE,
     UNKNOWN

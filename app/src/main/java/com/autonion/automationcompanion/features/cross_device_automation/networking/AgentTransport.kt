@@ -62,7 +62,7 @@ internal object AgentTransport {
             .pingInterval(15, TimeUnit.SECONDS).build()
     }
 
-    class Access(val device: Device, private val token: String) {
+    class Access(val device: Device, private val token: String, private val authorized: () -> Boolean) {
         val host = AgentTransport.host(requireNotNull(device.tlsFingerprint))
         val url = "https://$host:${device.port}/ollama"
         val client = AgentTransport.client(device).newBuilder()
@@ -75,6 +75,8 @@ internal object AgentTransport {
                     target.encodedPath !in setOf("/ollama/api/tags", "/ollama/api/chat")) {
                     throw IOException("Agent session ended or destination changed")
                 }
+                // The grant check can race a disconnect or a token rotation.
+                if (!authorized() || active.value[device.id] !== this) throw IOException("Agent access unavailable")
                 chain.proceed(request.newBuilder().header("Authorization", "Bearer $token").build())
             }.build()
     }
@@ -91,11 +93,11 @@ internal object AgentTransport {
         }
     }
 
-    @Synchronized fun update(device: Device, token: String?) {
+    @Synchronized fun update(device: Device, token: String?, authorized: () -> Boolean = { device.discoveredNetwork == null }) {
         val old = active.value[device.id]
         val next = active.value - device.id
         active.value = if (token != null && token.matches(Regex("[A-Za-z0-9_-]{43}=")) &&
-            !device.isServiceOnly && valid(device.tlsFingerprint)) next + (device.id to Access(device,token)) else next
+            !device.isServiceOnly && valid(device.tlsFingerprint)) next + (device.id to Access(device, token, authorized)) else next
         if (old != null) retire(old)
     }
 
