@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.ui.res.stringResource
 import androidx.annotation.StringRes
 import com.autonion.automationcompanion.R
@@ -136,8 +137,8 @@ fun EdgeConditionOverlay(
     }
     Card(
         modifier = modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.65f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.panelBg),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = panels.sheet),
         border = BorderStroke(1.dp, colors.panelText.copy(alpha = 0.08f))
     ) {
         Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {

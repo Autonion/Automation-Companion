@@ -11,10 +11,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class DeviceManagementViewModel(
-    private val manager: CrossDeviceAutomationManager
+    private val manager: CrossDeviceAutomationManager,
+    initialEnabled: Boolean = manager.isFeatureEnabled()
 ) : ViewModel() {
 
-    private val _isFeatureEnabled = MutableStateFlow(manager.isFeatureEnabled())
+    private val _isFeatureEnabled = MutableStateFlow(initialEnabled)
     val isFeatureEnabled: StateFlow<Boolean> = _isFeatureEnabled.asStateFlow()
 
     // Directly expose the manager's reactive StateFlow — updates from both

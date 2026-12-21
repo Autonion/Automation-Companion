@@ -9,6 +9,7 @@ import com.autonion.automationcompanion.features.flow_automation.data.DesktopFlo
 import kotlinx.coroutines.launch
 import com.autonion.automationcompanion.features.cross_device_automation.actions.ActionExecutor
 import com.autonion.automationcompanion.features.cross_device_automation.data.InMemoryDeviceRepository
+import com.autonion.automationcompanion.features.cross_device_automation.domain.activeDesktopTrigger
 import com.autonion.automationcompanion.features.cross_device_automation.data.InMemoryRuleRepository
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventEnricher
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventPipeline
@@ -217,7 +218,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         // Launch in IO scope to avoid blocking main thread
         scope.launch {
             val allRules = ruleRepository.getAllRules().first()
-            val desktopRules = allRules.filter { it.trigger.eventType == "browser.navigation" }
+            val desktopRules = allRules.filter { it.activeDesktopTrigger }
             
             val payloadRules = desktopRules.mapNotNull { rule ->
                 // Map the first condition to the criteria
@@ -430,7 +431,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     private fun executeRuleById(ruleId: String) {
          scope.launch {
-             val rule = ruleRepository.getAllRules().first().find { it.id == ruleId }
+             val rule = ruleRepository.getAllRules().first().find { it.id == ruleId && it.activeDesktopTrigger }
              if (rule != null) {
                  Log.i("CrossDeviceManager", "Executing remote-triggered rule: ${rule.name}")
                  rule.actions.forEach { action ->

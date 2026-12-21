@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
@@ -27,7 +26,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 private const val TAG = "FlowEditorViewModel"
 
@@ -169,7 +167,6 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         super.onCleared()
     }
     
-
 
     // ─── Undo/Redo ────────────────────────────────────────────────────────
 
@@ -505,9 +502,10 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         else -> null
     } ?: fallback
 
-    internal fun addRecovery(node: FlowNode, action: MissingTargetAction, attempts: Int?) {
+    internal fun configureRecovery(node: FlowNode, action: RecoveryAction, attempts: Int?) {
         val graph = state.value.graph
-        val next = graph.addRecovery(node, pkgForRecovery(node, graph.findStartNode()?.appPackageName.orEmpty()), action, attempts)
+        val next = graph.configureRecovery(node, pkgForRecovery(node, graph.findStartNode()?.appPackageName.orEmpty()), action, attempts)
+        if (next == graph) return
         pushUndo()
         _state.update { it.copy(graph = next, isDirty = true) }
     }
@@ -581,6 +579,12 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
             state.copy(
                 graph = state.graph.withNode(node),
                 selectedNodeId = node.id,
+                selectedEdgeId = null,
+                showEdgeConfig = false,
+                isConnecting = false,
+                connectFromNodeId = null,
+                connectFromFailurePort = false,
+                dragConnectionEndpoint = null,
                 showNodePalette = false,
                 showNodeConfig = true,
                 isDirty = true

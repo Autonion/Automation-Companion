@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +30,7 @@ fun MiniMap(
     onNavigate: (Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = flowEditorColors()
     val nodes = state.graph.nodes
     if (nodes.isEmpty()) return
 
@@ -47,8 +47,8 @@ fun MiniMap(
         modifier = modifier
             .size(width = 140.dp, height = 100.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xCC0D0F12.toInt()))
-            .border(1.dp, Color(0xFF2A2D32), RoundedCornerShape(12.dp))
+            .background(colors.panelBg.copy(.94f))
+            .border(1.dp, colors.nodeBorderBg, RoundedCornerShape(12.dp))
             .clickable {
                 // Tap to center viewport on graph center
                 val centerX = (minX + maxX) / 2f

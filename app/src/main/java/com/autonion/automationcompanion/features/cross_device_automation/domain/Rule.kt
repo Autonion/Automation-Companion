@@ -41,3 +41,7 @@ enum class ExecutionMode {
     SEQUENTIAL,
     PARALLEL
 }
+
+/** The same eligibility check applies to registration and to a late Agent reply. */
+internal val AutomationRule.activeDesktopTrigger: Boolean
+    get() = isEnabled && trigger.eventType == "browser.navigation"

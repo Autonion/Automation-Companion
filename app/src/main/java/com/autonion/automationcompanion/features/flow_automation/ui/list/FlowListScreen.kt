@@ -5,48 +5,37 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.*
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.FlowPreview
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
-import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.NodeColors
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import com.autonion.automationcompanion.ui.components.*
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.filled.PlayCircle
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
-import com.autonion.automationcompanion.ui.isTablet
-import com.autonion.automationcompanion.ui.rememberWindowWidthSize
-import com.autonion.automationcompanion.ui.WindowWidthSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
 
 /**
  * Flow list screen — shows saved flows with edit, run, export, and delete actions.
@@ -67,20 +56,16 @@ fun FlowListScreen(
     val activeRun by com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.collectAsState()
     val flows by viewModel.flows.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val isDark = isSystemInDarkTheme()
     val startWalkthrough = LocalStartWalkthrough.current
-    val tablet = isTablet()
-    val windowWidthSize = rememberWindowWidthSize()
-    val horizontalPad = when (windowWidthSize) {
-        WindowWidthSize.Expanded -> 32.dp
-        WindowWidthSize.Medium -> 24.dp
-        else -> 16.dp
-    }
-
-    // Disclosure dialog state
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var byName by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
-    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
+    fun start(action: () -> Unit) {
+        if (com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) action()
+        else showAccessibilityDisclosure = true
+    }
     // Import picker
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -91,8 +76,8 @@ fun FlowListScreen(
     }
 
     // Export picker — needs to know which flow to export
-    var exportingFlowId by remember { mutableStateOf<String?>(null) }
-    var exportingFlowName by remember { mutableStateOf("flow") }
+    var exportingFlowId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportingFlowName by rememberSaveable { mutableStateOf("flow") }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
@@ -103,7 +88,7 @@ fun FlowListScreen(
         exportingFlowId = null
     }
 
-    var confirmExport by remember { mutableStateOf(false) }
+    var confirmExport by rememberSaveable { mutableStateOf(false) }
     if (confirmExport) AlertDialog(
         onDismissRequest = { confirmExport = false },
         title = { Text("Export this flow?") },
@@ -115,178 +100,108 @@ fun FlowListScreen(
         dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("Cancel") } }
     )
     val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
-    LaunchedEffect(viewModel) {
-        val previousFirst = viewModel.flows.value.firstOrNull()?.id
-        viewModel.refresh()
-        // Stable keys otherwise keep the old card at the top, hiding a newly saved flow above it.
-        if (previousFirst != null && previousFirst != viewModel.flows.value.firstOrNull()?.id) {
-            if (tablet) gridState.requestScrollToItem(0) else listState.requestScrollToItem(0)
-        }
+    LaunchedEffect(viewModel) { viewModel.refresh() }
+    val results = remember(flows, query, byName) {
+        val matching = flows.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        if (byName) matching.sortedBy { it.name.lowercase() } else matching.sortedByDescending { it.updatedAt }
     }
+    val current = results.find { it.id == selected } ?: results.firstOrNull()
+    LaunchedEffect(query, byName) { listState.scrollToItem(0) }
 
     AuroraBackground {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            "Flow Builder",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back"
-                            )
+        Workspace(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) { size ->
+            val split = size.split && (flows.isNotEmpty() || size.first != null)
+            val library: @Composable () -> Unit = {
+                Column(Modifier.fillMaxSize()) {
+                    PanelHeader("Flow Builder", onBack) {
+                        IconButton({ importLauncher.launch(arrayOf("application/json", "application/zip")) }) {
+                            Icon(Icons.Default.FileDownload, "Import Flow", tint = panels.ink)
                         }
-                    },
-                    actions = {
-                        // YouTube tutorial button
-                        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-                        IconButton(onClick = { uriHandler.openUri(YouTubeTutorials.FLOW_BUILDER) }) {
-                            Icon(
-                                Icons.Default.PlayCircle,
-                                contentDescription = "Watch Video Tutorial",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                            )
-                        }
-                        // Walkthrough button
-                        IconButton(onClick = { startWalkthrough("flow_builder") }) {
-                            Icon(Icons.Outlined.Info, contentDescription = "Take a Walkthrough", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-                        }
-                        // Import button
-                        IconButton(onClick = {
-                            importLauncher.launch(arrayOf("application/json", "application/zip"))
-                        }) {
-                            Icon(
-                                Icons.Default.FileOpen,
-                                contentDescription = "Import Flow",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                )
-            },
-            floatingActionButton = {
-                if (flows.isNotEmpty()) {
-                    FloatingActionButton(
-                        onClick = {
-                            if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
-                                pendingAction = null
-                                showAccessibilityDisclosure = true
-                            } else {
-                                onCreateNew()
-                            }
-                        },
-                        containerColor = NodeColors.VisualTriggerPurple,
-                        shape = CircleShape
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "New Flow", tint = Color.White)
-                    }
-                }
-            },
-            containerColor = Color.Transparent
-        ) { padding ->
-            Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-                activeRun?.let { running ->
-                    TextButton(onClick = {
-                        com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, running.flowId)
-                    }) { Text("Stop running flow") }
-                }
-                FlowDrafts(
-                    drafts = drafts,
-                    onResume = onEditFlow,
-                    onDiscard = viewModel::discardDraft,
-                    modifier = Modifier.padding(horizontal = horizontalPad).padding(top = 8.dp)
-                )
-                if (flows.isEmpty()) {
-                    fun start(create: () -> Unit) {
-                        if (com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) create()
-                        else {
-                            pendingAction = null
-                            showAccessibilityDisclosure = true
-                        }
-                    }
-                    FeatureStart(HomeGlyph.Flow, "Build your first flow",
-                        "Connect steps by hand or let Trace guide you through recording.",
-                        "New flow", { start(onCreateNew) }, { start(onRecord) })
-                } else {
-                    if (tablet) {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = horizontalPad, top = 12.dp, end = horizontalPad, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            gridItems(flows, key = { it.id }) { flow ->
-                                FlowCard(
-                                    flow = flow,
-                                    isDark = isDark,
-                                    onEdit = { onEditFlow(flow.id) },
-                                    canRun = activeRun == null,
-                                    onRun = {
-                                        if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
-                                            showAccessibilityDisclosure = true
-                                        } else {
-                                            onRunFlow(flow.id)
-                                        }
-                                    },
-                                    onExport = {
-                                        exportingFlowId = flow.id
-                                        exportingFlowName = flow.name
-                                        confirmExport = true
-                                    },
-                                    onDelete = { viewModel.deleteFlow(flow.id) },
-                                    onRename = { newName -> viewModel.renameFlow(flow.id, newName) }
-                                )
+                        var more by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton({ more = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
+                            DropdownMenu(more, { more = false }) {
+                                DropdownMenuItem({ Text("Watch video tutorial") }, { more = false; uri.openUri(YouTubeTutorials.FLOW_BUILDER) })
+                                DropdownMenuItem({ Text("Take a walkthrough") }, { more = false; startWalkthrough("flow_builder") })
                             }
                         }
+                    }
+                    activeRun?.let { running ->
+                        TextButton(onClick = {
+                            com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, running.flowId)
+                        }) { Text("Stop running flow") }
+                    }
+                    if (flows.isEmpty() && drafts.isEmpty() && !split) {
+                        FeatureStart(HomeGlyph.Flow, "Build your first flow",
+                            "Connect steps by hand or let Trace guide you through recording.",
+                            "New flow", { start(onCreateNew) }, { start(onRecord) })
                     } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = horizontalPad, top = 12.dp, end = horizontalPad, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(flows, key = { it.id }) { flow ->
-                                FlowCard(
-                                    flow = flow,
-                                    isDark = isDark,
-                                    onEdit = { onEditFlow(flow.id) },
-                                    canRun = activeRun == null,
-                                    onRun = {
-                                        if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
-                                            showAccessibilityDisclosure = true
-                                        } else {
-                                            onRunFlow(flow.id)
-                                        }
-                                    },
+                        LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (flows.isNotEmpty()) item { WorkspaceSearch(query, "Search flows") { query = it } }
+                            if (drafts.isNotEmpty()) item {
+                                FlowDrafts(drafts, onEditFlow, viewModel::discardDraft)
+                            }
+                            item {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Saved flows", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = panels.ink)
+                                    TextButton({ byName = !byName }) {
+                                        Text(if (byName) "Name" else "Recently edited", color = panels.sub, fontSize = 12.sp)
+                                        Icon(Icons.Default.SwapVert, "Change sort order", Modifier.size(18.dp), tint = panels.sub)
+                                    }
+                                }
+                            }
+                            if (results.isEmpty()) item {
+                                Text(if (flows.isEmpty()) "Save a flow to find it here." else "No matching flows", color = panels.sub)
+                            }
+                            items(results, key = { it.id }) { flow ->
+                                FlowCard(flow, selected = split && current?.id == flow.id,
+                                    onSelect = { if (split) selected = flow.id else onEditFlow(flow.id) },
+                                    onEdit = { onEditFlow(flow.id) }, canRun = activeRun == null,
+                                    onRun = { start { onRunFlow(flow.id) } },
                                     onExport = {
                                         exportingFlowId = flow.id
                                         exportingFlowName = flow.name
                                         confirmExport = true
-                                    },
-                                    onDelete = { viewModel.deleteFlow(flow.id) },
-                                    onRename = { newName -> viewModel.renameFlow(flow.id, newName) }
-                                )
+                                    }, onDelete = { viewModel.deleteFlow(flow.id) },
+                                    onRename = { viewModel.renameFlow(flow.id, it) })
                             }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                Row(Modifier.weight(1f).workspaceSurface().clickable { start(onRecord) }
+                                    .semantics { contentDescription = "Record with assistance" }
+                                    .heightIn(min = 52.dp).padding(8.dp), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    Alignment.CenterVertically) {
+                                    TraceOrb(Modifier.size(32.dp))
+                                    Text(if (size.width < 360.dp) "Trace" else "Record with Trace", color = panels.ink,
+                                        fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            PanelButton("New flow", { start(onCreateNew) }, Modifier.weight(1f), Icons.Default.Add)
                         }
                     }
                 }
             }
+            if (!split) library() else size.Panes(size.width.times(.36f).coerceIn(330.dp, 438.dp), library) {
+                if (current == null) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { FeatureArt(HomeGlyph.Flow) }
+                } else {
+                    Column(Modifier.fillMaxSize().padding(vertical = 10.dp).workspaceSurface().padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(current.name, Modifier.weight(1f), color = panels.ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            TextButton({ onEditFlow(current.id) }) { Text("Edit flow", color = panels.soft) }
+                            IconButton({ start { onRunFlow(current.id) } }, enabled = activeRun == null) {
+                                Icon(Icons.Default.PlayArrow, "Run selected flow")
+                            }
+                        }
+                        FlowPreview(current)
+                    }
+                }
+            }
         }
-
         PermissionDisclosureDialog(
             showDialog = showAccessibilityDisclosure,
             title = "Accessibility Service Required",
@@ -305,7 +220,8 @@ fun FlowListScreen(
 @Composable
 private fun FlowCard(
     flow: FlowGraph,
-    isDark: Boolean,
+    selected: Boolean,
+    onSelect: () -> Unit,
     onEdit: () -> Unit,
     canRun: Boolean,
     onRun: () -> Unit,
@@ -313,189 +229,66 @@ private fun FlowCard(
     onDelete: () -> Unit,
     onRename: (String) -> Unit
 ) {
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-
-    val cardBg = if (isDark) Color(0xFF1A1C1E) else MaterialTheme.colorScheme.surfaceContainer
-    val textPrimary = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val textSecondary = if (isDark) Color.White.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurfaceVariant
-    val textTertiary = if (isDark) Color.White.copy(alpha = 0.3f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize()
-            .combinedClickable(
-                onClick = onEdit,
-                onLongClick = { showRenameDialog = true }
-            ),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = cardBg),
-        elevation = CardDefaults.cardElevation(4.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Flow icon
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(NodeColors.VisualTriggerPurple.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.AccountTree,
-                        contentDescription = null,
-                        tint = NodeColors.VisualTriggerPurple,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        flow.name,
-                        color = textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    Text(
-                        "${flow.nodes.size} nodes · ${flow.edges.size} edges",
-                        color = textSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Updated: ${dateFormat.format(Date(flow.updatedAt))}",
-                    color = textTertiary,
-                    fontSize = 11.sp
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Run button
-                    IconButton(
-                        enabled = canRun,
-                        onClick = onRun,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Run",
-                            tint = if (canRun) NodeColors.StartGreen else textTertiary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // Edit button
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Edit,
-                            contentDescription = "Edit",
-                            tint = textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    // Export button
-                    IconButton(
-                        onClick = onExport,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Share,
-                            contentDescription = "Export",
-                            tint = Color(0xFF90CAF9).copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    // Delete button
-                    IconButton(
-                        onClick = { showDeleteConfirm = true },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = "Delete",
-                            tint = Color(0xFFEF5350).copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Delete confirmation
-            if (showDeleteConfirm) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Delete this flow?", color = Color(0xFFEF5350), fontSize = 12.sp)
-                    Spacer(Modifier.width(12.dp))
-                    TextButton(onClick = { showDeleteConfirm = false }) {
-                        Text("Cancel", color = textSecondary, fontSize = 12.sp)
-                    }
-                    TextButton(onClick = {
-                        showDeleteConfirm = false
-                        onDelete()
-                    }) {
-                        Text("Delete", color = Color(0xFFEF5350), fontSize = 12.sp)
-                    }
-                }
-            }
-
-            // Rename Dialog
-            if (showRenameDialog) {
-                var newName by remember { mutableStateOf(flow.name) }
-                AlertDialog(
-                    onDismissRequest = { showRenameDialog = false },
-                    title = { Text("Rename Flow") },
-                    text = {
-                        OutlinedTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            if (newName.isNotBlank()) {
-                                onRename(newName.trim())
-                            }
-                            showRenameDialog = false
-                        }) {
-                            Text("Save")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showRenameDialog = false }) {
-                            Text("Cancel")
-                        }
-                    }
-                )
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().workspaceSurface(selected).combinedClickable(
+        onClick = onSelect, onLongClick = { showRenameDialog = true }
+    ).padding(start = 14.dp, end = 4.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        WorkspaceIcon(WorkspaceGlyph.Play, Modifier.size(30.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text(flow.name, color = panels.ink, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${flow.nodes.size} nodes · ${dateFormat.format(Date(flow.updatedAt))}",
+                color = panels.sub, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        IconButton(onRun, enabled = canRun) {
+            Icon(Icons.Default.PlayArrow, "Run", Modifier.background(panels.soft.copy(.1f), CircleShape).padding(8.dp),
+                tint = panels.soft.copy(alpha = if (canRun) 1f else .4f))
+        }
+        Box {
+            IconButton({ menu = true }) { Icon(Icons.Default.MoreHoriz, "Flow options", tint = panels.sub) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Edit") }, { menu = false; onEdit() })
+                DropdownMenuItem({ Text("Rename") }, { menu = false; showRenameDialog = true })
+                DropdownMenuItem({ Text("Export") }, { menu = false; onExport() })
+                DropdownMenuItem({ Text("Delete") }, { menu = false; showDeleteConfirm = true })
             }
         }
+    }
+    if (showDeleteConfirm) AlertDialog(onDismissRequest = { showDeleteConfirm = false },
+        title = { Text("Delete this flow?") }, text = { Text(flow.name) },
+        confirmButton = { TextButton({ showDeleteConfirm = false; onDelete() }) { Text("Delete") } },
+        dismissButton = { TextButton({ showDeleteConfirm = false }) { Text("Cancel") } })
+    if (showRenameDialog) {
+        var newName by rememberSaveable { mutableStateOf(flow.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename Flow") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newName.isNotBlank()) {
+                        onRename(newName.trim())
+                    }
+                    showRenameDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -1,10 +1,13 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor.panels
 
 import androidx.compose.ui.graphics.asImageBitmap
+import com.autonion.automationcompanion.ui.components.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import com.autonion.automationcompanion.features.flow_automation.recorder.MissingTargetConditionForm
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -30,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -52,54 +54,33 @@ import com.autonion.automationcompanion.features.flow_automation.ui.editor.canva
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NodeConfigPanel(
+internal fun NodeConfigPanel(
     node: FlowNode,
     onUpdateNode: (FlowNode) -> Unit,
     onDeleteNode: () -> Unit,
     onLaunchOverlay: (FlowNode) -> Unit,
     onDone: () -> Unit,
     onRecordAgain: (() -> Unit)? = null,
-    onAddRecovery: ((MissingTargetAction, Int?) -> Unit)? = null,
+    onAddRecovery: ((RecoveryAction, Int?) -> Unit)? = null,
+    graph: FlowGraph? = null,
+    onSelectEdge: ((String) -> Unit)? = null,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val editorColors = flowEditorColors()
     val isDark = isSystemInDarkTheme()
-    val (_, accentColor) = nodeColors(node)
     val focusManager = LocalFocusManager.current
-
-    val configuration = LocalConfiguration.current
-    val maxHeight = configuration.screenHeightDp.dp * 0.55f
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        colors = CardDefaults.cardColors(containerColor = editorColors.panelBg),
-        border = BorderStroke(1.dp, editorColors.panelText.copy(alpha = 0.08f))
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    "${nodeTypeEmoji(node)} ${node.label}",
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-                TextButton(onClick = onDone) {
-                    Text(stringResource(R.string.flow_edge_done), color = editorColors.accentTealText)
-                }
-            }
-
-            // Warning banner if node attributes are unconfigured
+    val tool = node.nodeType.tool
+    Column(modifier.fillMaxWidth().then(if (embedded) Modifier.fillMaxHeight() else Modifier)
+        .workspaceSurface(opaque = true).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            WorkspaceIcon(tool.glyph, Modifier.size(28.dp))
+            Text(tool.title, Modifier.padding(start = 10.dp).weight(1f), color = panels.ink,
+                fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            if (graph != null) IconButton(onDone) { Icon(Icons.Default.Close, "Close settings", tint = panels.sub) }
+        }
+        Column(Modifier.weight(1f, fill = embedded).verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)) {
             val warning = node.configurationWarning()
             if (warning != null) {
                 Spacer(Modifier.height(12.dp))
@@ -114,7 +95,7 @@ fun NodeConfigPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("⚠", fontSize = 18.sp, color = Color(0xFFFF9800))
+                        WorkspaceIcon(WorkspaceGlyph.Gear)
                         Column {
                             Text(
                                 "Setup Required",
@@ -132,27 +113,6 @@ fun NodeConfigPanel(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-
-            // Label field (common to all nodes)
-            var label by remember(node.id) { mutableStateOf(node.label) }
-            OutlinedTextField(
-                value = label,
-                onValueChange = { newLabel ->
-                    label = newLabel
-                    onUpdateNode(updateNodeLabel(node, newLabel))
-                },
-                label = { Text("Node Label") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                colors = flowTextFieldColors(editorColors)
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            // Type-specific fields
             if (node.isRecordedTap() && !(node is VisualTriggerNode && node.visionPresetJson.isNotEmpty())) {
                 val target = when (node) {
                     is ScreenMLNode -> node.recordedSelector?.let { selector ->
@@ -179,7 +139,8 @@ fun NodeConfigPanel(
                     color = editorColors.panelText)
                 if (node is VisualTriggerNode) {
                     val bitmap = remember(node.templateImagePath) { android.graphics.BitmapFactory.decodeFile(node.templateImagePath) }
-                    bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "Saved crop", Modifier.heightIn(max = 96.dp)) }
+                    bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "Saved crop",
+                        Modifier.fillMaxWidth().heightIn(max = 150.dp).padding(vertical = 10.dp)) }
                 }
             } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
@@ -195,6 +156,36 @@ fun NodeConfigPanel(
                 is RepeatNode -> RepeatNodeConfig(node, onUpdateNode)
                 is ClipboardNode -> ClipboardNodeConfig(node, onUpdateNode)
                 is InputNode -> InputNodeConfig(node, onUpdateNode)
+            }
+            val recovery = graph?.recoveryOptions(node)
+            var configure by rememberSaveable(node.id) { mutableStateOf(false) }
+            if (configure && onAddRecovery != null) {
+                MissingBranchDialog(node, recovery, onAddRecovery, onDismiss = { configure = false })
+            }
+            if (graph != null && onSelectEdge != null) {
+                val missing = graph.failureEdge(node.id)
+                val found = graph.outgoingEdges(node.id).singleOrNull { !it.isFailurePath && (it.condition == null || it.condition is EdgeCondition.Always || it.condition is EdgeCondition.IfImageFound) }
+                if (found != null || missing != null) AppPanel(Modifier.padding(vertical = 8.dp)) {
+                    for (branch in listOfNotNull(found, missing)) {
+                        val dest = graph.nodeById(branch.toNodeId) ?: continue
+                        val title = when {
+                            branch == missing -> if (node is ClipboardNode) "If empty" else "If missing"
+                            node is VisualTriggerNode || node is ScreenMLNode -> "When found"
+                            else -> "Next step"
+                        }
+                        val editable = branch == missing && recovery != null && onAddRecovery != null
+                        val summary = if (branch != missing || recovery == null) dest.label else {
+                            recovery.action.title + when (recovery.retries) {
+                                0 -> " once"
+                                null -> " · Until found or stopped"
+                                else -> " · Retry ×${recovery.retries}"
+                            }
+                        }
+                        PanelRow(null, title, summary,
+                            { if (editable) configure = true else onSelectEdge(branch.id) }, divider = branch == missing && found != null,
+                            leading = { WorkspaceIcon(if (branch == missing) WorkspaceGlyph.Repeat else WorkspaceGlyph.Flows) })
+                    }
+                }
             }
 
             if (onRecordAgain != null && (node.isRecordedTap() ||
@@ -220,10 +211,9 @@ fun NodeConfigPanel(
                         label = { Text("Tap limit · 0 until stopped") })
                 }
             }
-            if (onAddRecovery != null && node.targetWatch == null && node.conditionTarget != null && node.missingTargetCondition == null) {
-                var adding by rememberSaveable(node.id) { mutableStateOf(false) }
-                TextButton(onClick = { adding = true }) { Text(stringResource(R.string.flow_branch_add_missing)) }
-                if (adding) MissingBranchDialog(node, onAddRecovery, onDismiss = { adding = false })
+            if (onAddRecovery != null && recovery == null && node.targetWatch == null &&
+                node.conditionTarget != null && node.missingTargetCondition == null) {
+                TextButton(onClick = { configure = true }) { Text(stringResource(R.string.flow_branch_add_missing)) }
             }
             node.missingTargetCondition?.let { condition ->
                 Text(condition.description, color = editorColors.panelText)
@@ -247,8 +237,24 @@ fun NodeConfigPanel(
                         dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.cancel)) } })
                 }
             }
+            Spacer(Modifier.height(16.dp))
 
-            Spacer(Modifier.height(20.dp))
+            // Label field (common to all nodes)
+
+            OutlinedTextField(
+                value = node.label,
+                onValueChange = { newLabel ->
+                    onUpdateNode(updateNodeLabel(node, newLabel))
+                },
+                label = { Text("Node Label") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                colors = flowTextFieldColors(editorColors)
+            )
+
+            Spacer(Modifier.height(16.dp))
 
             // Delete button
             if (node !is StartNode) {
@@ -260,10 +266,11 @@ fun NodeConfigPanel(
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Delete Node", color = Color(0xFFEF5350), fontWeight = FontWeight.SemiBold)
+                    Text("Delete node", color = if (isDark) Color(0xFFFFB5AE) else Color(0xFFB3261E), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+        PanelButton("Done", onDone, Modifier.fillMaxWidth(), Icons.Default.Done)
     }
 }
 
@@ -277,29 +284,36 @@ private enum class RetryMode(@StringRes val label: Int) {
 @Composable
 private fun MissingBranchDialog(
     node: FlowNode,
-    onAdd: (MissingTargetAction, Int?) -> Unit,
+    original: RecoveryOptions?,
+    onAdd: (RecoveryAction, Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var action by rememberSaveable(node.id) { mutableStateOf(MissingTargetAction.WAIT) }
-    var mode by rememberSaveable(node.id) { mutableStateOf(RetryMode.RETRY_ONCE) }
-    var limit by rememberSaveable(node.id) { mutableStateOf("3") }
+    var action by rememberSaveable(node.id) { mutableStateOf(original?.action ?: RecoveryAction.Wait) }
+    var mode by rememberSaveable(node.id) { mutableStateOf(when {
+        original == null || original.retries == 1 -> RetryMode.RETRY_ONCE
+        original.retries == null -> RetryMode.UNLIMITED
+        original.retries == 0 -> RetryMode.ONCE_ONLY
+        else -> RetryMode.LIMITED
+    }) }
+    var limit by rememberSaveable(node.id) { mutableStateOf(original?.retries?.takeIf { it > 0 }?.toString().orEmpty()) }
     val count = when (mode) {
         RetryMode.ONCE_ONLY -> 0
         RetryMode.RETRY_ONCE -> 1
         RetryMode.LIMITED -> limit.toIntOrNull()?.takeIf { it > 0 }
         RetryMode.UNLIMITED -> null
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (node is ClipboardNode) stringResource(R.string.flow_branch_clipboard_empty) else stringResource(R.string.flow_branch_target_missing)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                FilterChip(selected = action == MissingTargetAction.WAIT, onClick = { action = MissingTargetAction.WAIT },
-                    label = { Text(stringResource(R.string.flow_branch_wait)) })
-                if (node !is ClipboardNode) {
-                    FilterChip(selected = action == MissingTargetAction.SWIPE_UP, onClick = { action = MissingTargetAction.SWIPE_UP },
-                        label = { Text(stringResource(R.string.flow_branch_swipe)) })
-                }
+    WorkspaceSheet(onDismiss) {
+        Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 12.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                PanelHeader(when (node) {
+                    is VisualTriggerNode -> "If the image is missing"
+                    is ClipboardNode -> stringResource(R.string.flow_branch_clipboard_empty)
+                    else -> stringResource(R.string.flow_branch_target_missing)
+                }, onDismiss)
+                PanelTitle("Recovery action")
+                val options = if (node is ClipboardNode) listOf(RecoveryAction.Wait) else RecoveryAction.entries
+                PanelTabs(options.map { it.title }, options.indexOf(action)) { action = options[it] }
+                PanelTitle("Retry")
                 RetryMode.entries.forEach { option ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .selectable(mode == option, role = Role.RadioButton) { mode = option },
@@ -313,17 +327,15 @@ private fun MissingBranchDialog(
                         label = { Text(stringResource(R.string.flow_edge_retries)) }, isError = count == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 }
-                if (mode == RetryMode.UNLIMITED) Text(stringResource(R.string.flow_branch_retry_warning))
+                if (mode == RetryMode.UNLIMITED) Text(stringResource(R.string.flow_branch_retry_warning), color = panels.sub)
+                original?.loop?.takeIf { it.delayBetweenMs > 0 && count != 0 }?.let {
+                    Text("Retry interval · ${it.delayBetweenMs} ms", color = panels.sub)
+                }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = mode != RetryMode.LIMITED || count != null, onClick = {
-                onDismiss()
-                onAdd(action, count)
-            }) { Text(stringResource(R.string.flow_branch_add)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
-    )
+            PanelButton("Apply", { onDismiss(); onAdd(action, count) },
+                Modifier.fillMaxWidth().padding(top = 12.dp), enabled = mode != RetryMode.LIMITED || count != null)
+        }
+    }
 }
 
 // ─── App Picker Composable ───────────────────────────────────────────────────
@@ -557,7 +569,7 @@ private fun LaunchAppNodeConfig(node: LaunchAppNode, onUpdate: (FlowNode) -> Uni
 private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Unit) {
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    
+
     // Operation Type
     Text("Operation", color = editorColors.panelDimText, fontSize = 12.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -585,7 +597,7 @@ private fun ClipboardNodeConfig(node: ClipboardNode, onUpdate: (FlowNode) -> Uni
             )
         }
     }
-    
+
     Spacer(Modifier.height(12.dp))
 
     if (node.operation == ClipboardOperation.READ) {
@@ -691,7 +703,7 @@ private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
     }
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    
+
     // Source Type
     Text("Input Source", color = editorColors.panelDimText, fontSize = 12.sp)
     val isStatic = node.inputSource is InputSource.Static
@@ -731,9 +743,9 @@ private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
             )
         )
     }
-    
+
     Spacer(Modifier.height(12.dp))
-    
+
     when (val source = node.inputSource) {
         is InputSource.Static -> {
             OutlinedTextField(
@@ -770,9 +782,9 @@ private fun InputNodeConfig(node: InputNode, onUpdate: (FlowNode) -> Unit) {
             )
         }
     }
-    
+
     Spacer(Modifier.height(12.dp))
-    
+
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Checkbox(
             checked = node.submitAfterInput,
@@ -947,14 +959,8 @@ private fun VisualTriggerNodeConfig(node: VisualTriggerNode, onUpdate: (FlowNode
         Spacer(Modifier.height(8.dp))
     }
 
-    Button(
-        onClick = { onLaunchOverlay(node) },
-        modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(containerColor = NodeColors.VisualTriggerPurple),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Text(if (node.visionPresetJson.isEmpty()) "Identify Target Regions" else "Re-configure Target Regions", color = Color.White, fontWeight = FontWeight.SemiBold)
-    }
+    PanelButton(if (node.visionPresetJson.isEmpty()) "Identify target regions" else "Replace target regions",
+        { onLaunchOverlay(node) }, Modifier.fillMaxWidth())
 
     Spacer(Modifier.height(16.dp))
 
@@ -974,14 +980,14 @@ private fun VisualTriggerNodeConfig(node: VisualTriggerNode, onUpdate: (FlowNode
             )
         }
     } else {
-        Text(stringResource(R.string.flow_image_threshold, node.threshold), color = editorColors.panelText, fontSize = 13.sp)
+        Text("Match threshold · ${(node.threshold * 100).roundToInt()}%", color = editorColors.panelText, fontSize = 13.sp)
         Slider(
             value = node.threshold,
             onValueChange = { onUpdate(node.copy(threshold = it)) },
             valueRange = 0.5f..1.0f,
             colors = SliderDefaults.colors(
-                thumbColor = NodeColors.VisualTriggerPurple,
-                activeTrackColor = NodeColors.VisualTriggerPurple
+                thumbColor = panels.violet,
+                activeTrackColor = panels.violet
             )
         )
     }
@@ -1414,32 +1420,6 @@ private fun flowTextFieldColors(editorColors: FlowEditorColors = flowEditorColor
     unfocusedLabelColor = editorColors.panelDimText,
     cursorColor = editorColors.accentTeal
 )
-
-private fun nodeColors(node: FlowNode): Pair<Color, Color> {
-    return when (node) {
-        is StartNode -> NodeColors.StartGreenBg to NodeColors.StartGreen
-        is GestureNode -> NodeColors.GestureBlueBg to NodeColors.GestureBlue
-        is VisualTriggerNode -> NodeColors.VisualTriggerPurpleBg to NodeColors.VisualTriggerPurple
-        is ScreenMLNode -> NodeColors.ScreenMLAmberBg to NodeColors.ScreenMLAmber
-        is DelayNode -> NodeColors.DelayGreyBg to NodeColors.DelayGrey
-        is LaunchAppNode -> NodeColors.LaunchAppTealBg to NodeColors.LaunchAppTeal
-        is RepeatNode -> NodeColors.RepeatOrangeBg to NodeColors.RepeatOrange
-        is ClipboardNode -> NodeColors.ClipboardBrownBg to NodeColors.ClipboardBrown
-        is InputNode -> NodeColors.InputPinkBg to NodeColors.InputPink
-    }
-}
-
-private fun nodeTypeEmoji(node: FlowNode): String = when (node) {
-    is StartNode -> "▶"
-    is GestureNode -> "👆"
-    is VisualTriggerNode -> "🔍"
-    is ScreenMLNode -> "🧠"
-    is DelayNode -> "⏱"
-    is LaunchAppNode -> "🚀"
-    is RepeatNode -> "🔄"
-    is ClipboardNode -> "📋"
-    is InputNode -> "⌨️"
-}
 
 private fun updateNodeLabel(node: FlowNode, label: String): FlowNode = when (node) {
     is StartNode -> node.copy(label = label)

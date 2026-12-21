@@ -2,19 +2,18 @@ package com.autonion.automationcompanion.features.flow_automation.ui.list
 
 import android.content.pm.PackageManager
 import android.text.format.DateUtils
-import androidx.compose.foundation.BorderStroke
+import com.autonion.automationcompanion.ui.components.*
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.model.InputNode
@@ -82,38 +82,25 @@ internal fun FlowDrafts(
     var open by rememberSaveable { mutableStateOf(false) }
     var discardId by rememberSaveable { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = { open = true },
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f))
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(shape = RoundedCornerShape(10.dp), color = colors.primary.copy(alpha = 0.13f)) {
-                Icon(Icons.Outlined.FolderOpen, null, Modifier.size(40.dp).padding(9.dp), tint = colors.primary)
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Drafts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Surface(shape = RoundedCornerShape(8.dp), color = colors.primaryContainer) {
-                        Text(drafts.size.toString(), Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                            style = MaterialTheme.typography.labelMedium, color = colors.onPrimaryContainer)
-                    }
+    AppPanel(modifier.clickable { open = true }, tinted = true) {
+        Box {
+            ContourWave(Modifier.fillMaxWidth().height(76.dp))
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TraceOrb(Modifier.size(38.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (drafts.size == 1) "Continue draft" else "Drafts · ${drafts.size}",
+                        color = panels.violet, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(draftTitle(latest), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Bold, color = panels.ink)
                 }
-                Text(draftTitle(latest), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = panels.sub)
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
         }
     }
     if (!open) return
     ModalBottomSheet(
-        onDismissRequest = { open = false },
+        onDismissRequest = { open = false }, containerColor = panels.sheet,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {

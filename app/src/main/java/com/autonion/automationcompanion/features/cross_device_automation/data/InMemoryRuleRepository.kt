@@ -13,7 +13,10 @@ class InMemoryRuleRepository : RuleRepository {
     override fun getAllRules(): Flow<List<AutomationRule>> = _rules.asStateFlow()
 
     override suspend fun addRule(rule: AutomationRule) {
-        _rules.update { it + rule }
+        _rules.update { list ->
+            if (list.none { it.id == rule.id }) list + rule
+            else list.map { if (it.id == rule.id) rule else it }
+        }
     }
 
     override suspend fun deleteRule(ruleId: String) {

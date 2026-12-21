@@ -25,7 +25,10 @@ class RecordedTapTest {
         assertEquals(next, updated.edgeById(next.id))
         assertEquals(listOf(input.id), updated.outgoingEdges(open.id).map { it.toNodeId })
         assertEquals(old.updatedAt, updated.updatedAt)
-        assertEquals(updated, Json.decodeFromString<FlowGraph>(Json.encodeToString(updated)).upgradeLaunchSearches())
+        // Match FlowRepository. Omitting default fields can drop timestamps when
+        // creation and serialization happen in the same millisecond.
+        val storage = Json { encodeDefaults = true }
+        assertEquals(updated, storage.decodeFromString<FlowGraph>(storage.encodeToString(updated)).upgradeLaunchSearches())
         assertEquals(open.id, old.upgradeLaunchSearches().nodes.filterIsInstance<ScreenMLNode>().single().id)
         for (other in listOf(input.copy(label = "Submit form"), input.copy(submitAfterInput = false),
             input.copy(recordedField = field.copy(packageName = "other")), input.copy(recordedField = field.copy(requiresFocus = true)))) {

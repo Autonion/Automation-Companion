@@ -49,33 +49,33 @@ data class FlowEditorColors(
 ) {
     companion object {
         val Dark = FlowEditorColors(
-            canvasBg = Color(0xFF101216),
-            gridLine = Color(0xFF1E2128),
-            nodeBodyBg = Color(0xFF0D0F12),
+            canvasBg = Color(0xFF10131E),
+            gridLine = Color(0xFF343C52),
+            nodeBodyBg = Color(0xFF202538),
             nodeShadow = Color.Black,
             nodeHighlight = Color.White.copy(alpha = 0.08f),
-            nodeBorderBg = Color(0xFF101216),
+            nodeBorderBg = Color(0xFF343C52),
             titleText = Color.White,
             subtitleBgAlpha = 0.1f,
             warningText = Color(0xFFFFB74D),                       // Crisp amber on dark node
             warningPillBg = Color(0xFFE65100).copy(alpha = 0.35f), // Dark orange pill
             warningPillBorder = Color(0xFFFF9800).copy(alpha = 0.5f),
-            accentTeal = Color(0xFF64FFDA),                        // Neon cyan on dark
-            accentTealText = Color(0xFF64FFDA),
-            portBg = Color(0xFF1A1C20),
-            panelBg = Color(0xFF1A1C1E),
+            accentTeal = Color(0xFFC8B7FF),                        // Neon cyan on dark
+            accentTealText = Color(0xFFC8B7FF),
+            portBg = Color(0xFF312F50),
+            panelBg = Color(0xFF181B26),
             panelText = Color.White,
             panelDimText = Color.White.copy(alpha = 0.6f),
             topBarText = Color.White,
-            topBarDimText = Color.White.copy(alpha = 0.25f),
+            topBarDimText = Color(0xFFA9B3CB),
             topBarBadgeBg = Color.White.copy(alpha = 0.1f),
-            connectionIndicatorBg = Color(0xFF64FFDA).copy(alpha = 0.9f),
+            connectionIndicatorBg = Color(0xFFC8B7FF).copy(alpha = 0.9f),
             connectionIndicatorText = Color.Black,
         )
 
         val Light = FlowEditorColors(
-            canvasBg = Color(0xFFF5F6FA),
-            gridLine = Color(0xFFE0E2E8),
+            canvasBg = Color(0xFFF1F4FD),
+            gridLine = Color(0xFFCBD5EB),
             nodeBodyBg = Color.White,
             nodeShadow = Color(0xFF9E9E9E),
             nodeHighlight = Color.White.copy(alpha = 0.5f),
@@ -85,16 +85,16 @@ data class FlowEditorColors(
             warningText = Color(0xFFBF360C),                       // Deep burnt orange (WCAG AAA high contrast on light bg)
             warningPillBg = Color(0xFFFFE0B2),                     // Soft warm peach pill
             warningPillBorder = Color(0xFFFF9800).copy(alpha = 0.6f),
-            accentTeal = Color(0xFF00897B),                        // Rich primary teal (WCAG AAA high contrast on light bg)
-            accentTealText = Color(0xFF00796B),                    // Deep teal for crisp text/borders
+            accentTeal = Color(0xFF6150A8),                        // Rich primary teal (WCAG AAA high contrast on light bg)
+            accentTealText = Color(0xFF6150A8),                    // Deep teal for crisp text/borders
             portBg = Color(0xFFE8EAED),
-            panelBg = Color(0xFFF0F1F5),
+            panelBg = Color(0xFFF8FAFF),
             panelText = Color(0xFF1A1C1E),
             panelDimText = Color(0xFF1A1C1E).copy(alpha = 0.5f),
             topBarText = Color(0xFF1A1C1E),
             topBarDimText = Color(0xFF1A1C1E).copy(alpha = 0.3f),
             topBarBadgeBg = Color.Black.copy(alpha = 0.07f),
-            connectionIndicatorBg = Color(0xFF00897B).copy(alpha = 0.9f),
+            connectionIndicatorBg = Color(0xFF6150A8).copy(alpha = 0.9f),
             connectionIndicatorText = Color.White,
         )
     }
@@ -162,7 +162,7 @@ object NodeColors {
 
     // ── Edge & port colors ──
     val EdgeDefault     = Color(0xFF94A3B8)
-    val EdgeActive      = Color(0xFF64FFDA)
+    val EdgeActive      = Color(0xFFC8B7FF)
     val EdgeFailure     = Color(0xFFF87171)
 
     val PortOutput      = Color(0xFF4ADE80)
