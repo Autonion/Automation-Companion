@@ -227,7 +227,7 @@ class AutomationService : AccessibilityService() {
                 ensureActive()
                 currentLoop++
                 if (!infiniteLoop && currentLoop >= loopCount) {
-                    stopPlayback()
+                    stopPlayback(completed = true)
                     // Send Intent to OverlayService to update UI
                     val intent = Intent(OverlayService.ACTION_STOP)
                     LocalBroadcastManager.getInstance(this@AutomationService).sendBroadcast(intent)
@@ -239,7 +239,7 @@ class AutomationService : AccessibilityService() {
         broadcastPlaybackState(true)
     }
 
-    private fun stopPlayback() {
+    private fun stopPlayback(completed: Boolean = false) {
         // Service interrupts, teardown and the overlay's echoed Stop can all arrive while idle.
         val job = playbackJob ?: return
         playbackJob = null
@@ -251,7 +251,7 @@ class AutomationService : AccessibilityService() {
             "Completed $currentLoop loop(s)",
             "AutomationService"
         )
-        broadcastPlaybackState(false)
+        broadcastPlaybackState(false, completed)
     }
 
     private suspend fun executeActions() {
@@ -265,12 +265,15 @@ class AutomationService : AccessibilityService() {
             "AutomationService"
         )
 
-        // Iterate over the list manually or use standard loop to avoid ambiguity if any
+        var step = 0
         for (i in actions.indices) {
             val action = actions[i]
             currentCoroutineContext().ensureActive()
             if (!action.isEnabled) continue
 
+            LocalBroadcastManager.getInstance(this).sendBroadcast(Intent(OverlayService.ACTION_PROGRESS)
+                .putExtra(OverlayService.EXTRA_CURRENT_LOOP, currentLoop + 1)
+                .putExtra(OverlayService.EXTRA_CURRENT_STEP, ++step))
             if (action.delayBefore > 0) delay(action.delayBefore)
             // A fold can happen during the delay, before the overlay has received its new layout.
             if (action.screen != null && action.screen != GestureScreen.current(this)) {
@@ -352,7 +355,7 @@ class AutomationService : AccessibilityService() {
         }
 
         // Use the action duration for long click (minimum 100ms)
-        val strokeDuration = if (duration < 100) 500 else duration
+        val strokeDuration = (if (duration < 100) 500 else duration).coerceAtMost(GestureDescription.getMaxGestureDuration())
 
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(clickPath, 0, strokeDuration))
@@ -398,10 +401,11 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    private fun broadcastPlaybackState(isPlaying: Boolean) {
+    private fun broadcastPlaybackState(isPlaying: Boolean, completed: Boolean = false) {
         val intent = Intent(
             if (isPlaying) "PLAYBACK_STARTED" else "PLAYBACK_STOPPED"
         )
+        intent.putExtra(OverlayService.EXTRA_FINISHED, completed)
         LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
     }
 

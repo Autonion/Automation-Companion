@@ -912,7 +912,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
         if (!isChoice) saveFlow()
     }
 
-    fun launchOverlayForNode(node: FlowNode) {
+    fun launchOverlayForNode(node: FlowNode, taskId: Int? = null) {
         val app = getApplication<Application>()
         
         when (node) {
@@ -922,6 +922,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
                 intent.action = "com.autonion.ACTION_START_OVERLAY"
                 intent.putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_MODE, true)
                 intent.putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_NODE_ID, node.id)
+                taskId?.let { intent.putExtra(FlowOverlayContract.EXTRA_EDITOR_TASK, it) }
                 if (node.recordedActionsJson.isNotEmpty()) {
                     intent.putExtra("EXTRA_FLOW_GESTURE_JSON", node.recordedActionsJson)
                 } else {

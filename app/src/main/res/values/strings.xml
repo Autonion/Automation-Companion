@@ -14,6 +14,8 @@
     <string name="restart">Restart</string>
     <string name="add">Add</string>
     <string name="back">Back</string>
+    <string name="done_adding_markers">Done adding markers</string>
+    <string name="gesture_done">Done</string>
     <string name="clear_all">Clear All</string>
     <string name="close">Close</string>
     <string name="save_preset">Save Preset</string>

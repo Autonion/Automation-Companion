@@ -314,7 +314,7 @@ fun FlowEditorScreen(
                 node = selected, onUpdateNode = viewModel::updateNode,
                 onDeleteNode = { viewModel.deleteNode(selected.id) },
                 onLaunchOverlay = {
-                    if (android.provider.Settings.canDrawOverlays(context)) viewModel.launchOverlayForNode(it)
+                    if (android.provider.Settings.canDrawOverlays(context)) viewModel.launchOverlayForNode(it, activity?.taskId)
                     else showOverlayDisclosure = true
                 },
                 onAddRecovery = if (graph.missKey(selected) == null || graph.recoveryOptions(selected) != null) { action, attempts ->

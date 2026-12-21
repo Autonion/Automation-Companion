@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="controlPanel" />
+    <item type="id" name="ivDragHandle" />
+    <item type="id" name="btnMinimizeOverlay" />
+    <item type="id" name="toolScroll" />
+    <item type="id" name="btnPlay" />
+    <item type="id" name="btnStop" />
+    <item type="id" name="btnAdd" />
+    <item type="id" name="btnToggleLayout" />
+    <item type="id" name="btnToggleGestures" />
+    <item type="id" name="btnToggleInput" />
+    <item type="id" name="btnClear" />
+    <item type="id" name="btnAddClick" />
+    <item type="id" name="btnAddLongClick" />
+    <item type="id" name="btnAddSwipe" />
+    <item type="id" name="btnBack" />
+    <item type="id" name="layoutLoopCount" />
+    <item type="id" name="btnSave" />
+    <item type="id" name="btnClose" />
+    <item type="id" name="btnMinimizedOverlay" />
+    <item type="id" name="btnUndoMarker" />
+    <item type="id" name="btnRecorderMore" />
+    <item type="id" name="etActionDuration" />
+    <item type="id" name="etDelayMin" />
+    <item type="id" name="etDelaySec" />
+    <item type="id" name="etDelayMs" />
+    <item type="id" name="btnCancel" />
+    <item type="id" name="btnConfirm" />
+    <item type="id" name="etLoopCount" />
+    <item type="id" name="cbInfinite" />
+    <item type="id" name="recorderCloseSheet" />
+    <item type="id" name="recorderStep" />
+    <item type="id" name="recorderLoop" />
+    <item type="id" name="recorderMinus" />
+    <item type="id" name="recorderPlus" />
+    <item type="id" name="recorderPadDone" />
+    <item type="id" name="recorderPadDelete" />
+    <item type="id" name="recorderProgress" />
+</resources>

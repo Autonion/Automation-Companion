@@ -79,7 +79,7 @@ internal class RecorderNodePickerActivity : ComponentActivity() {
                         TextButton(onClick = cancel) { Text("Cancel selection") }
                         NodeConfigPanel(node = draft, onUpdateNode = editor::updateNode, onDeleteNode = cancel,
                             onLaunchOverlay = { node ->
-                                if (Settings.canDrawOverlays(this@RecorderNodePickerActivity)) editor.launchOverlayForNode(node)
+                                if (Settings.canDrawOverlays(this@RecorderNodePickerActivity)) editor.launchOverlayForNode(node, taskId)
                                 else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
                             }, onDone = { editor.finishRecordedChoice(true) })
                     }

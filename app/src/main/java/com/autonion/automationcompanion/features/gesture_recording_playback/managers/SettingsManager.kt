@@ -27,9 +27,10 @@ object SettingsManager {
     }
 
     fun isCompactMode(context: Context): Boolean {
-        // Default to false (Full Mode) as per current behavior
         return getPrefs(context).getBoolean(KEY_COMPACT_MODE, false)
     }
+
+    fun needsLabelHint(context: Context) = !getPrefs(context).contains(KEY_COMPACT_MODE)
 
     private const val KEY_SHOW_PREVIOUS_GESTURES = "show_previous_gestures"
 
@@ -38,7 +39,6 @@ object SettingsManager {
     }
 
     fun isShowPreviousGestures(context: Context): Boolean {
-        // Default to false — only show current gesture being edited
-        return getPrefs(context).getBoolean(KEY_SHOW_PREVIOUS_GESTURES, false)
+        return getPrefs(context).getBoolean(KEY_SHOW_PREVIOUS_GESTURES, true)
     }
 }
