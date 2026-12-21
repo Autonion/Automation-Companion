@@ -181,8 +181,20 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                                 error = "Cancelled. Your request is still here."
                             }) { Text("Cancel request") }
                         } else if (question != null) {
-                            Text(requireNotNull(question).question)
-                            OutlinedTextField(answer, { answer = it; error = "" }, singleLine = true,
+                            val current = requireNotNull(question)
+                            Text(current.question, style = MaterialTheme.typography.titleMedium)
+                            if (current.repeatCount) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    val unlimited = answer.equals("Until stopped", true)
+                                    OutlinedTextField(if (unlimited) "" else answer, { answer = it; error = "" },
+                                        Modifier.weight(1f), singleLine = true, label = { Text("Count") })
+                                    FilterChip(selected = unlimited, onClick = {
+                                        answer = if (unlimited) "" else "Until stopped"
+                                        error = ""
+                                    }, label = { Text("Until stopped") })
+                                }
+                            } else OutlinedTextField(answer, { answer = it; error = "" }, singleLine = true,
                                 label = { Text("Your answer") })
                             Text("This answer is handled on this device.")
                         } else if (error.isNotEmpty()) {
@@ -203,9 +215,9 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                             val numeric = step.action == GuideAction.WAIT || step.action == GuideAction.REPEAT
                             if (numeric || step.value.isNotEmpty() || step.action == GuideAction.INPUT_TEXT) {
                                 OutlinedTextField(
-                                    value = if (numeric) step.amount.toString() else step.value,
+                                    value = if (numeric) step.amount.takeIf { it >= 0 }?.toString().orEmpty() else step.value,
                                     onValueChange = { value ->
-                                        val updated = if (numeric) step.copy(amount = value.toIntOrNull() ?: 0) else step.copy(value = value)
+                                        val updated = if (numeric) step.copy(amount = value.toIntOrNull() ?: -1) else step.copy(value = value)
                                         steps = steps.toMutableList().apply { set(index, updated) }
                                     },
                                     label = { Text(when (step.action) {
@@ -250,7 +262,11 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                     Text(if (messageOptions.draftOnly) "I’ll help you choose the chat and enter a draft. The flow will stop before Send."
                         else "I’ll help you choose the chat, message field and Send button.")
                     OutlinedTextField(messageText, { messageText = it }, label = { Text(activity.getString(R.string.flow_recorder_message_to_enter)) })
-                    if (!messageOptions.draftOnly) OutlinedTextField(repeats, { repeats = it }, label = { Text(activity.getString(R.string.flow_recorder_number_of_sends_0_runs_until)) }, singleLine = true)
+                    if (!messageOptions.draftOnly) {
+                        OutlinedTextField(repeats, { repeats = it }, label = { Text(activity.getString(R.string.flow_recorder_number_of_sends_0_runs_until)) }, singleLine = true)
+                        if (count == null || count == 0) FilterChip(selected = count == 0,
+                            onClick = { repeats = if (count == 0) "" else "0" }, label = { Text("Until stopped") })
+                    }
                     if (count != 1) OutlinedTextField(interval, { interval = it },
                         label = { Text(activity.getString(R.string.flow_recorder_pause_between_messages_seconds)) }, singleLine = true)
                     if (count != 1) Text("The interval includes time spent entering the message. Slow apps may take longer.")

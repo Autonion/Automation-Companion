@@ -165,12 +165,10 @@ class RecorderAssistantTest {
 
     @Test fun partialPlansCannotDropAQueryOrTurnASwipeIntoATap() = runBlocking {
         val guide = RecorderAssistant { _, _ -> """{"app":"YouTube","targets":["Search"],"supported":true}""" }
-        for ((request, needed) in listOf(
-            "Open YouTube Shorts and swipe to the next short every 5 seconds" to "Gesture"
-        )) {
-            val result = runCatching { guide.interpret(request, "YouTube") }.exceptionOrNull()
-            assertTrue(request, result?.message?.contains(needed) == true)
-        }
+        val request = "Open YouTube Shorts and swipe to the next short every 5 seconds"
+        val question = runCatching { guide.interpret(request, "YouTube") }.exceptionOrNull() as OpeningQuestion
+        assertEquals(listOf(GuideStep(GuideAction.TAP, "Shorts"), GuideStep(GuideAction.REPEAT, amount = 3),
+            GuideStep(GuideAction.WAIT, amount = 5), GuideStep(GuideAction.SWIPE, "up")), question.answer("3").steps)
         assertEquals(listOf(GuideStep(GuideAction.SWIPE, "down")),
             guide.interpret("Open YouTube, then scroll down", "YouTube").steps)
         for (request in listOf("Open YouTube and search for acoustic guitar lessons", "In YouTube look up acoustic guitar lessons")) {

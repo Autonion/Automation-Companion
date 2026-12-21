@@ -362,6 +362,12 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
 
     suspend fun interpret(description: String, namedApp: String? = null): RecorderRequest {
         require(description.isNotBlank() && description.length <= 2000) { "Describe your flow in 1–2000 characters." }
+        return RecurringActions.interpret(description, namedApp) { action ->
+            interpretOnce(action, namedApp, singlePass = true)
+        } ?: interpretOnce(description, namedApp)
+    }
+
+    private suspend fun interpretOnce(description: String, namedApp: String?, singlePass: Boolean = false): RecorderRequest {
         RecorderOpenings.review(description, namedApp)?.let { return it.checkInstructions(description) }
         // A reference to this screen without a recording cannot establish an app identity.
         // Do not let the model propose a plausible but unrelated app for a follow-up.
@@ -372,14 +378,14 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                 throw IllegalArgumentException("Which app should I use? Include its name or reply in the open recorder.")
             }
         }
-        val request = propose(description, namedApp).checkInstructions(description)
+        val request = propose(description, namedApp, singlePass).checkInstructions(description)
         val instructions = description.replace(quotedText, " literal ")
         if (request.intent == "search" && Regex("""(?i)\b(?:and|then|me|i['’]ll)\s+(?:let me\s+)?(?:open|pick|choose|select)\b""")
                 .containsMatchIn(instructions)) return request.copy(intent = "select")
         return request
     }
 
-    private suspend fun propose(description: String, namedApp: String?): RecorderRequest {
+    private suspend fun propose(description: String, namedApp: String?, singlePass: Boolean): RecorderRequest {
         // These operations have graph nodes but no general assisted-authoring step.
         // Detect action clauses, ignoring text the user wants to enter and quoted UI labels.
         val actions = description.trim().replace(quotedText, " literal ")
@@ -412,7 +418,8 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
                For transferring a result use QUERY, READ_TEXT, OPEN_APP, INPUT_VALUE. Use QUERY_VALUE instead of INPUT_VALUE when searching.
                Keep all requested controls, including Home, Start, and Pause. A tab alone does not start a timer.
                Never use swipes for line breaks. Do not invent a delay if the user did not request one.
-               Never invent text or substitute an example for a live value. If this cannot express the request, set supported false.""".trimIndent(),
+               Never invent text or substitute an example for a live value. If this cannot express the request, set supported false.""".trimIndent() +
+                if (singlePass) "\nDescribe one pass only. Do not add REPEAT. For a named control, return its label in targets. Use QUERY only for explicit search terms." else "",
             description)
         // Smaller models sometimes reduce a quoted send request to just the app launch.
         val message = messageInstructions(description, namedApp)
@@ -465,7 +472,9 @@ internal class RecorderAssistant(private val reply: suspend (String, String) -> 
         }
         if (answer.steps.isNotEmpty() || answer.intent == "plan") {
             require(!wantsGesture || answer.steps.any { it.action == GuideAction.SWIPE || it.action == GuideAction.SCROLL_TO_END }) { "The Gesture step is missing. Try specifying a direction." }
-            val steps = answer.steps.dropWhile { it.action == GuideAction.OPEN_APP && it.value.equals(answer.app, true) }
+            // Schedule and count come from the user's words, never from a proposed loop.
+            val steps = answer.steps.filterNot { singlePass && it.action == GuideAction.REPEAT }
+                .dropWhile { it.action == GuideAction.OPEN_APP && it.value.equals(answer.app, true) }
             return answer.copy(steps = steps, targets = emptyList()).checkedPlan()
         }
         require(!wantsGesture) { "The model omitted the Gesture step. Ask for a swipe direction and review the plan." }

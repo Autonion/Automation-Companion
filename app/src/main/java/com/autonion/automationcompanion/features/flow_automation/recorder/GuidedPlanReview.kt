@@ -389,13 +389,8 @@ internal class GuidedPlanReview(
                 LaunchAppNode(label = step.description, appPackageName = target, awaitRecordedWindow = true,
                     returnSource = source, returnValueKey = key.takeIf { source != null })
             }
-            GuideAction.SCROLL_TO_END -> GestureNode(label = step.description, gestureType = GestureType.SWIPE,
-                recordedSwipe = RecordedSwipe(pkg(), "up", untilEnd = true), timeoutMs = 120_000L)
-            GuideAction.SWIPE -> GestureNode(label = step.description, gestureType = GestureType.SWIPE,
-                recordedSwipe = RecordedSwipe(pkg(), step.value))
-            GuideAction.WAIT -> DelayNode(label = step.description, delayMs = step.amount * 1000L,
-                timeoutMs = step.amount * 1000L + 5000L)
-            GuideAction.REPEAT -> RepeatNode(label = step.description, repeatCount = step.amount)
+            GuideAction.SCROLL_TO_END, GuideAction.SWIPE, GuideAction.WAIT, GuideAction.REPEAT ->
+                step.toGestureOrTimingNode(pkg())
             GuideAction.READ_CLIPBOARD -> ClipboardNode(label = step.description, contextKey = key, requireCurrentText = true)
             GuideAction.WRITE_CLIPBOARD -> ClipboardNode(label = "Write clipboard", operation = ClipboardOperation.WRITE,
                 contextKey = key, inputSource = if (step.value.isEmpty()) InputSource.FromContext(key) else InputSource.Static(step.value),
@@ -417,4 +412,15 @@ internal class GuidedPlanReview(
         if (result is NodeResult.Failure) error(result.reason)
         check(result == NodeResult.Success) { "The step did not complete." }
     }
+}
+
+internal fun GuideStep.toGestureOrTimingNode(packageName: String): FlowNode = when (action) {
+    GuideAction.SCROLL_TO_END -> GestureNode(label = description, gestureType = GestureType.SWIPE,
+        recordedSwipe = RecordedSwipe(packageName, "up", untilEnd = true), timeoutMs = 120_000L)
+    GuideAction.SWIPE -> GestureNode(label = description, gestureType = GestureType.SWIPE,
+        recordedSwipe = RecordedSwipe(packageName, value))
+    GuideAction.WAIT -> DelayNode(label = description, delayMs = amount * 1000L,
+        timeoutMs = amount * 1000L + 5000L)
+    GuideAction.REPEAT -> RepeatNode(label = description, repeatCount = amount)
+    else -> error("Expected a gesture, delay or repeat")
 }

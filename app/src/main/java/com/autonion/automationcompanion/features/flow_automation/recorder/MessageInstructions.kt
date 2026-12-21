@@ -10,7 +10,8 @@ internal data class MessageInstructions(
     val explicitMessage: Boolean
 )
 
-private val numberWords = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+internal val numberWords = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 internal fun numberText(value: String): String = numberWords.indexOf(value.lowercase()).let {
     if (it < 0) value else it.toString()
 }

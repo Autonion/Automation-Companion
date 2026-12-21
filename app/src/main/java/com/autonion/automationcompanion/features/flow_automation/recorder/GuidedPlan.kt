@@ -27,8 +27,16 @@ internal data class GuideStep(val action: GuideAction, val value: String = "", v
         GuideAction.INPUT_VALUE -> "Enter the text read earlier"
         GuideAction.INPUT_CLIPBOARD -> "Paste the clipboard"
         GuideAction.SWIPE -> "Swipe $value"
-        GuideAction.WAIT -> "Wait $amount seconds"
-        GuideAction.REPEAT -> if (amount == 0) "Repeat the remaining steps until stopped" else "Repeat the remaining steps $amount times"
+        GuideAction.WAIT -> when (amount) {
+            1 -> "Wait 1 second"
+            in 2..3600 -> "Wait $amount seconds"
+            else -> "Enter a wait of 1–3600 seconds"
+        }
+        GuideAction.REPEAT -> when (amount) {
+            0 -> "Repeat the remaining steps until stopped"
+            1 -> "Run the remaining steps once"
+            else -> if (amount > 1) "Repeat the remaining steps $amount times" else "Enter a repeat count"
+        }
         GuideAction.READ_CLIPBOARD -> "Read the clipboard into this flow"
         GuideAction.WRITE_CLIPBOARD -> if (value.isEmpty()) "Copy the text read earlier to the clipboard" else "Copy “$value” to the clipboard"
     }
@@ -45,7 +53,9 @@ internal fun RecorderRequest.checkedPlan(): RecorderRequest {
             GuideAction.SWIPE -> require(step.value in setOf("up", "down", "left", "right")) { "Choose a swipe direction." }
             GuideAction.WAIT -> require(step.amount in 1..3600) { "Choose a wait of 1–3600 seconds." }
             GuideAction.REPEAT -> {
-                require(!loop && index < steps.lastIndex && step.amount >= 0) { "Choose one repeat with steps after it." }
+                require(!loop) { "Which actions should repeat together? Use one repeat for the group." }
+                require(index < steps.lastIndex) { "What should repeat? Move Repeat before the actions you want to repeat." }
+                require(step.amount >= 0) { "Choose a repeat count or select Until stopped." }
                 loop = true
             }
             GuideAction.READ_TEXT, GuideAction.READ_FIRST_LINE, GuideAction.READ_CLIPBOARD -> {
@@ -96,11 +106,10 @@ internal fun RecorderRequest.checkInstructions(prompt: String): RecorderRequest 
         GuideAction.APPEND_VALUE -> require(mentions("below|after|append")) { "Where should I append the text?" }
         GuideAction.PICK_RESULT -> require(mentions("choose|pick|select|page title")) { "Which result should I open?" }
         GuideAction.SCROLL_TO_END -> require(mentions("scroll") && mentions("bottom|end") && !actions.hasProhibition("scroll")) { "Where should I stop scrolling?" }
-        GuideAction.SWIPE -> require(mentions("swipe|scroll|flick|drag") && !actions.hasProhibition("swipe|scroll")) {
+        GuideAction.SWIPE -> require(mentions("swipe|swiping|scroll|scrolling|flick|drag|next (?:short|reel|video)") && !actions.hasProhibition("swipe|scroll")) {
             "The suggested plan added an unrequested swipe. Review the actions or choose a step manually."
         }
-        GuideAction.REPEAT -> require(mentions("times|twice|every|repeat|loop|until") &&
-            (step.amount > 0 || mentions("forever|indefinitely|until stopped|until I stop"))) {
+        GuideAction.REPEAT -> require(RecurringActions.explicitLimit(actions) == step.amount) {
             "How many times should the steps repeat?"
         }
         GuideAction.WAIT -> require(mentions("wait|delay|seconds?|pause|apart")) { "The suggested plan added an unrequested wait. Review the actions or choose a step manually." }

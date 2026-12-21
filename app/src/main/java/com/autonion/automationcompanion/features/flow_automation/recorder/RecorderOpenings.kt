@@ -7,6 +7,7 @@ import java.time.temporal.TemporalAdjusters
 /** A short answer belongs to the current question. It is never submitted as a new command. */
 internal class OpeningQuestion(
     val question: String,
+    val repeatCount: Boolean = false,
     private val resolve: (String) -> RecorderRequest
 ) : IllegalArgumentException(question) {
     fun answer(text: String): RecorderRequest {
@@ -39,7 +40,7 @@ internal object RecorderOpenings {
         fun match(pattern: String) = Regex(pattern).matchEntire(text)
         fun has(pattern: String) = Regex("""\b(?:$pattern)\b""").containsMatchIn(text)
         fun ask(question: String, resolve: (String) -> RecorderRequest): Nothing =
-            throw OpeningQuestion(question, resolve)
+            throw OpeningQuestion(question, resolve = resolve)
         fun open(app: String, vararg labels: String, note: String = "") =
             RecorderRequest(app, labels.toList(), true, reviewNote = note)
         fun search(app: String, words: String, intent: String = "search", rule: ResultRule = ResultRule.ANY, note: String = "") =
