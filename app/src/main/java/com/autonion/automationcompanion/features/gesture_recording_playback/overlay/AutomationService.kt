@@ -29,15 +29,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 class AutomationService : AccessibilityService() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var isPlaying = false
+    private var playbackJob: Job? = null
+    private val isPlaying get() = playbackJob != null
     private var loopCount = 1
     private var currentLoop = 0
     private var infiniteLoop = false
@@ -214,15 +216,15 @@ class AutomationService : AccessibilityService() {
             "AutomationService"
         )
 
-        isPlaying = true
         currentLoop = 0
-        scope.launch {
+        playbackJob = scope.launch {
             // Add initial delay to allow overlay window to settle after mode switch
             delay(500)
 
             while (isPlaying && (infiniteLoop || currentLoop < loopCount)) {
                 Log.d("AutomationService", "Loop $currentLoop started")
                 executeActions()
+                ensureActive()
                 currentLoop++
                 if (!infiniteLoop && currentLoop >= loopCount) {
                     stopPlayback()
@@ -238,7 +240,10 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun stopPlayback() {
-        isPlaying = false
+        // Service interrupts, teardown and the overlay's echoed Stop can all arrive while idle.
+        val job = playbackJob ?: return
+        playbackJob = null
+        job.cancel()
         Log.d("AutomationService", "Playback stopped")
         DebugLogger.info(
             this, LogCategory.GESTURE_RECORDING,
@@ -246,7 +251,6 @@ class AutomationService : AccessibilityService() {
             "Completed $currentLoop loop(s)",
             "AutomationService"
         )
-        scope.coroutineContext.cancelChildren()
         broadcastPlaybackState(false)
     }
 
@@ -264,7 +268,7 @@ class AutomationService : AccessibilityService() {
         // Iterate over the list manually or use standard loop to avoid ambiguity if any
         for (i in actions.indices) {
             val action = actions[i]
-            if (!isPlaying) break
+            currentCoroutineContext().ensureActive()
             if (!action.isEnabled) continue
 
             if (action.delayBefore > 0) delay(action.delayBefore)
@@ -406,6 +410,7 @@ class AutomationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(playbackReceiver)
         super.onDestroy()
         stopPlayback()
         scope.cancel()

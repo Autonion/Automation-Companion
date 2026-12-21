@@ -156,13 +156,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     @Synchronized fun start() {
         if (isStarted) return
         if (!isFeatureEnabled()) {
+            // Accessibility can reconnect repeatedly while sync is off. No user action occurred.
             Log.d(TAG, "Feature disabled by user. Not starting.")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Cross-device manager not started",
-                "Feature disabled by user.",
-                TAG
-            )
             return
         }
 
