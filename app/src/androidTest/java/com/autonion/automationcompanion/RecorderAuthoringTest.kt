@@ -554,7 +554,7 @@ class RecorderAuthoringTest {
             if (!clicked) {
                 val save = controls.firstOrNull { it.text?.toString().equals("Save", true) ||
                     it.contentDescription?.toString().equals("Save", true) }
-                if (save != null && controls.none { it.text?.toString() == "Flow assistant" }) {
+                if (save != null && controls.none { it.text?.toString() == "Trace" }) {
                     clicked = generateSequence(save) { it.parent }.firstOrNull { it.isEnabled && it.isClickable }
                         ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
                 }
@@ -747,6 +747,7 @@ class RecorderAuthoringTest {
                     tree.any { it.text?.toString() == "Until found or stopped" }
             }
             if (mode == InferenceMode.SERVER_LLM) press("Until found or stopped") else {
+                press("Set a limit")
                 enterReply("3")
                 press("Apply")
             }
@@ -760,7 +761,7 @@ class RecorderAuthoringTest {
             check(graph.nodes.filterIsInstance<ScreenMLNode>().single().recordedSelector?.packageName == inst.context.packageName)
             check(graph.nodes.filterIsInstance<GestureNode>().single().recordedSwipe?.direction == "down")
             check(nodes().any { it.packageName == inst.context.packageName && it.text?.toString() == "Taps 0" })
-            press("Stop")
+            press("Stop and review recording")
             evidence("TRACE $mode setup, model, draft, minimize, formats, save, retry graph, zero taps passed")
         }
         fun ask() = sheet("In Recorder fixture, I’d like to go to Bookmarks.") { editor ->
@@ -867,7 +868,7 @@ class RecorderAuthoringTest {
             val node = repo.draft(id)!!.nodes.last() as ScreenMLNode
             check(node.recordedSelector == target.control?.selector && node.recordedSelector?.packageName == inst.context.packageName)
             check(RecorderModel.selected(context) == initial)
-            press("Stop")
+            press("Stop and review recording")
             evidence("final graph retained target and limit 7, default unchanged")
             assertTrue("Action classification failed for $missed", missed.isEmpty())
         }
@@ -1109,7 +1110,7 @@ class RecorderAuthoringTest {
             } finally { start.recycle() }
             evidence("Idle Trace changed rendered pixels while the recorder waited for input")
             press("Show assistant controls")
-            press("Stop")
+            press("Stop and review recording")
         }
     }
 
@@ -1386,10 +1387,10 @@ class RecorderAuthoringTest {
             }
             assertNull(repo.draft(id))
             assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
-            press("Stop")
+            press("Stop and review recording")
             press("Keep recording")
             await("Lost the unapproved step") { nodes().any { it.text?.toString() == "Review start" } }
-            press("Stop")
+            press("Stop and review recording")
             press("Return to Flow Builder")
         }
     }
@@ -1485,6 +1486,11 @@ class RecorderAuthoringTest {
             press("I’ll open it · Save step")
             expectNextStepActions(withCondition = true)
             assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
+            val shot = ui.takeScreenshot()
+            java.io.File(context.cacheDir, "phase-d-trace.png").outputStream().use {
+                shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            shot.recycle()
             evidence("First saved step offers Add next step, Add condition and Finish")
 
             // The next point must inspect the new screen, without reusing the previous selector.
@@ -1594,11 +1600,11 @@ class RecorderAuthoringTest {
                 assertEquals(steps.last().id, extended.incomingSteps(added.id).single().fromNodeId)
                 assertEquals(recovery.id, extended.failureEdge(steps.last().id)?.toNodeId)
                 assertTrue(nodes().any { it.text?.toString() == "Taps 0" })
-                press("Stop")
+                press("Stop and review recording")
                 return@demoEditor
             }
             if (replay) {
-                press("Stop")
+                press("Stop and review recording")
                 val saved = repo.save(requireNotNull(repo.draft(id)).also { check(it.id == id && !repo.exists(id)) })
                 val screen = if (folding) -81 else -80
                 try {
@@ -1665,7 +1671,7 @@ class RecorderAuthoringTest {
             }
             press("Undo step")
             await("Undo must restore an empty Start") { repo.draft(id)?.nodes?.size == 1 && repo.draft(id)?.findStartNode()?.appPackageName == null }
-            press("Stop")
+            press("Stop and review recording")
         }
     }
 
@@ -1732,7 +1738,7 @@ class RecorderAuthoringTest {
             assertEquals(TargetWatch.Mode.FIRST, actions.last().watch?.mode)
             assertFalse(graph.findStartNode()!!.confirmOpenScreen)
             assertEquals(actions.first().id, graph.incomingSteps(actions.last().id).single().fromNodeId)
-            press("Stop")
+            press("Stop and review recording")
         }
     }
 
@@ -2188,6 +2194,7 @@ class RecorderAuthoringTest {
                 replyToRecorder("save only")
                 replyToRecorder("If image is missing, swipe down for every 3 seconds")
                 await("No retry question") { nodes().any { it.text?.contains("How many times") == true } }
+                press("Set a limit")
                 enterReply("twice")
                 for (action in listOf("Cancel", "Use for this recording")) {
                     press("Switch assistant")
@@ -2266,6 +2273,7 @@ class RecorderAuthoringTest {
                 }
             }
             checkShortcut()
+            press("Set a limit")
             enterReply("0")
             press("Apply")
             await("Missing retry error") { nodes().any { it.text?.startsWith("Enter a positive number") == true } }
@@ -2283,6 +2291,7 @@ class RecorderAuthoringTest {
             }
             enterReply(prompt)
             press("Reply")
+            press("Set a limit")
             enterReply("three times")
             press("Apply")
             press("Review flow")
@@ -2336,7 +2345,7 @@ class RecorderAuthoringTest {
                     // Trace outlines only the corners, leaving the middle of each edge clear.
                     val offset = minOf(rect.width() / 4, (15 * context.resources.displayMetrics.density).toInt())
                     val pixel = shot.getPixel(rect.left + offset, y)
-                    val stroke = com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.mint
+                    val stroke = com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.palette(context).accent
                     kotlin.math.abs(android.graphics.Color.red(pixel) - android.graphics.Color.red(stroke)) < 12 &&
                         kotlin.math.abs(android.graphics.Color.green(pixel) - android.graphics.Color.green(stroke)) < 12 &&
                         kotlin.math.abs(android.graphics.Color.blue(pixel) - android.graphics.Color.blue(stroke)) < 12

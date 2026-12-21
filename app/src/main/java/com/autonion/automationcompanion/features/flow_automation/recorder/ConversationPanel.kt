@@ -83,13 +83,14 @@ internal class ConversationPanel(
     }
     val more = textButton("") { toggle() }.apply {
         contentDescription = "More"
-        setTextColor(RecorderViews.muted)
+        setTextColor(RecorderViews.palette(context).sub)
         setPadding(px(13), 0, px(13), 0)
     }
     val showingTools get() = open
     val hasDraft get() = draft.isNotBlank()
     val undoButton = ImageButton(context, null, android.R.attr.borderlessButtonStyle).apply {
         setImageResource(R.drawable.flow_undo)
+        setColorFilter(RecorderViews.palette(context).sub)
         contentDescription = "Undo"
         minimumWidth = px(48)
         minimumHeight = px(48)
@@ -99,6 +100,12 @@ internal class ConversationPanel(
     val stopButton = textButton("Stop", stop).apply {
         stopStyle()
         contentDescription = "Stop and review recording"
+    }
+
+    fun refreshColors() {
+        undoButton.setColorFilter(RecorderViews.palette(context).sub)
+        stopButton.stopStyle()
+        updateMore()
     }
 
     fun resetHeader() {
@@ -128,8 +135,9 @@ internal class ConversationPanel(
 
     private fun updateMore() {
         more.contentDescription = if (open) "Less" else "More"
-        more.text = if (open) "Back" else ""
-        more.setCompoundDrawablesRelativeWithIntrinsicBounds(if (open) 0 else R.drawable.flow_more, 0, 0, 0)
+        more.text = ""
+        more.setCompoundDrawablesRelativeWithIntrinsicBounds(if (open) R.drawable.ic_close else R.drawable.flow_more, 0, 0, 0)
+        more.compoundDrawablesRelative[0]?.mutate()?.setTint(RecorderViews.palette(context).sub)
     }
 
     fun startSwitch() {
@@ -177,13 +185,18 @@ internal class ConversationPanel(
 
     /** Keep the same callbacks for compact and expanded views, including the recorder's version checks. */
     fun arrange(panel: LinearLayout, primary: Button?, canUndo: Boolean, prompt: String,
-                secondary: List<Button> = emptyList(), icon: Int? = null, showTools: () -> Unit) {
+                secondary: List<Button> = emptyList(), icon: Int? = null, paired: Button? = null, showTools: () -> Unit) {
         val extras = (0 until panel.childCount).map(panel::getChildAt)
-            .filter { it is Button && it !== primary && it !in secondary }
+            .filter { it is Button && it !== primary && it !== paired && it !in secondary }
         extras.forEach(panel::removeView)
         primary?.actionStyle(primary = true)
-        if (icon != null) primary?.endIcon(icon)
+        if (icon != null && paired == null) primary?.endIcon(icon)
         secondary.forEach { it.toolStyle() }
+        if (paired != null && primary != null && paired !== primary) {
+            panel.removeView(paired)
+            panel.removeView(primary)
+            pairActions(panel, paired, primary)
+        }
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setAddStatesFromChildren(true)
@@ -242,6 +255,23 @@ internal class ConversationPanel(
         extras.forEach { panel.addView(it) }
         undoButton.visibility = if (canUndo) View.VISIBLE else View.GONE
         hideTools(panel, (start until panel.childCount).map(panel::getChildAt))
+    }
+
+    fun pairActions(panel: LinearLayout, left: Button, right: Button) {
+        val pair = LinearLayout(context)
+        left.actionStyle()
+        right.actionStyle(primary = true)
+        val stack = context.resources.configuration.fontScale >= 1.35f ||
+            context.resources.configuration.screenWidthDp < 316
+        pair.orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (stack) {
+            pair.addView(left, left.rowParams())
+            pair.addView(right, right.rowParams())
+        } else {
+            pair.addView(left, LinearLayout.LayoutParams(0, -1, .42f))
+            pair.addView(right, LinearLayout.LayoutParams(0, -1, .58f).apply { marginStart = left.px(8) })
+        }
+        panel.addView(pair, pair.rowParams())
     }
 
     private fun hideTools(panel: LinearLayout, tools: List<View>) {

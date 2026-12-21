@@ -37,12 +37,12 @@ internal suspend fun pickScreenPoint(context: Context, wm: WindowManager): Point
                 setPadding(px(10), 0, px(4), 0)
                 addView(TextView(context).apply {
                     text = "Point to a target"
-                    setTextColor(RecorderViews.ink)
+                    setTextColor(RecorderViews.palette(context).ink)
                     textSize = 15f
                 })
                 addView(TextView(context).apply {
                     text = "This won’t tap the app."
-                    setTextColor(RecorderViews.muted)
+                    setTextColor(RecorderViews.palette(context).sub)
                     textSize = 12f
                 })
             }, LinearLayout.LayoutParams(0, -2, 1f))

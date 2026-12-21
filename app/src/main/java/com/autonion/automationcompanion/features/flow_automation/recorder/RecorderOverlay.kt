@@ -1,6 +1,8 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import android.accessibilityservice.AccessibilityService
+import com.autonion.automationcompanion.core.ui.watchOverlayFold
+import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.RecorderLayout
 import android.content.Intent
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderViews.actionBackground
@@ -98,6 +100,7 @@ internal class RecorderOverlay(
         var description = ""
         var limit = ""
         var pickingLimit = false
+        var enteringCount = false
         var direction: MissingSwipeDirection? = null
         var retryReview = false
         var request: BranchDescription? = null
@@ -183,6 +186,8 @@ internal class RecorderOverlay(
     private var manuallyPlaced = false
     private var savedBounds: Rect? = null
     private var highlight: View? = null
+    private var highlightLabel: TextView? = null
+    private var fold = Rect()
     private var highlightAction: (() -> Unit)? = null
     private var scrollCheck: Job? = null
     private var refreshOnReturn = false
@@ -297,15 +302,15 @@ internal class RecorderOverlay(
         }
     }
     private val cue = TextView(service).apply {
-        setTextColor(RecorderViews.ink)
+        setTextColor(RecorderViews.palette(service).ink)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        textSize = 14f
+        textSize = 15f
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
     private val subCue = TextView(service).apply {
         textSize = 13f
-        setTextColor(RecorderViews.muted)
+        setTextColor(RecorderViews.palette(service).sub)
         setPadding(0, dp(3), 0, 0)
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -321,6 +326,7 @@ internal class RecorderOverlay(
     }
     private val retrySearch = ImageButton(service, null, android.R.attr.borderlessButtonStyle).apply {
         setImageResource(R.drawable.ic_restart)
+        setColorFilter(RecorderViews.palette(service).blue)
         contentDescription = "Retry search"
         tooltipText = "Search this screen again"
         setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -331,22 +337,42 @@ internal class RecorderOverlay(
         addView(orb, dp(56), dp(56))
         addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         conversation?.let {
-            addView(it.undoButton, dp(48), dp(48))
             addView(retrySearch, dp(48), dp(48))
-            addView(it.more)
-            addView(it.stopButton)
+            addView(it.undoButton, dp(48), dp(48))
+            addView(it.more, dp(48), dp(48))
+            addView(it.stopButton, dp(48), dp(48))
         }
     }
-    private val divider = View(service).apply { setBackgroundColor(RecorderViews.divider) }
-    private val dock: LinearLayout = LinearLayout(service).apply {
+    private val divider = View(service).apply { setBackgroundColor(RecorderViews.palette(service).line) }
+    private val dock: LinearLayout = object : LinearLayout(service) {
+        private var night = RecorderViews.palette(service).dark
+        override fun onConfigurationChanged(config: android.content.res.Configuration) {
+            super.onConfigurationChanged(config)
+            post {
+                if (active !== this@RecorderOverlay || !isAttachedToWindow) return@post
+                val colors = RecorderViews.palette(service)
+                if (night != colors.dark) {
+                    night = colors.dark
+                    cue.setTextColor(colors.ink)
+                    subCue.setTextColor(colors.sub)
+                    retrySearch.setColorFilter(colors.blue)
+                    divider.setBackgroundColor(colors.line)
+                    conversation?.refreshColors()
+                    panelSurface = surface()
+                    cueSurface = surface(25)
+                    render()
+                } else sizePanel(resetScroll = false)
+            }
+        }
+    }.apply {
         orientation = LinearLayout.VERTICAL
         clipToOutline = true
         addView(header)
         addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(16); marginEnd = dp(16) })
         addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     }
-    private val panelSurface = dock.surface()
-    private val cueSurface = dock.surface(40)
+    private var panelSurface: android.graphics.drawable.Drawable = dock.surface()
+    private var cueSurface: android.graphics.drawable.Drawable = dock.surface(25)
 
     private fun dp(value: Int) = (service.resources.displayMetrics.density * value).toInt()
 
@@ -360,6 +386,10 @@ internal class RecorderOverlay(
         attachPanel()
         active = this
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        scope.watchOverlayFold(service, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) { hinge ->
+            fold = hinge
+            if (active === this && dock.isAttachedToWindow) sizePanel(resetScroll = false)
+        }
         AccessibilityRouter.register(this)
         render()
     }
@@ -962,17 +992,17 @@ internal class RecorderOverlay(
                     text = title
                     textSize = 14f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(RecorderViews.ink)
+                    setTextColor(RecorderViews.palette(service).ink)
                 })
                 addView(TextView(service).apply {
                     text = description
                     textSize = 12f
-                    setTextColor(RecorderViews.muted)
+                    setTextColor(RecorderViews.palette(service).sub)
                 })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(ImageView(service).apply {
                 setImageResource(R.drawable.flow_scan)
-                setColorFilter(RecorderViews.mint)
+                setColorFilter(RecorderViews.palette(service).mint)
             }, dp(20), dp(20))
         }
         panel.addView(row, row.rowParams().apply { topMargin = dp(3); bottomMargin = dp(9) })
@@ -984,14 +1014,14 @@ internal class RecorderOverlay(
             gravity = Gravity.CENTER_VERTICAL
             background = actionBackground()
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            minimumHeight = dp(66)
+            minimumHeight = dp(57)
             isFocusable = true
             addView(ImageView(service).apply {
                 val image = icon == R.drawable.flow_image
                 background = iconTile(image)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 setImageResource(icon)
-                setColorFilter(if (image) RecorderViews.accent else RecorderViews.mint)
+                setColorFilter(if (image) RecorderViews.palette(service).accent else RecorderViews.palette(service).mint)
             }, dp(36), dp(36))
             addView(LinearLayout(service).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1005,11 +1035,12 @@ internal class RecorderOverlay(
                 addView(TextView(service).apply {
                     text = explanation
                     textSize = 12f
-                    setTextColor(RecorderViews.muted)
+                    setTextColor(RecorderViews.palette(service).sub)
                 })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(ImageView(service).apply {
                 setImageResource(R.drawable.flow_next)
+                setColorFilter(RecorderViews.palette(service).sub)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, dp(16), dp(16))
             setOnClickListener {
@@ -1021,8 +1052,8 @@ internal class RecorderOverlay(
     }
 
     private fun formatOptions(image: () -> Unit, element: () -> Unit) {
-        formatOption("Image Match", "Match a crop by appearance.", R.drawable.flow_image, image)
         formatOption("Screen Understanding", "Use the control’s label or ID.", R.drawable.flow_element, element)
+        formatOption("Image Match", "Match a crop by appearance.", R.drawable.flow_image, image)
     }
 
     private fun drawTargetFormats(choice: FormatChoice) {
@@ -1036,7 +1067,8 @@ internal class RecorderOverlay(
             }
         }, element = {
             formatChoice = null
-            chooseTarget(elementOnly = true, match = choice.match)
+            if (plan != null && choice.match != null && choice.match === plan.proposedControl) render()
+            else chooseTarget(elementOnly = true, match = choice.match)
         })
         button(service.getString(R.string.flow_recorder_cancel)) { formatChoice = null; render() }.toolStyle()
     }
@@ -1576,13 +1608,14 @@ internal class RecorderOverlay(
                 }
             }
         }
+        val review = secondary.firstOrNull { it.text == "Finish and review flow" }
         chat.arrange(panel, primaryAction, undoStep || undoCondition, when {
             request?.askLimit == true -> "Number of taps"
             readyForNext -> "Describe the next step…"
             target == null -> "Describe a step…"
             request == null -> "Or describe the action…"
             else -> "Correct this step…"
-        }, secondary = secondary, icon = when {
+        }, secondary = secondary.filterNot { it === review }, paired = review, icon = when {
             modelWords != null || request?.askLimit == true -> null
             readyForNext && pending == null -> R.drawable.flow_point
             target != null && request != null -> R.drawable.flow_check
@@ -1641,10 +1674,15 @@ internal class RecorderOverlay(
         panel.removeAllViews()
         removeHighlight()
         if (confirmingEnd) {
-            label("Leave this step unfinished?")
+            label("Review your flow?")
             label("Only approved steps will appear in your flow.")
-            button("Keep recording") { confirmingEnd = false; render() }.actionStyle(primary = true)
-            button(service.getString(R.string.flow_recorder_return_to_flow_builder)) { finish() }.toolStyle()
+            val keep = button("Keep recording") { confirmingEnd = false; render() }
+            val review = button(service.getString(R.string.flow_recorder_return_to_flow_builder)) { finish() }
+            if (conversation != null) {
+                panel.removeView(keep)
+                panel.removeView(review)
+                conversation.pairActions(panel, keep, review)
+            }
             sizePanel()
             return
         }
@@ -1921,7 +1959,7 @@ internal class RecorderOverlay(
                     else {
                         if (!choosingRecipient || intermediate) {
                             direct = message == null && !needsField && directTapAllowed(chosen)
-                            if (direct) label("Tap the highlight to save this step, or use the button below.")
+                            if (direct) label("Tap the highlighted control?")
                             selectorActions(chosen, scan)
                         }
                         button(if (needsField) service.getString(R.string.flow_recorder_preview_text_entry) else service.getString(R.string.flow_recorder_ui_element_preview)) { selectorPreview(chosen, scan) }
@@ -2060,11 +2098,25 @@ internal class RecorderOverlay(
                 applyReply(proposal)
             }
         }
+        val pairedSave = saveOnly?.takeIf { primaryAction != null && it !== primaryAction &&
+            !sending && proposal == null && !confirmSave && !complete && !pending &&
+            (plan?.isTapProposal == true || selected != null && previewTap && !needsField) }
+        val changeMatch = if (pairedSave != null && (plan?.canUseImage ?: canCaptureImage)) {
+            val target = plan?.proposedControl ?: selected
+            val change = button("Screen Understanding     ·     Change") {
+                formatChoice = FormatChoice(target)
+                render()
+            }
+            change.toolStyle()
+            panel.removeView(change)
+            panel.addView(change, panel.indexOfChild(primaryAction))
+            change
+        } else null
         ui.arrange(panel, primaryAction, undoCondition || undoStep, when {
             choosingRecipient && recipient.isBlank() -> "Which chat?"
             conditionForTurn != null && complete -> "If it’s missing…"
             else -> "Reply or correct this step…"
-        }, secondary = listOfNotNull(conditionButton?.takeIf { complete && proposal == null && !confirmSave })) {
+        }, paired = pairedSave, secondary = listOfNotNull(changeMatch, conditionButton?.takeIf { complete && proposal == null && !confirmSave })) {
             label("Using ${ui.model.name}")
             button("Switch assistant") { ui.startSwitch() }
             button("What can I say?") { respond("help") }
@@ -2409,7 +2461,9 @@ internal class RecorderOverlay(
                 conversation?.showingTools == true -> "More actions"
                 branchEditor != null -> "Condition"
                 lesson?.routeQuestion == true -> "Review start"
-                else -> service.getString(R.string.flow_recorder_flow_assistant)
+                conversation?.editing == true -> "Correction"
+                lesson != null && lesson.count > 0 && lesson.target == null -> "Step saved"
+                else -> "Trace"
             }
         }
         orb.contentDescription = if (collapsed) service.getString(R.string.flow_recorder_show_assistant_controls)
@@ -2432,19 +2486,32 @@ internal class RecorderOverlay(
             retrySearch.isEnabled = !collapsed && canRescan()
             retrySearch.visibility = if (retrySearch.isEnabled) View.VISIBLE else View.GONE
             // Keep the full touch targets on compact phones, even with undo and retry together.
-            if (!collapsed) cue.visibility = if (retrySearch.isEnabled && controls.undoButton.visibility == View.VISIBLE &&
-                (dock.layoutParams as WindowManager.LayoutParams).width < dp(366)) View.GONE else View.VISIBLE
+            val icons = listOf(retrySearch, controls.undoButton, controls.more, controls.stopButton).count { it.visibility == View.VISIBLE }
+            cue.visibility = if (!collapsed && (dock.layoutParams as WindowManager.LayoutParams).width < dp(130 + icons * 48))
+                View.GONE else View.VISIBLE
         }
     }
 
     private fun sizePanel(resetScroll: Boolean = true) {
         val size = dock.layoutParams as WindowManager.LayoutParams
-        val area = usableDisplay()
-        if (area.isEmpty) return
+        val safe = usableDisplay()
+        if (safe.isEmpty) return
+        val available = RecorderLayout(safe, fold, service.resources.displayMetrics.density).panes
+        val panes = available.filter { it.width() >= dp(280) }.ifEmpty { available }
+        val focus = lesson?.target?.control?.bounds ?: lesson?.target?.text?.bounds ?: plan?.proposedBounds
+            ?: selected?.bounds ?: savedBounds
+        val area = Rect(when {
+            panes.size == 1 -> panes.first()
+            manuallyPlaced -> if (fold.height() > fold.width()) {
+                if (atRight) panes.last() else panes.first()
+            } else if (atTop) panes.first() else panes.last()
+            focus != null && Rect.intersects(panes.last(), focus) -> panes.first()
+            else -> panes.last()
+        })
         val before = WindowManager.LayoutParams().also { it.copyFrom(size) }
         if (area.width() > dp(280) && area.height() > dp(150)) area.inset(dp(12), dp(12))
         val compact = collapsed && welcomed
-        size.width = minOf(dp(when { compact -> 56; collapsed -> 286; else -> 376 }), area.width())
+        size.width = minOf(dp(when { compact -> 56; collapsed -> 296; else -> 394 }), area.width())
         scroll.visibility = if (collapsed) View.GONE else View.VISIBLE
         divider.visibility = if (collapsed) View.GONE else View.VISIBLE
         updateHeader(compact)
@@ -2462,7 +2529,7 @@ internal class RecorderOverlay(
         // the reply row even when the entire review fits between the field and keyboard.
         val availableBody = (area.height() - headerHeight).coerceAtLeast(0)
         val bodyRoom = when {
-            wantsInput -> availableBody
+            wantsInput || panes.size > 1 || area.height() < dp(500) -> minOf(availableBody, dp(460))
             appField && target != null -> {
                 val besideField = maxOf(target.top - area.top, area.bottom - target.bottom) - headerHeight
                 minOf(availableBody, dp(396), besideField.coerceAtLeast(dp(172)))
@@ -2486,8 +2553,16 @@ internal class RecorderOverlay(
             dock.background = null
             placement = placeAssistant(area, size.width, size.height, target, atTop, atRight)
         }
-        atTop = placement.top == area.top
-        atRight = placement.right == area.right
+        if (panes.size == 1) {
+            atTop = placement.top == area.top
+            atRight = placement.right == area.right
+        }
+        if (!manuallyPlaced && !compact) {
+            val centered = Rect(placement)
+            if (panes.size > 1 || safe.width() < dp(500)) centered.offsetTo(area.centerX() - size.width / 2, centered.top)
+            if (panes.size > 1) centered.offsetTo(centered.left, area.centerY() - size.height / 2)
+            if (target == null || !Rect.intersects(centered, target)) placement = centered
+        }
         size.gravity = Gravity.TOP or Gravity.LEFT
         size.x = placement.left
         size.y = placement.top
@@ -2597,6 +2672,7 @@ internal class RecorderOverlay(
             else -> listOf(chooseNativeNode() ?: return)
         }
         editor.request = request
+        editor.enteringCount = false
         editor.pickingLimit = request.needsRetryCount
         editor.limit = request.attempts?.toString().orEmpty()
         editor.options = nodes
@@ -2642,6 +2718,28 @@ internal class RecorderOverlay(
                     label(if (request.action == "SWIPE") "I’ll swipe ${request.argument} $interval and check after each swipe."
                         else "I’ll check again $interval.")
                 }
+                if (request.needsRetryCount && !editor.enteringCount) {
+                    formatOption("Until found or stopped", "Stop as soon as the target appears.", R.drawable.flow_infinity) {
+                        val answered = request.withRetries(null)
+                        editor.request = answered
+                        editor.pickingLimit = false
+                        if (editor.sourceId != null && editor.localRule && !answered.tapWhenFound) work { applyCondition(editor, answered) }
+                        else render()
+                    }
+                    formatOption("Set a limit", "Enter a number of retries.", R.drawable.ic_edit) {
+                        editor.enteringCount = true
+                        render()
+                    }
+                    button("Edit condition") {
+                        editor.request = null
+                        editor.proposed = null
+                        editor.options = emptyList()
+                        editor.pickingLimit = false
+                        editor.writing = true
+                        render()
+                    }.toolStyle()
+                    return
+                }
                 val input = EditText(service).apply {
                     setSingleLine()
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -2662,7 +2760,7 @@ internal class RecorderOverlay(
                 panel.addView(answerRow, answerRow.rowParams())
                 val retryError = label("Enter a positive number or choose unlimited retries.").apply {
                     visibility = View.GONE
-                    setTextColor(RecorderViews.coral)
+                    setTextColor(RecorderViews.palette(service).bad)
                 }
                 input.doAfterTextChanged {
                     if (retryError.visibility == View.VISIBLE) {
@@ -2730,14 +2828,9 @@ internal class RecorderOverlay(
                 input.setOnEditorActionListener { _, action, _ ->
                     action == android.view.inputmethod.EditorInfo.IME_ACTION_SEND && apply.performClick()
                 }
-                back = button(if (request.needsRetryCount) "Edit condition" else service.getString(R.string.flow_recorder_back)) {
-                    if (request.needsRetryCount) {
-                        editor.request = null
-                        editor.proposed = null
-                        editor.options = emptyList()
-                        editor.writing = true
-                    }
-                    editor.pickingLimit = false
+                back = button(if (request.needsRetryCount) "Back to retry options" else service.getString(R.string.flow_recorder_back)) {
+                    editor.enteringCount = false
+                    editor.pickingLimit = request.needsRetryCount
                     keyboard.hideSoftInputFromWindow(input.windowToken, 0)
                     render()
                 }.apply { toolStyle() }
@@ -2800,7 +2893,7 @@ internal class RecorderOverlay(
                 }
                 panel.addView(input)
                 val feedback = label(status).apply {
-                    setTextColor(RecorderViews.coral)
+                    setTextColor(RecorderViews.palette(service).bad)
                     visibility = if (status.isBlank()) View.GONE else View.VISIBLE
                 }
                 input.doAfterTextChanged {
@@ -2884,7 +2977,7 @@ internal class RecorderOverlay(
             val targetName = hint
             panel.addView(CheckBox(service).apply {
                 text = "Remember this control for $targetName on this device"
-                setTextColor(Color.WHITE)
+                setTextColor(RecorderViews.palette(service).ink)
                 isChecked = rememberControl
                 setOnCheckedChangeListener { _, checked -> rememberControl = checked }
             })
@@ -3253,6 +3346,8 @@ internal class RecorderOverlay(
             RecorderScope.allowsDirectTap(control.selector.title)
 
     private fun removeHighlight() {
+        highlightLabel?.let { wm.removeViewImmediate(it) }
+        highlightLabel = null
         highlightAction = null
         highlight?.let { wm.removeViewImmediate(it) }
         highlight = null
@@ -3268,6 +3363,13 @@ internal class RecorderOverlay(
             Rect(area.x, area.y, area.x + area.width, area.y + area.height))
         val enabled = !overlap && job == null && !collapsed && conversation?.editing != true &&
             conversation?.showingTools != true && conversation?.hasDraft != true
+        val label = highlightLabel
+        if (label != null) {
+            val chip = label.layoutParams as WindowManager.LayoutParams
+            val visible = Rect(chip.x, chip.y, chip.x + chip.width, chip.y + chip.height)
+            label.visibility = if (enabled && usableDisplay().contains(visible) && !Rect.intersects(visible, fold) &&
+                !Rect.intersects(visible, Rect(box.x, box.y, box.x + box.width, box.y + box.height))) View.VISIBLE else View.GONE
+        }
         val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val flags = if (enabled) area.flags and flag.inv() else area.flags or flag
         if (flags != area.flags) {
@@ -3307,10 +3409,15 @@ internal class RecorderOverlay(
                     val top = box.y - bounds.top
                     canvas.clipOutRect(left, top, left + box.width, top + box.height)
                 }
-                paint.color = 0x990D1225.toInt()
+                val palette = RecorderViews.palette(service)
+                paint.style = Paint.Style.FILL
+                paint.color = androidx.core.graphics.ColorUtils.setAlphaComponent(palette.accent, 24)
+                canvas.drawRoundRect(1f, 1f, width - 1f, height - 1f, dp(10).toFloat(), dp(10).toFloat(), paint)
+                paint.style = Paint.Style.STROKE
+                paint.color = if (palette.dark) 0x990D1225.toInt() else Color.WHITE
                 paint.strokeWidth = dp(5).toFloat()
                 canvas.drawPath(corners, paint)
-                paint.color = RecorderViews.mint
+                paint.color = RecorderViews.palette(service).accent
                 paint.strokeWidth = dp(3).toFloat()
                 canvas.drawPath(corners, paint)
             }
@@ -3357,6 +3464,38 @@ internal class RecorderOverlay(
         wm.addView(marker, layout)
         highlight = marker
         highlightAction = approve
+        if (approve != null) {
+            val chip = TextView(service).apply {
+                text = "Save and tap"
+                copyStyle(lead = true)
+                textSize = 13f
+                setTextColor(RecorderViews.palette(service).accent)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = surface(12)
+                setOnClickListener { marker.performClick() }
+                visibility = View.INVISIBLE
+            }
+            chip.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val w = chip.measuredWidth
+            val h = chip.measuredHeight
+            val area = usableDisplay()
+            val pos = WindowManager.LayoutParams().apply {
+                copyFrom(layout)
+                width = w
+                height = h
+                flags = flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                x = when {
+                    bounds.left - w - dp(8) >= area.left -> bounds.left - w - dp(8)
+                    bounds.right + w + dp(8) <= area.right -> bounds.right + dp(8)
+                    else -> bounds.centerX() - w / 2
+                }
+                y = if (x + w <= bounds.left || x >= bounds.right) bounds.centerY() - h / 2
+                    else if (bounds.top - h - dp(6) >= area.top) bounds.top - h - dp(6) else bounds.bottom + dp(6)
+            }
+            wm.addView(chip, pos)
+            highlightLabel = chip
+        }
     }
 }
 

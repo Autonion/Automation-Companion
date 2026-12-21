@@ -16,18 +16,23 @@ import android.widget.TextView
 import com.autonion.automationcompanion.R
 import kotlin.math.roundToInt
 
-/** Fixed contrast over arbitrary apps. The service context can inherit a light system theme. */
+import com.autonion.automationcompanion.core.ui.OverlayPalette
+
 internal object RecorderViews {
-    val ink = Color.rgb(247, 246, 255)
-    val muted = Color.rgb(185, 188, 209)
-    val accent = Color.rgb(200, 188, 255)
-    val mint = Color.rgb(128, 236, 223)
-    val coral = Color.rgb(255, 179, 185)
-    val divider = Color.rgb(56, 57, 80)
-    private val edge = Color.rgb(75, 75, 103)
-    private val base = Color.rgb(20, 20, 32)
-    private val tile = Color.rgb(39, 40, 61)
-    private val field = Color.rgb(16, 17, 28)
+    private val day = OverlayPalette(false)
+    private val night = OverlayPalette(true)
+    fun palette(context: android.content.Context): OverlayPalette =
+        if (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES) night else day
+
+    private val View.colors get() = palette(context)
+    private val View.ink get() = colors.ink
+    private val View.muted get() = colors.sub
+    private val View.accent get() = colors.accent
+    private val View.divider get() = colors.line
+    private val View.tile get() = colors.field
+    private val View.field get() = colors.base
+    private val View.edge get() = colors.edge
 
     fun View.px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
 
@@ -38,7 +43,7 @@ internal object RecorderViews {
     }
 
     fun View.surface(radius: Int = 25) = GradientDrawable(
-        GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(34, 34, 55), base, base)
+        GradientDrawable.Orientation.TL_BR, colors.panelColors
     ).apply {
         cornerRadius = px(radius).toFloat()
         setStroke(px(1), edge)
@@ -46,7 +51,7 @@ internal object RecorderViews {
 
     fun TextView.copyStyle(lead: Boolean = false, progress: Boolean = false) {
         textSize = when { progress -> 11f; lead -> 18f; else -> 13f }
-        setTextColor(when { progress -> mint; lead -> ink; else -> muted })
+        setTextColor(when { progress -> colors.mint; lead -> ink; else -> muted })
         typeface = Typeface.create(if (lead || progress) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
         setLineSpacing(0f, 1.09f)
         includeFontPadding = false
@@ -73,19 +78,16 @@ internal object RecorderViews {
         ColorStateList.valueOf(0x36A792FF), shape(15, tile, divider), shape(15, Color.WHITE)
     )
 
-    fun View.iconTile(image: Boolean) = shape(12, if (image) 0xff393459.toInt() else 0xff1f4343.toInt())
+    fun View.iconTile(image: Boolean) = shape(12, if (image) colors.tint else colors.field)
 
-    fun View.previewBackground() = shape(15, 0xff171827.toInt(), divider)
+    fun View.previewBackground() = shape(15, colors.field, divider)
 
     fun Button.stopStyle() {
-        toolStyle(coral)
-        textSize = 12f
-        background = InsetDrawable(RippleDrawable(ColorStateList.valueOf(0x36FFAAAA),
-            shape(18, 0xff392937.toInt()), shape(18, Color.WHITE)), 0, px(8), 0, px(8))
-        setPadding(px(10), 0, px(10), 0)
-        val square = shape(1, coral).apply { setBounds(0, 0, px(8), px(8)) }
+        toolStyle(colors.bad)
+        text = null
+        val square = shape(3, colors.bad).apply { setBounds(0, 0, px(14), px(14)) }
         setCompoundDrawablesRelative(square, null, null, null)
-        compoundDrawablePadding = px(4)
+        setPadding(px(17), 0, px(17), 0)
     }
 
     fun Button.sendStyle() {
@@ -93,21 +95,22 @@ internal object RecorderViews {
         contentDescription = text
         text = null
         background = InsetDrawable(RippleDrawable(ColorStateList.valueOf(0x36A792FF),
-            shape(12, 0xff322e4d.toInt()), shape(12, Color.WHITE)), px(8))
+            shape(16, colors.accent), shape(12, Color.WHITE)), px(8))
         setPadding(px(14), 0, px(14), 0)
         setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.flow_send, 0, 0, 0)
+        compoundDrawablesRelative.firstOrNull()?.mutate()?.setTint(colors.base)
     }
 
     fun Button.actionStyle(primary: Boolean = false) {
-        val foreground = if (primary) Color.rgb(33, 22, 72) else ink
+        val foreground = if (primary) colors.onPrimary else ink
         style(foreground, if (primary) accent else tile, 15)
         if (primary) {
             val fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xffc4b6ff.toInt(), 0xffaaa3ff.toInt())).apply { cornerRadius = px(15).toFloat() }
+                colors.primaryColors).apply { cornerRadius = px(15).toFloat() }
             background = RippleDrawable(ColorStateList.valueOf(0x400E0830), fill, shape(15, Color.WHITE))
         }
         textSize = 14f
-        setPadding(px(16), px(10), px(16), px(10))
+        setPadding(px(11), px(10), px(11), px(10))
     }
 
     fun Button.endIcon(icon: Int) {
