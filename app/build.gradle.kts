@@ -170,6 +170,7 @@ dependencies {
     implementation(libs.androidx.ui) // adjust if you have BOM or catalog entry
     //implementation("androidx.compose.material3:material3:1.4.0")
     implementation(libs.androidx.activity.compose)
+    implementation("androidx.window:window:1.5.0")
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.litert.support.api)
