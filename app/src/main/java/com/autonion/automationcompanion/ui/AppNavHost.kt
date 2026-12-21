@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +44,7 @@ import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val ROUTE_HOME = "home"
+internal const val ROUTE_HOME = "home"
 private const val ROUTE_ONBOARDING = "onboarding"
 
 private const val NAV_ANIM_DURATION = 300
@@ -68,6 +67,7 @@ object AutomationRoutes {
     const val FLOW_BUILDER = "feature/flow_builder"
     const val SEMANTIC_AUTOMATION = "feature/semantic_automation"
     const val MODEL_MANAGER = "feature/model_manager"
+    const val SETTINGS = "settings"
     const val WHATS_NEW = "settings/whats_new"
 }
 
@@ -182,6 +182,7 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
 
             composable(ROUTE_HOME) {
                 HomeScreen(
+                    onChat = { omniViewModel.expand() },
                     onOpen = { route -> navController.navigate(route) },
                     onConnectAI = {
                         omniViewModel.expand()
@@ -327,6 +328,10 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
             FlowBuilderMainScreen(
                 onBack = { navController.popBackStack() }
             )
+        }
+
+        composable(AutomationRoutes.SETTINGS) {
+            SettingsScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) })
         }
 
         composable("settings/exclusion") {

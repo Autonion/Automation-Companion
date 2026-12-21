@@ -52,7 +52,8 @@ fun GettingStartedCard(
     hasCreatedAutomation: Boolean,
     onConnectAI: () -> Unit,
     onCreateAutomation: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
     val cardBg = if (isDark) CardBg else MaterialTheme.colorScheme.surface
@@ -78,9 +79,7 @@ fun GettingStartedCard(
     )
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+        modifier = modifier.fillMaxWidth(),
         color = cardBg,
         shape = RoundedCornerShape(20.dp),
         border = androidx.compose.foundation.BorderStroke(

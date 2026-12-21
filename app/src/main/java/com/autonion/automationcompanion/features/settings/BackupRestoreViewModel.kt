@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.core.backup.BackupManager
 import com.autonion.automationcompanion.core.backup.BackupManifest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,11 +56,22 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
     private val _uiState = MutableStateFlow(BackupRestoreUiState())
     val uiState: StateFlow<BackupRestoreUiState> = _uiState.asStateFlow()
 
+    private var estimateJob: kotlinx.coroutines.Job? = null
+
     init {
         updateEstimatedSize()
     }
 
     // ─── Feature toggles ────────────────────────────────────────────────
+
+    fun selectAllCategories(selected: Boolean) {
+        _uiState.update {
+            it.copy(gesturePresets = selected, visionPresets = selected, visionImages = selected,
+                mlPresets = selected, flows = selected, flowAssets = selected,
+                systemContextDb = selected, excludedApps = selected)
+        }
+        updateEstimatedSize()
+    }
 
     fun toggleGesturePresets(enabled: Boolean) {
         _uiState.update { it.copy(gesturePresets = enabled) }
@@ -266,10 +278,11 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun updateEstimatedSize() {
-        viewModelScope.launch(Dispatchers.IO) {
+        estimateJob?.cancel()
+        estimateJob = viewModelScope.launch(Dispatchers.IO) {
             val features = buildFeatureList(_uiState.value)
             val size = backupManager.estimateBackupSize(features)
-            _uiState.update { it.copy(estimatedSize = size) }
+            if (isActive) _uiState.update { it.copy(estimatedSize = size) }
         }
     }
 }

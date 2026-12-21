@@ -1,0 +1,112 @@
+package com.autonion.automationcompanion.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.autonion.automationcompanion.BuildConfig
+import com.autonion.automationcompanion.ui.components.*
+import com.autonion.automationcompanion.features.settings.*
+
+@Composable
+internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep the active subpage and the file picker registrations across pane changes.
+    var backupPage by rememberSaveable { mutableStateOf(BackupPage.Export) }
+    val details = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val (email, github) = rememberBugReportActions()
+    val release = remember { WhatsNewRepository.getCurrentRelease() }
+    AdaptivePanels { pane ->
+        val split = pane != HomePane.Whole
+        val close: () -> Unit = { if (selection != null) selection = null else onBack() }
+        if (!split) BackHandler(selection != null, close)
+        if (pane == HomePane.First || (!split && selection == null)) {
+            PanelPage("Settings", onBack) {
+                AppPanel(tinted = true) {
+                    PanelRow(HomeGlyph.Notes, "What’s new", "Version " + release.versionName + "  ·  " +
+                        release.features.size + " updates", { onOpen(AutomationRoutes.WHATS_NEW) })
+                }
+                PanelTitle("Your automations")
+                AppPanel {
+                    PanelRow(HomeGlyph.Shield, "Excluded apps", "Choose where automation pauses", { selection = "excluded" },
+                        selected = split && selection == "excluded")
+                    PanelRow(HomeGlyph.Backup, "Backup & restore", "Save a file or restore your data", { selection = "backup" }, true,
+                        selected = split && selection != "excluded")
+                    PanelRow(HomeGlyph.Profile, "Age & compliance", "Google Play age sharing and approval",
+                        { onOpen("settings/age_compliance") }, true)
+                }
+                PanelTitle("Help & feedback")
+                AppPanel {
+                    PanelRow(HomeGlyph.Mail, "Email the developer", "Report a bug privately", email)
+                    PanelRow(HomeGlyph.Ticket, "Open a GitHub issue", "Public issue tracker", github, true)
+                }
+                Text("Autonion  " + BuildConfig.VERSION_NAME, Modifier.align(Alignment.CenterHorizontally)
+                    .padding(top = 30.dp), fontSize = 13.sp, color = panels.muted)
+            }
+        } else details.SaveableStateProvider(selection ?: "backup") {
+            val back = close.takeUnless { split }
+            if (selection == "excluded") ExclusionContent(back)
+            else BackupContent(back, backupPage, { page ->
+                selection = "backup"
+                backupPage = page
+            })
+        }
+    }
+}
+
+private const val BUG_REPORT_EMAIL = "autonion.automationcompanion@gmail.com"
+private const val GITHUB_ISSUES_URL = "https://github.com/Autonion/Automation-Companion/issues/new?template=bug_report.md"
+
+@Composable
+private fun rememberBugReportActions(): Pair<() -> Unit, () -> Unit> {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+
+    val appVersion = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+    } catch (_: Exception) { "unknown" }
+
+    val emailAction: () -> Unit = {
+        val subject = "[Bug Report] Automation Companion v$appVersion"
+        val body = buildString {
+            appendLine("Describe the bug:")
+            appendLine()
+            appendLine("Steps to reproduce:")
+            appendLine("1. ")
+            appendLine("2. ")
+            appendLine("3. ")
+            appendLine()
+            appendLine("Expected behavior:")
+            appendLine()
+            appendLine("--- Device Info (auto-filled) ---")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("App Version: $appVersion")
+        }
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(BUG_REPORT_EMAIL))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        try {
+            context.startActivity(Intent.createChooser(intent, "Send Bug Report"))
+        } catch (_: Exception) { /* no email client */ }
+    }
+
+    val githubAction: () -> Unit = {
+        uriHandler.openUri(GITHUB_ISSUES_URL)
+    }
+
+    return Pair(emailAction, githubAction)
+}

@@ -5,28 +5,40 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.autonion.automationcompanion.automation.actions.ui.AppPickerActivity
 import com.autonion.automationcompanion.core.settings.ExclusionManager
-import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExclusionListScreen(onBack: () -> Unit) {
+    AuroraBackground { ExclusionContent(onBack) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ExclusionContent(onBack: (() -> Unit)?) {
     val context = LocalContext.current
     val excludedPackages by ExclusionManager.excludedPackages.collectAsState()
     val isStrictMode by ExclusionManager.isStrictMode.collectAsState()
@@ -43,200 +55,63 @@ fun ExclusionListScreen(onBack: () -> Unit) {
         }
     }
 
-    AuroraBackground {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("Excluded Apps", fontWeight = FontWeight.Bold) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent
-                    )
-                )
-            },
-            floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        val intent = Intent(context, AppPickerActivity::class.java)
-                        appPickerLauncher.launch(intent)
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("Exclude App") }
-                )
-            },
-            bottomBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                    tonalElevation = 2.dp
-                ) {
-                    Text(
-                        text = "Use \"Exclude App\" to add apps that should pause automation for privacy and security.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    )
-                }
-            },
-            containerColor = Color.Transparent
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Banking Mode Toggle Card
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isBankingMode)
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                            else
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "\uD83C\uDFE6 Banking Mode",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Switch(
-                                    checked = isBankingMode,
-                                    onCheckedChange = { ExclusionManager.setBankingMode(context, it) }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = if (isBankingMode)
-                                    "ON — Accessibility Service is hidden from all apps. Turn this OFF when you're done banking to restore automation."
-                                else
-                                    "OFF — Turn this ON before opening your banking app. It hides the Accessibility Service so banking apps won't detect it.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
 
-                // Strict Mode Toggle Card
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Strict Security Mode",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                                Switch(
-                                    checked = isStrictMode,
-                                    onCheckedChange = { ExclusionManager.setStrictMode(it) }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Force-disable Automation Service when an excluded app is opened. You will need to re-enable it in Android Settings afterward.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
-                }
-
-                // ─── Excluded Apps Section Header ──────────────────
-                item {
-                    Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                        Text(
-                            text = "Excluded Apps List",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Apps listed here will pause Autonion's Accessibility Service when opened. Tap the button below to add an app.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
+    val choose = { appPickerLauncher.launch(Intent(context, AppPickerActivity::class.java)) }
+    var confirming by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
+        PanelPage("Excluded apps", onBack) {
+            Text("Automation pauses while an excluded app is open.", color = panels.sub,
+                fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 18.dp))
+            AppPanel {
                 if (excludedPackages.isEmpty()) {
-                    item {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    "No apps excluded yet",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "Add banking or sensitive apps here to automatically pause automation when they're in use.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                )
-                            }
-                        }
+                    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        HomeIcon(HomeGlyph.Shield, Modifier.size(44.dp))
+                        Text("No apps excluded", Modifier.padding(vertical = 8.dp), color = panels.ink,
+                            fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text("Choose an app to pause automation while you use it.", color = panels.sub,
+                            textAlign = TextAlign.Center, fontSize = 14.sp)
+                        TextButton(onClick = choose) { Text("Choose apps", color = panels.soft) }
                     }
                 } else {
-                    items(excludedPackages.toList()) { packageName ->
-                        ExcludedAppItem(
-                            packageName = packageName,
-                            onDelete = { ExclusionManager.removePackage(context, packageName) }
-                        )
+                    val count = excludedPackages.size
+                    PanelRow(null, if (count == 1) "1 excluded app" else "$count excluded apps") {
+                        TextButton(onClick = choose) {
+                            Icon(Icons.Default.Add, null, tint = panels.soft)
+                            Text("Add", color = panels.soft)
+                        }
                     }
+                    for (pkg in excludedPackages.sorted()) key(pkg) {
+                        ExcludedAppItem(pkg) { ExclusionManager.removePackage(context, pkg) }
+                    }
+                }
+            }
+            PanelTitle("Additional controls")
+            AppPanel {
+                ServiceOption("Strict security mode", isStrictMode,
+                    "Opening an excluded app turns off Autonion’s Accessibility service. Turn it back on in Android settings to resume.") {
+                    if (it) confirming = true else ExclusionManager.setStrictMode(false)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = panels.edge)
+                ServiceOption("Banking mode", isBankingMode,
+                    "Turn off the Accessibility service for all apps. Turn this mode off before you re-enable the service in Android settings.") {
+                    ExclusionManager.setBankingMode(context, it)
+                }
+            }
+        }
+    }
+    if (confirming) {
+        ModalBottomSheet(onDismissRequest = { confirming = false }, containerColor = panels.sheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HomeIcon(HomeGlyph.Shield, Modifier.size(42.dp))
+                Text("Turn on strict security mode?", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = panels.ink)
+                Text("Each time you open an excluded app, Autonion will turn off its Accessibility service for all apps.", color = panels.sub)
+                Text("You’ll need to turn it back on in Android settings to resume automation.",
+                    fontWeight = FontWeight.SemiBold, color = panels.ink)
+                Row(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton({ confirming = false }, Modifier.weight(1f)) { Text("Cancel", color = panels.soft) }
+                    PanelButton("Turn on", { ExclusionManager.setStrictMode(true); confirming = false }, Modifier.weight(1.3f))
                 }
             }
         }
@@ -244,33 +119,31 @@ fun ExclusionListScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun ExcludedAppItem(packageName: String, onDelete: () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = packageName,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "Remove",
-                    tint = MaterialTheme.colorScheme.error
-                )
-            }
+private fun ServiceOption(label: String, enabled: Boolean, help: String, change: (Boolean) -> Unit) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = panels.ink, fontWeight = FontWeight.Bold)
+            Switch(enabled, change, Modifier.semantics { contentDescription = label })
         }
+        Text(help, fontSize = 14.sp, lineHeight = 20.sp, color = panels.sub)
+    }
+}
+
+@Composable
+fun ExcludedAppItem(packageName: String, onDelete: () -> Unit) {
+    val pm = LocalContext.current.packageManager
+    val info by produceState<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null, packageName) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val app = pm.getApplicationInfo(packageName, 0)
+                app.loadLabel(pm).toString() to app.loadIcon(pm).toBitmap(96, 96).asImageBitmap()
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+        }
+    }
+    val name = info?.first ?: packageName
+    PanelRow(null, name, packageName.takeUnless { it == name }, divider = true, leading = {
+        info?.second?.let { Image(it, null, Modifier.size(36.dp)) } ?: HomeIcon(HomeGlyph.Apps, Modifier.size(36.dp))
+    }) {
+        IconButton(onDelete) { Icon(Icons.Default.RemoveCircleOutline, "Remove $name", tint = panels.soft) }
     }
 }
