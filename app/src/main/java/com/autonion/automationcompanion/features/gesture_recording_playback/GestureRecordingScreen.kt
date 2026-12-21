@@ -17,6 +17,7 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.ui.p
 import com.autonion.automationcompanion.features.gesture_recording_playback.utils.PermissionHelper
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
@@ -40,7 +41,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
             title = "Gesture Recording",
             tips = listOf(
                 "Tap **+ New Preset** to start recording a new gesture sequence",
-                "**Long-press** any action marker to edit its delay, duration, or type",
+                "Tap **Add**, place several markers, then tap **Done**. Hold a marker to edit timing.",
                 "Use the **play button** to replay a recorded gesture preset"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Gesture,
@@ -120,23 +121,25 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     if (showNewDialog) {
         NewPresetDialog(
             existingPresetNames = presetsState.toSet(),
-            onCreate = { newName ->
-                val nameTrim = newName.trim()
-                when {
-                    nameTrim.isEmpty() -> {
-                        Toast.makeText(context, "Preset name is required", Toast.LENGTH_SHORT).show()
-                    }
-                    PresetManager.presetExists(context, nameTrim) -> {
-                        Toast.makeText(context, "A preset with this name already exists", Toast.LENGTH_SHORT).show()
-                    }
-                    else -> {
-                        PresetManager.savePreset(context, nameTrim, emptyList())
+            onCreate = { name ->
+                val created = try {
+                    withContext(Dispatchers.IO) { PresetManager.createPreset(context, name) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                when (created) {
+                    null -> "Couldn’t save the preset. Check available storage and try again."
+                    false -> "A preset with this name already exists"
+                    true -> {
+                        showNewDialog = false
                         onboardingPrefs.hasCreatedFirstAutomation = true
                         coroutineScope.launch { loadPresets(context, presetsState) }
-                        startOverlayIfAllowed(nameTrim)
+                        startOverlayIfAllowed(name)
+                        null
                     }
                 }
-                showNewDialog = false
             },
             onCancel = { showNewDialog = false }
         )
@@ -146,11 +149,18 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
         ConfirmDeleteDialog(
             presetName = presetName,
             onConfirm = {
-                PresetManager.deletePreset(context, presetName)
-                // Stop the overlay service if it's running for this preset
-                context.stopService(AndroidIntent(context, OverlayService::class.java))
-                coroutineScope.launch { loadPresets(context, presetsState) }
                 confirmDeleteFor = null
+                coroutineScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { PresetManager.deletePreset(context, presetName) }
+                        context.stopService(AndroidIntent(context, OverlayService::class.java))
+                        loadPresets(context, presetsState)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Couldn’t delete the preset.", Toast.LENGTH_SHORT).show()
+                    }
+                }
             },
             onCancel = { confirmDeleteFor = null }
         )
@@ -193,14 +203,16 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
 
 /** Helper: load presets into the compose list (runs IO dispatcher) */
 private suspend fun loadPresets(context: Context, stateList: MutableList<String>) {
-    withContext(Dispatchers.IO) {
-        val list = PresetManager.listPresets(context)
-        // switch to main implicitly when updating state in Compose; but to be explicit:
-        withContext(Dispatchers.Main) {
-            stateList.clear()
-            stateList.addAll(list)
-        }
+    val list = try {
+        withContext(Dispatchers.IO) { PresetManager.listPresets(context) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        Toast.makeText(context, "Couldn’t load gesture presets.", Toast.LENGTH_SHORT).show()
+        return
     }
+    stateList.clear()
+    stateList.addAll(list)
 }
 
 

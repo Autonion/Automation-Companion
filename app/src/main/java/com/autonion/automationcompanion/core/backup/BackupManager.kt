@@ -10,7 +10,7 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.features.system_context_automation.timeofday.engine.TimeOfDayReceiver
 import com.autonion.automationcompanion.features.system_context_automation.battery.engine.BatteryServiceManager
 import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
-import com.autonion.automationcompanion.features.gesture_recording_playback.models.Action
+import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
@@ -187,8 +187,11 @@ class BackupManager(private val context: Context) {
             require(manifest.formatVersion in 1..2) { "This backup requires a newer app version" }
             val warnings = manifest.warnings.toMutableList()
             onProgress(25)
+            val gestureNames = mutableMapOf<String, String>()
             val texts = staged.filterKeys(::isPreset).mapValues { (name, file) ->
-                readJson(file).also { validatePreset(name, it) }
+                readJson(file).also { text ->
+                    validatePreset(name, text)?.let { gestureNames[name] = it }
+                }
             }
             val exclusions = staged[EXCLUSIONS]?.let { json.decodeFromString<BackupExclusions>(readJson(it)) }
             val rows = staged[DATABASE]?.let { runBlocking { BackupDatabase.readArchive(context, it) } }
@@ -196,10 +199,14 @@ class BackupManager(private val context: Context) {
             val writes = linkedMapOf<File, File>()
             var skipped = 0
             var imported = 0
+            // Gesture IDs can differ across devices. Preserve existing presets by display name too.
+            val existingGestures by lazy {
+                PresetManager.listPresets(context).toCollection(java.util.TreeSet(String.CASE_INSENSITIVE_ORDER))
+            }
             val accepted = texts.filterKeys { name ->
                 val target = safeFile(context.filesDir, name)
-                val exists = target.exists() || (name.startsWith("presets/") &&
-                    target.parentFile?.listFiles().orEmpty().any { it.name.equals(target.name, ignoreCase = true) })
+                val gestureName = gestureNames[name]
+                val exists = target.exists() || (gestureName != null && !existingGestures.add(gestureName))
                 if (exists) skipped++
                 !exists
             }
@@ -313,9 +320,11 @@ class BackupManager(private val context: Context) {
         return files
     }
 
-    private fun validatePreset(name: String, text: String) {
+    /** Returns the gesture display name for archives whose file ID is independent of the name. */
+    private fun validatePreset(name: String, text: String): String? {
+        BackupImagePaths.collect(text)
         when (name.substringBefore('/')) {
-            "presets" -> json.decodeFromString<List<Action>>(text)
+            "presets" -> return PresetManager.backupName(name.substringAfter('/'), text)
             "vision_presets" -> json.decodeFromString<VisionPreset>(text).also { requireIdentity(name, it.id, it.name) }
             "flows" -> json.decodeFromString<FlowGraph>(text).also { requireIdentity(name, it.id, it.name) }
             "ml_presets" -> {
@@ -333,7 +342,7 @@ class BackupManager(private val context: Context) {
                 requireIdentity(name, preset.id, preset.name)
             }
         }
-        BackupImagePaths.collect(text)
+        return null
     }
 
     private fun requireIdentity(path: String, id: String?, name: String?) {

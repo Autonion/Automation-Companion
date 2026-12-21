@@ -37,6 +37,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Only the suggested filename changes. The flow and its archived display name stay intact. */
+internal fun suggestedFlowArchiveName(name: String): String {
+    val stem = name.map { if (it.isISOControl() || it in "/\\:*?\"<>|") '_' else it }
+        .joinToString("").trim { it.isWhitespace() || it == '.' || it == '_' }
+    return if (stem.isEmpty() || stem.toByteArray().size > 251) "flow.zip" else "$stem.zip"
+}
+
 /**
  * Flow list screen — shows saved flows with edit, run, export, and delete actions.
  * Supports importing flows from external JSON files.
@@ -95,7 +102,7 @@ fun FlowListScreen(
         text = { Text("The archive includes saved text, image crops and any app screenshots stored with this flow. Check for private information before sharing it.") },
         confirmButton = { TextButton(onClick = {
             confirmExport = false
-            exportLauncher.launch("$exportingFlowName.zip")
+            exportLauncher.launch(suggestedFlowArchiveName(exportingFlowName))
         }) { Text("Export") } },
         dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("Cancel") } }
     )

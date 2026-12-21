@@ -32,7 +32,12 @@ import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLN
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
+import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.Action
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
+import com.autonion.automationcompanion.features.visual_trigger.data.VisionRepository
 import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -401,6 +406,59 @@ class BackupCompatibilityTest {
             RectF(800f, 300f, 950f, 450f), "Unselected Lens description", source = "accessibility")),
         textNodes = listOf(CapturedTextNode("Search", 10f, 300f, 700f, 450f),
             CapturedTextNode("Unselected Lens description", 800f, 300f, 950f, 450f))))
+
+    @Test fun gestureNamesSurviveEditingDeletionAndBackupWithoutBecomingPaths() = Fixture().use { f ->
+        val dir = File(f.source.filesDir, "presets").apply { mkdirs() }
+        val legacyFile = File(dir, "Old.json").apply { writeText("[]") }
+        val names = listOf("/", "/x/y", "../outside", "Work/Home", "Work_Home", "a\\b", "测试".repeat(55))
+        val actions = listOf(Action(1, ActionType.WAIT, duration = 345))
+        PresetManager.savePreset(f.source, "Old", actions)
+        assertTrue(legacyFile.readText().startsWith("["))
+        for (name in names) {
+            assertTrue(PresetManager.createPreset(f.source, name))
+            PresetManager.savePreset(f.source, name, actions)
+            assertEquals(actions, PresetManager.loadPreset(f.source, name))
+        }
+        assertFalse(PresetManager.createPreset(f.source, " work/home "))
+        assertFalse(File(f.source.filesDir, "outside.json").exists())
+        assertEquals(names.size + 1, dir.listFiles()!!.size)
+        assertTrue(dir.listFiles()!!.all { it.isFile && (it == legacyFile || it.name.startsWith("gesture-")) })
+
+        val backup = Uri.fromFile(File(f.root, "names.atnbak"))
+        assertTrue(BackupManager(f.source).export(backup, listOf(BackupManifest.FEATURE_GESTURE_PRESETS), null))
+        assertTrue(PresetManager.createPreset(f.target, "WORK/home"))
+        repeat(2) {
+            assertTrue(BackupManager(f.target).import(backup, null) is BackupManager.ImportResult.Success)
+            val actual = PresetManager.listPresets(f.target)
+            val expected = names - "Work/Home" + listOf("Old", "WORK/home")
+            assertEquals(expected.sorted(), actual.sorted())
+            assertTrue(PresetManager.loadPreset(f.target, "WORK/home").isEmpty())
+            for (name in expected - "WORK/home") assertEquals(actions, PresetManager.loadPreset(f.target, name))
+        }
+        PresetManager.deletePreset(f.target, "/x/y")
+        assertFalse(PresetManager.presetExists(f.target, "/x/y"))
+        assertEquals(actions, PresetManager.loadPreset(f.target, "/"))
+    }
+
+    @Test fun otherPresetRepositoriesKeepPathsInDisplayNamesOnly() = Fixture().use { f ->
+        val flows = FlowRepository(f.source)
+        val vision = VisionRepository(f.source)
+        val recognition = PresetRepository(f.source)
+        for (name in listOf("/", "/x/y", "../outside", "Work/Home")) {
+            val graph = flows.save(FlowGraph(name = name))
+            assertEquals(name, flows.load(graph.id)?.name)
+            val image = VisionPreset(name = name)
+            runBlocking {
+                vision.savePreset(image)
+                assertEquals(name, vision.getPreset(image.id)?.name)
+            }
+            val screen = Gson().fromJson(legacy, AutomationPreset::class.java)
+                .copy(id = UUID.randomUUID().toString(), name = name)
+            recognition.savePreset(screen)
+            assertEquals(name, recognition.getPreset(screen.id)?.name)
+        }
+        assertFalse(File(f.source.filesDir, "outside.json").exists())
+    }
 
     @Test fun globalImportPreservesExistingSameNamePresetAsPromisedByUi() = Fixture().use { f ->
         File(f.target.filesDir, "presets").mkdirs()
