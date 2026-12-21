@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion
 
 import android.os.Bundle
+import com.autonion.automationcompanion.features.system_context_automation.location.LocationPermissionFlow
 import com.autonion.automationcompanion.core.age_signals.AgeCheck
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
 import androidx.activity.ComponentActivity
@@ -17,6 +18,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import android.widget.Toast
 
 class MainActivity : ComponentActivity() {
+
+    // The two-pane rule editor shares the same disclosures as the standalone lists.
+    internal val locationPermissions = LocationPermissionFlow(this)
+    internal val namedWifiPermissions = LocationPermissionFlow(this, namedWifi = true)
 
     private lateinit var inAppUpdateManager: InAppUpdateManager
 

@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,16 +12,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
@@ -30,7 +25,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -41,7 +35,7 @@ import com.autonion.automationcompanion.features.screen_understanding_ml.logic.P
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.ExecutionMode
 import com.autonion.automationcompanion.ui.components.PresetPreviewCard
-import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.material.icons.outlined.Info
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
 import androidx.compose.material.icons.filled.PlayCircle
@@ -85,8 +79,7 @@ fun ScreenMLRoute(onBack: () -> Unit) {
                 "The AI identifies **clickable elements** and their coordinates",
                 "Create **multi-step presets** that run automatic UI interactions"
             ),
-            icon = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ViewQuilt,
-            iconColor = androidx.compose.ui.graphics.Color(0xFF448AFF),
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Recognition,
             youtubeLink = YouTubeTutorials.SCREEN_ML,
             onDismiss = { onboardingPrefs.markTipSeen("screen_ml"); showTip = false }
         )
@@ -188,6 +181,7 @@ private fun ScreenMLDashboardContent(
     onView: (AutomationPreset) -> Unit,
     onTest: (String) -> Unit = {}
 ) {
+    val uriHandler = LocalUriHandler.current
     val fabScale = remember { Animatable(0f) }
     val startWalkthrough = LocalStartWalkthrough.current
     val tablet = isTablet()
@@ -218,7 +212,6 @@ private fun ScreenMLDashboardContent(
                         navigationIconContentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     actions = {
-                        val uriHandler = LocalUriHandler.current
                         IconButton(onClick = { uriHandler.openUri(YouTubeTutorials.SCREEN_ML) }) {
                             Icon(Icons.Default.PlayCircle, contentDescription = "Watch Video Tutorial", tint = MaterialTheme.colorScheme.onSurface)
                         }
@@ -229,7 +222,7 @@ private fun ScreenMLDashboardContent(
                 )
             },
             floatingActionButton = {
-                ExtendedFloatingActionButton(
+                if (presets.isNotEmpty()) ExtendedFloatingActionButton(
                     onClick = onAddClick,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = { Text("Add") },
@@ -243,7 +236,9 @@ private fun ScreenMLDashboardContent(
         ) { paddingValues ->
             Box(modifier = Modifier.padding(paddingValues).fillMaxSize()) {
                 if (presets.isEmpty()) {
-                    AgentEmptyState()
+                    FeatureStart(HomeGlyph.Recognition, "Find an element on screen",
+                        "Choose text or a control, then decide what to do when it appears.",
+                        "Add automation", onAddClick) { uriHandler.openUri(YouTubeTutorials.SCREEN_ML) }
                 } else if (tablet) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
@@ -309,75 +304,7 @@ private fun ScreenMLDashboardContent(
 
 // ─── Empty State ────────────────────────────────────────
 
-@Composable
-private fun AgentEmptyState() {
-    val isDark = isSystemInDarkTheme()
-    val infiniteTransition = rememberInfiniteTransition(label = "agentPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f, targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulse"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulseAlpha"
-    )
 
-    Box(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(120.dp)
-                        .scale(pulseScale)
-                        .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha * 0.3f),
-                            CircleShape
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .size(88.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.2f else 0.12f),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ViewQuilt,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.size(24.dp))
-            Text(
-                text = "No agent automations yet",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.size(8.dp))
-            Text(
-                text = "Tap + Add to create a new\nscreen-understanding automation",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isDark) Color.White.copy(alpha = 0.6f)
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
 
 // ─── Preset Card ────────────────────────────────────────
 

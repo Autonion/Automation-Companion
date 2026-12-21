@@ -1,12 +1,7 @@
 package com.autonion.automationcompanion.features.automation_debugger
 
 import android.app.Application
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.automirrored.filled.ViewQuilt
-import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.features.automation_debugger.data.ExecutionLog
@@ -22,7 +17,6 @@ data class CategorySummary(
     val category: String,
     val displayName: String,
     val description: String,
-    val icon: ImageVector,
     val accentColor: Color,
     val logCount: Int = 0,
     val latestLog: ExecutionLog? = null
@@ -34,49 +28,42 @@ val ALL_CATEGORIES = listOf(
         category = LogCategory.GESTURE_RECORDING,
         displayName = "Gesture Recording",
         description = "Record & replay macros",
-        icon = Icons.Default.TouchApp,
         accentColor = AccentPurple
     ),
     CategorySummary(
         category = LogCategory.UI_RECOGNITION_AI,
         displayName = "UI Recognition AI",
         description = "UI detection & OCR",
-        icon = Icons.AutoMirrored.Filled.ViewQuilt,
         accentColor = AccentBlue
     ),
     CategorySummary(
         category = LogCategory.VISUAL_TRIGGER,
-        displayName = "Visual Trigger",
+        displayName = "Visual Triggers",
         description = "Image matching & actions",
-        icon = Icons.Default.Visibility,
         accentColor = AccentGreen
     ),
     CategorySummary(
         category = LogCategory.FLOW_BUILDER,
         displayName = "Flow Builder",
         description = "Visual automation flows",
-        icon = Icons.Default.AccountTree,
         accentColor = AccentPurple
     ),
     CategorySummary(
         category = LogCategory.SYSTEM_CONTEXT,
         displayName = "System Context",
         description = "Location, time & battery",
-        icon = Icons.Default.SettingsSystemDaydream,
         accentColor = AccentBlue
     ),
     CategorySummary(
         category = LogCategory.SEMANTIC_AUTOMATION,
         displayName = "Semantic Automation",
         description = "Context-aware AI automation",
-        icon = Icons.Default.AutoAwesome,
         accentColor = AccentPurple
     ),
     CategorySummary(
         category = LogCategory.CROSS_DEVICE_SYNC,
         displayName = "Cross-Device Sync",
         description = "Multi-device coordination",
-        icon = Icons.Default.Devices,
         accentColor = Color(0xFF3F51B5)
     )
 )

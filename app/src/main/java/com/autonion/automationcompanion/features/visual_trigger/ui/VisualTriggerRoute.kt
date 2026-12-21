@@ -54,8 +54,7 @@ fun VisualTriggerRoute(
                 "Set the **action** to run when the image is detected on screen",
                 "Requires **Accessibility** and **Screen Capture** permissions"
             ),
-            icon = Icons.Default.Screenshot,
-            iconColor = androidx.compose.ui.graphics.Color(0xFF00E676),
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Visual,
             youtubeLink = YouTubeTutorials.VISUAL_TRIGGER,
             onDismiss = { onboardingPrefs.markTipSeen("visual_trigger"); showTip = false }
         )

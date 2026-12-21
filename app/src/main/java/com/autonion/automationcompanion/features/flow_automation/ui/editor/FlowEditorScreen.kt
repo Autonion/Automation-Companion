@@ -542,7 +542,14 @@ fun FlowEditorScreen(
             ) {
                 if (activeRun == null) {
                     if (android.os.Build.VERSION.SDK_INT < 34) {
-                        Text("Assisted recording requires Android 14", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "Assisted recording requires Android 14",
+                            modifier = Modifier
+                                .background(editorColors.panelBg, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            color = editorColors.panelText,
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     } else RecordWithAssistanceButton { replaceId = null; showRecorder = true }
                 }
                 if (activeRun != null && !isExecuting) {

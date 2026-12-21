@@ -6,18 +6,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -68,8 +64,7 @@ fun FlowBuilderMainScreen(
                 "Connect nodes by tapping an **output port** then the target node",
                 "**Long-press** a node for options like duplicate, delete, or configure"
             ),
-            icon = Icons.Default.AccountTree,
-            iconColor = Color(0xFF7C4DFF),
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Flow,
             youtubeLink = YouTubeTutorials.FLOW_BUILDER,
             onDismiss = { onboardingPrefs.markTipSeen("flow_builder"); showTip = false }
         )
@@ -88,13 +83,16 @@ fun FlowBuilderMainScreen(
             FlowListScreen(
                 viewModel = listViewModel,
                 onCreateNew = { navController.navigate("flow_editor/new") },
+                onRecord = { navController.navigate("flow_editor/new?record=true") },
                 onEditFlow = { flowId -> navController.navigate("flow_editor/$flowId") },
                 onRunFlow = { flowId -> startFlowService(context, flowId) },
                 onBack = onBack
             )
         }
 
-        composable("flow_editor/{flowId}") { backStackEntry ->
+        composable("flow_editor/{flowId}?record={record}", arguments = listOf(
+            androidx.navigation.navArgument("record") { type = androidx.navigation.NavType.BoolType; defaultValue = false }
+        )) { backStackEntry ->
             val flowId = backStackEntry.arguments?.getString("flowId") ?: "new"
             val editorViewModel: FlowEditorViewModel = viewModel()
 
@@ -105,6 +103,7 @@ fun FlowBuilderMainScreen(
 
             FlowEditorScreen(
                 viewModel = editorViewModel,
+                initialRecorderPrompt = if (backStackEntry.arguments?.getBoolean("record") == true) "" else null,
                 onBack = { navController.popBackStack() }
             )
         }

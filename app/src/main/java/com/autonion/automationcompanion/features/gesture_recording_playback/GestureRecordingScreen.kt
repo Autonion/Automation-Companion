@@ -5,9 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.widget.Toast
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
@@ -45,8 +43,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
                 "**Long-press** any action marker to edit its delay, duration, or type",
                 "Use the **play button** to replay a recorded gesture preset"
             ),
-            icon = Icons.Default.TouchApp,
-            iconColor = Color(0xFF448AFF),
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Gesture,
             youtubeLink = YouTubeTutorials.GESTURE,
             onDismiss = { onboardingPrefs.markTipSeen("gesture_recording"); showTip = false }
         )

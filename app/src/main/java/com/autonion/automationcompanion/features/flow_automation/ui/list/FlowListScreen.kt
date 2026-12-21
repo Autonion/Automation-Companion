@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -29,18 +28,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.NodeColors
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
-import com.autonion.automationcompanion.ui.components.AuroraBackground
-import com.autonion.automationcompanion.ui.components.ambientPulse
-import com.autonion.automationcompanion.ui.components.rememberAmbientTime
+import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.PlayCircle
 import com.autonion.automationcompanion.ui.components.YouTubeTutorials
@@ -63,6 +58,7 @@ import java.util.Locale
 fun FlowListScreen(
     viewModel: FlowListViewModel,
     onCreateNew: () -> Unit,
+    onRecord: () -> Unit,
     onEditFlow: (String) -> Unit,
     onRunFlow: (String) -> Unit,
     onBack: () -> Unit
@@ -213,18 +209,16 @@ fun FlowListScreen(
                     modifier = Modifier.padding(horizontal = horizontalPad).padding(top = 8.dp)
                 )
                 if (flows.isEmpty()) {
-                    EmptyFlowState(
-                        isDark = isDark,
-                        onCreateNew = {
-                            if (!com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
-                                pendingAction = null
-                                showAccessibilityDisclosure = true
-                            } else {
-                                onCreateNew()
-                            }
-                        },
-                        onImport = { importLauncher.launch(arrayOf("application/json", "application/zip")) }
-                    )
+                    fun start(create: () -> Unit) {
+                        if (com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) create()
+                        else {
+                            pendingAction = null
+                            showAccessibilityDisclosure = true
+                        }
+                    }
+                    FeatureStart(HomeGlyph.Flow, "Build your first flow",
+                        "Connect steps by hand or let Trace guide you through recording.",
+                        "New flow", { start(onCreateNew) }, { start(onRecord) })
                 } else {
                     if (tablet) {
                         LazyVerticalGrid(
@@ -304,104 +298,6 @@ fun FlowListScreen(
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         )
-    }
-}
-
-/**
- * Empty state with glowing pulsing icon — matches GestureRecording & VisualTrigger pattern.
- */
-@Composable
-private fun EmptyFlowState(
-    isDark: Boolean,
-    onCreateNew: () -> Unit,
-    onImport: () -> Unit
-) {
-    val time by rememberAmbientTime(durationMillis = 2800, saverMillis = 1400)
-
-    Box(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // Glowing icon
-            Box(contentAlignment = Alignment.Center) {
-                // Outer glow ring
-                Box(
-                    modifier = Modifier
-                        .size(120.dp)
-                        .graphicsLayer {
-                            val pulse = ambientPulse(time, 1400)
-                            scaleX = 1f + 0.12f * pulse
-                            scaleY = scaleX
-                            alpha = 0.09f + 0.09f * pulse
-                        }
-                        .background(NodeColors.VisualTriggerPurple, CircleShape)
-                )
-                // Inner icon container
-                Box(
-                    modifier = Modifier
-                        .size(88.dp)
-                        .clip(CircleShape)
-                        .background(
-                            NodeColors.VisualTriggerPurple.copy(
-                                alpha = if (isDark) 0.2f else 0.12f
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AccountTree,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = NodeColors.VisualTriggerPurple
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(
-                "No saved flows yet",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "Create your first automation flow\nor import one from a file",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isDark) Color.White.copy(alpha = 0.6f)
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onCreateNew,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NodeColors.VisualTriggerPurple
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Create Flow")
-                }
-                OutlinedButton(
-                    onClick = onImport,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        Icons.Default.FileOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import", color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
     }
 }
 

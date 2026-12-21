@@ -4,7 +4,6 @@ package com.autonion.automationcompanion.features.automation_debugger.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,7 +17,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -29,7 +27,7 @@ import com.autonion.automationcompanion.features.automation_debugger.ALL_CATEGOR
 import com.autonion.automationcompanion.features.automation_debugger.DebuggerViewModel
 import com.autonion.automationcompanion.features.automation_debugger.data.ExecutionLog
 import com.autonion.automationcompanion.features.automation_debugger.data.LogLevel
-import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.DetailBackground
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -40,7 +38,8 @@ import java.util.concurrent.TimeUnit
 fun LogDetailScreen(
     viewModel: DebuggerViewModel,
     category: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    embedded: Boolean = false
 ) {
     val logs by viewModel.logsForCategory.collectAsState()
     val selectedLevel by viewModel.selectedLevel.collectAsState()
@@ -72,7 +71,7 @@ fun LogDetailScreen(
         )
     }
 
-    AuroraBackground {
+    DetailBackground(embedded) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -80,22 +79,7 @@ fun LogDetailScreen(
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (categoryInfo != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .background(
-                                            accentColor.copy(alpha = if (isDark) 0.2f else 0.12f),
-                                            RoundedCornerShape(8.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        categoryInfo.icon,
-                                        contentDescription = null,
-                                        tint = accentColor,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                com.autonion.automationcompanion.ui.components.HomeIcon(categoryInfo.glyph, Modifier.size(30.dp))
                                 Spacer(modifier = Modifier.width(10.dp))
                             }
                             Text(
@@ -107,7 +91,7 @@ fun LogDetailScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        if (!embedded) IconButton(onClick = onBack) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",

@@ -2,6 +2,8 @@
 package com.autonion.automationcompanion.ui.components
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -17,10 +19,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -44,17 +45,15 @@ private val AccentBlue = Color(0xFF448AFF)
  * @param title         Feature name displayed at the top
  * @param tips          List of tip strings. Text wrapped in ** ** is rendered bold + accented.
  * @param icon          Feature icon
- * @param iconColor     Icon container color
  * @param youtubeLink   Optional YouTube tutorial URL
  * @param onDismiss     Called when "Got it" is tapped — caller should mark tip as seen
  * @param onShowWalkthrough  Optional — if provided, shows a "Show me how" button
  */
 @Composable
-fun FeatureTipSheet(
+internal fun FeatureTipSheet(
     title: String,
     tips: List<String>,
-    icon: ImageVector,
-    iconColor: Color,
+    icon: HomeGlyph,
     youtubeLink: String? = null,
     onDismiss: () -> Unit,
     onShowWalkthrough: (() -> Unit)? = null
@@ -93,36 +92,18 @@ fun FeatureTipSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // ── Icon ──
-            val infiniteTransition = rememberInfiniteTransition(label = "tip_icon")
-            val iconScale by infiniteTransition.animateFloat(
-                initialValue = 0.95f,
-                targetValue = 1.05f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "icon_pulse"
-            )
-
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .scale(iconScale)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(iconColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
+            AmbientMotionBox(Modifier.size(64.dp)) {
+                val time by rememberAmbientTime(4000)
+                HomeIcon(icon, Modifier.size(60.dp).align(Alignment.Center).graphicsLayer {
+                    scaleX = .95f + .1f * ambientPulse(time, 2000)
+                    scaleY = scaleX
+                })
             }
 
             Spacer(modifier = Modifier.height(16.dp))

@@ -68,7 +68,6 @@ import com.autonion.automationcompanion.ui.components.ConnectionRequiredOverlay
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
 import com.autonion.automationcompanion.ui.rememberScreenWidthDp
-import kotlinx.coroutines.launch
 import java.util.Date
 
 // ─── Color Palette ────────────────────────────────────────────
@@ -114,8 +113,7 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                 "Both devices must be on the **same WiFi network**",
                 "**Clipboard sync** is automatic once connected!"
             ),
-            icon = androidx.compose.material.icons.Icons.Default.Devices,
-            iconColor = Color(0xFF7C4DFF),
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Devices,
             youtubeLink = YouTubeTutorials.CROSS_DEVICE,
             onDismiss = { onboardingPrefs.markTipSeen("cross_device"); showTip = false },
             onShowWalkthrough = { showTip = false; startWalkthrough("cross_device") }

@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,28 +12,24 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.service.CaptureOverlayService
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionExecutionService
 import com.autonion.automationcompanion.ui.components.PresetPreviewCard
-import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.ui.platform.LocalUriHandler
@@ -133,7 +128,7 @@ fun VisionTriggerScreen(
                 )
             },
             floatingActionButton = {
-                ExtendedFloatingActionButton(
+                if (presets.isNotEmpty()) ExtendedFloatingActionButton(
                     onClick = { showNameDialog = true },
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = { Text("Add") },
@@ -150,7 +145,9 @@ fun VisionTriggerScreen(
                         .padding(padding),
                     contentAlignment = Alignment.Center
                 ) {
-                    GlowingEyeEmptyState(primary, isDark)
+                    FeatureStart(HomeGlyph.Visual, "Choose a visual target",
+                        "Capture an image or part of the screen and choose what happens on a match.",
+                        "Add visual trigger", { showNameDialog = true }) { uriHandler.openUri(YouTubeTutorials.VISUAL_TRIGGER) }
                 }
             } else {
                 val horizontalPad = when (windowWidthSize) {
@@ -345,73 +342,7 @@ fun VisionTriggerScreen(
     }
 }
 
-@Composable
-private fun GlowingEyeEmptyState(primary: Color, isDark: Boolean) {
-    // Pulsing glow animation (matches Gesture Recording pattern)
-    val infiniteTransition = rememberInfiniteTransition(label = "visionPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f, targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulse"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ), label = "pulseAlpha"
-    )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(32.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            // Outer glow ring
-            Box(
-                modifier = Modifier
-                    .size(120.dp)
-                    .scale(pulseScale)
-                    .clip(CircleShape)
-                    .background(primary.copy(alpha = pulseAlpha * 0.3f))
-            )
-            // Inner icon container
-            Box(
-                modifier = Modifier
-                    .size(88.dp)
-                    .clip(CircleShape)
-                    .background(primary.copy(alpha = if (isDark) 0.2f else 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Visibility,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp),
-                    tint = primary
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Text(
-            "No Visual Triggers Yet",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            "Capture a screenshot and mark regions\nto automate. Tap + Add to get started.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (isDark) Color.White.copy(alpha = 0.6f)
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            textAlign = TextAlign.Center
-        )
-    }
-}
 
 @Composable
 fun VisionPresetCard(
