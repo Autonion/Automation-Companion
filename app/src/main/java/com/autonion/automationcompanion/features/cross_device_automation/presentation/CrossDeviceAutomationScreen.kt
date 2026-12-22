@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.cross_device_automation.presentation
 
 import android.text.format.DateFormat
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
@@ -108,8 +111,14 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
         )
     }
 
-    // NOTE: Clipboard sync lifecycle observer has been moved to AppNavHost
-    // so it runs globally across all screens, not just this one.
+    val crossManager = remember { CrossDeviceAutomationManager.getInstance(context) }
+    // Only the settings round trip requested by the clipboard switch can finish
+    // opting in. Dismissing this dialog must not arm a later Accessibility grant.
+    val clipboardSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (crossManager.isFeatureEnabled() && com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
+            crossManager.setClipboardSyncEnabled(true)
+        }
+    }
 
     if (showPermissionDialog) {
         PermissionDisclosureDialog(
@@ -120,14 +129,11 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
             onDismiss = { showPermissionDialog = false },
             onContinue = {
                 showPermissionDialog = false
-                val intent = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                clipboardSettings.launch(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         )
     }
 
-    val crossManager = remember { CrossDeviceAutomationManager.getInstance(context) }
     val deviceFlow = remember(crossManager) { crossManager.deviceRepository.getAllDevices() }
     val devices by deviceFlow.collectAsState(initial = emptyList())
     val hasFullAgentConnection = devices.any {
@@ -145,15 +151,14 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                     onAccessibilityNeeded = { showPermissionDialog = true },
                     onRemote = { showHardwareRemoteSheet = true },
                     onTab = { selectedTab = it })
-                selectedTab == 2 -> Column(Modifier.fillMaxSize()) {
-                    if (isServiceOnlyConnected || !hasAnyConnection) {
-                        Text(if (isServiceOnlyConnected) "Unlock service connected · Unlock flows available"
-                            else "Waiting for a desktop or unlock service to connect…",
+                selectedTab == 2 && hasAnyConnection -> Column(Modifier.fillMaxSize()) {
+                    if (isServiceOnlyConnected) {
+                        Text("Unlock service connected · Unlock flows available",
                             Modifier.padding(12.dp), color = panels.sub, fontSize = 13.sp)
                     }
                     DesktopFlowsTab()
                 }
-                !hasFullAgentConnection -> AgentUnavailable(isServiceOnlyConnected, selectedTab == 3) { selectedTab = it }
+                !hasFullAgentConnection -> AgentUnavailable(isServiceOnlyConnected, DesktopTab.entries[selectedTab]) { selectedTab = it }
                 selectedTab == 1 -> DesktopAutomationScreen()
                 else -> PromptScreen()
             }
@@ -161,26 +166,27 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
     }
     AuroraBackground {
         Workspace(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) { size ->
+            val book = size.first != null && !size.tabletop
             val side = size.desktop || (size.height < 440.dp && size.width > 560.dp && size.first == null)
             val header: @Composable () -> Unit = {
                 PanelHeader("Cross-Device", onBack) {
-                val showLabel = size.desktop || size.width >= 720.dp && size.first == null
-                Row(Modifier.heightIn(min = 48.dp).workspaceSurface()
-                    .clickable(role = Role.Button) { showHardwareRemoteSheet = true }
-                    .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(26.dp),
-                            when {
-                                isHardwareRemoteActive -> "Hardware Remote active"
-                                showLabel -> null
-                                else -> "Hardware Remote"
-                            })
-                        if (isHardwareRemoteActive) Box(Modifier.align(Alignment.TopEnd)
-                            .size(10.dp).background(Color(0xFF35CE92), CircleShape))
+                    val showLabel = size.desktop || size.width >= 720.dp && size.first == null
+                    Row(Modifier.heightIn(min = 48.dp).workspaceSurface()
+                        .clickable(role = Role.Button) { showHardwareRemoteSheet = true }
+                        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(26.dp),
+                                when {
+                                    isHardwareRemoteActive -> "Hardware Remote active"
+                                    showLabel -> null
+                                    else -> "Hardware Remote"
+                                })
+                            if (isHardwareRemoteActive) Box(Modifier.align(Alignment.TopEnd)
+                                .size(10.dp).background(Color(0xFF35CE92), CircleShape))
+                        }
+                        if (showLabel) Text("Hardware Remote", Modifier.padding(start = 8.dp),
+                            fontSize = 14.sp, color = panels.ink, fontWeight = FontWeight.Bold)
                     }
-                    if (showLabel) Text("Hardware Remote", Modifier.padding(start = 8.dp),
-                        fontSize = 14.sp, color = panels.ink, fontWeight = FontWeight.Bold)
-                }
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
@@ -192,7 +198,22 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                 }
             }
             val navigation: @Composable (Boolean) -> Unit = { rail ->
-                DesktopNavigation(selectedTab, rail) { selectedTab = it }
+                if (book && !rail) {
+                    val gap = 6.dp
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                        val start = requireNotNull(size.first)
+                        val end = requireNotNull(size.second)
+                        val leading = if (rtl) size.width - end else start
+                        Box(Modifier.width((leading - gap).coerceAtLeast(0.dp))) {
+                            DesktopNavigation(selectedTab, false, DesktopTab.entries.take(2)) { selectedTab = it }
+                        }
+                        Spacer(Modifier.width(end - start + gap * 2))
+                        Box(Modifier.weight(1f)) {
+                            DesktopNavigation(selectedTab, false, DesktopTab.entries.drop(2)) { selectedTab = it }
+                        }
+                    }
+                } else DesktopNavigation(selectedTab, rail) { selectedTab = it }
             }
             val page: @Composable () -> Unit = {
                 Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
@@ -201,18 +222,38 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            if (size.first != null && (selectedTab >= 2 || selectedTab == 1 && !hasFullAgentConnection)) {
-                size.Panes(main = {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { header(); navigation(true) }
-                }, detail = page)
-            } else Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
                 header()
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (side) Box(Modifier.width(if (size.width >= 1024.dp) 196.dp else 126.dp)
                         .verticalScroll(rememberScrollState())) { navigation(true) }
                     Column(Modifier.weight(1f)) {
                         if (!side) navigation(false)
-                        Box(Modifier.weight(1f)) { page() }
+                        // Keep the tab strip anchored when the content changes from two panes to one.
+                        val singlePage = selectedTab >= 2 || selectedTab == 1 && !hasFullAgentConnection
+                        Box(Modifier.weight(1f)) {
+                            if (size.first == null || !singlePage) page()
+                            else Workspace(Modifier.fillMaxSize()) { body ->
+                                if (body.first == null) page()
+                                else body.Panes(main = {
+                                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                        if (!hasAnyConnection) {
+                                            SetupGuide(DesktopLan.scoped(context), includeExtension = !body.tabletop)
+                                        } else {
+                                            PanelTitle("Connected desktops")
+                                            AppPanel {
+                                                devices.filter { it.isConnected }.forEachIndexed { index, peer ->
+                                                    PanelRow(null, peer.name,
+                                                        if (peer.isServiceOnly) "Unlock service" else "Desktop Agent",
+                                                        divider = index > 0, leading = { WorkspaceIcon(WorkspaceGlyph.Computer) })
+                                                }
+                                            }
+                                            TextButton({ selectedTab = 0 }) { Text("Manage devices", color = panels.soft) }
+                                        }
+                                    }
+                                }, detail = page)
+                            }
+                        }
                     }
                 }
             }
@@ -227,7 +268,9 @@ private enum class DesktopTab(val glyph: WorkspaceGlyph) {
 }
 
 @Composable
-private fun DesktopNavigation(selected: Int, rail: Boolean, choose: (Int) -> Unit) {
+private fun DesktopNavigation(
+    selected: Int, rail: Boolean, tabs: List<DesktopTab> = DesktopTab.entries, choose: (Int) -> Unit
+) {
     val item: @Composable (DesktopTab, Modifier) -> Unit = { tab, modifier ->
         val active = tab.ordinal == selected
         val base = modifier.clip(RoundedCornerShape(14.dp))
@@ -235,11 +278,11 @@ private fun DesktopNavigation(selected: Int, rail: Boolean, choose: (Int) -> Uni
             .selectable(active, role = Role.Tab) { choose(tab.ordinal) }.padding(vertical = 7.dp)
         val title: @Composable () -> Unit = {
             Text(tab.name, color = if (active) panels.ink else panels.sub,
-                fontSize = if (rail) 14.sp else 12.sp, lineHeight = 18.sp,
+                fontSize = if (rail || tabs.size == 2) 14.sp else 12.sp, lineHeight = 18.sp,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
         }
-        if (rail) Row(base.heightIn(min = 42.dp).padding(horizontal = 10.dp),
-            Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        if (rail || tabs.size == 2) Row(base.heightIn(min = 42.dp).padding(horizontal = 8.dp),
+            Arrangement.spacedBy(8.dp, if (rail) Alignment.Start else Alignment.CenterHorizontally), Alignment.CenterVertically) {
             WorkspaceIcon(tab.glyph)
             title()
         } else Column(base, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -250,12 +293,12 @@ private fun DesktopNavigation(selected: Int, rail: Boolean, choose: (Int) -> Uni
         }
     }
     val modifier = Modifier.fillMaxWidth().selectableGroup().workspaceSurface().padding(4.dp)
-    if (rail) Column(modifier) { DesktopTab.entries.forEach { item(it, Modifier.fillMaxWidth()) } }
-    else Row(modifier) { DesktopTab.entries.forEach { item(it, Modifier.weight(1f)) } }
+    if (rail) Column(modifier) { tabs.forEach { item(it, Modifier.fillMaxWidth()) } }
+    else Row(modifier) { tabs.forEach { item(it, Modifier.weight(1f)) } }
 }
 
 @Composable
-private fun AgentUnavailable(serviceOnly: Boolean, ask: Boolean, select: (Int) -> Unit) {
+private fun AgentUnavailable(serviceOnly: Boolean, tab: DesktopTab, select: (Int) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp)) {
         AppPanel(tinted = true) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -264,7 +307,8 @@ private fun AgentUnavailable(serviceOnly: Boolean, ask: Boolean, select: (Int) -
                     fontSize = 21.sp, fontWeight = FontWeight.Bold, color = panels.ink)
                 Text(when {
                     serviceOnly -> "The unlock service is connected. Unlock your PC and open Autonion Agent to use Rules and Ask."
-                    ask -> "Choose a desktop in Devices, then select an AI model in the Agent’s settings."
+                    tab == DesktopTab.Ask -> "Choose a desktop in Devices, then select an AI model in the Agent’s settings."
+                    tab == DesktopTab.Flows -> "Connect to a desktop or its unlock service in Devices to see available flows."
                     else -> "Open Autonion Agent on your PC and choose that desktop in Devices to manage rules."
                 }, color = panels.sub)
                 PanelButton(if (serviceOnly) "Open unlock flows" else "Go to Devices",

@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.window.layout.FoldingFeature
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,24 +30,28 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val details = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val (email, github) = rememberBugReportActions()
     val release = remember { WhatsNewRepository.getCurrentRelease() }
-    AdaptivePanels { pane ->
+    val fold = separatingFold()
+    AdaptivePanels(hinge = fold, hingeGap = 24.dp) { pane ->
         val split = pane != HomePane.Whole
         val close: () -> Unit = { if (selection != null) selection = null else onBack() }
         if (!split) BackHandler(selection != null, close)
         if (pane == HomePane.First || (!split && selection == null)) {
-            PanelPage("Settings", onBack) {
+            val tabletop = pane == HomePane.First && fold?.orientation == FoldingFeature.Orientation.HORIZONTAL
+            val updates: @Composable () -> Unit = {
                 AppPanel(tinted = true) {
                     PanelRow(HomeGlyph.Notes, "What’s new", "Version " + release.versionName + "  ·  " +
                         release.features.size + " updates", { onOpen(AutomationRoutes.WHATS_NEW) })
                 }
-                PanelTitle("Your automations")
+            }
+            val automations: @Composable () -> Unit = {
+                if (!tabletop) PanelTitle("Your automations")
                 AppPanel {
                     PanelRow(HomeGlyph.Shield, "Excluded apps", "Choose where automation pauses", { selection = "excluded" },
-                        selected = split && selection == "excluded")
+                        compact = tabletop, selected = split && selection == "excluded")
                     PanelRow(HomeGlyph.Backup, "Backup & restore", "Save a file or restore your data", { selection = "backup" }, true,
-                        selected = split && selection != "excluded")
+                        compact = tabletop, selected = split && selection != "excluded")
                     PanelRow(HomeGlyph.Profile, "Age & compliance", "Google Play age sharing and approval",
-                        { onOpen("settings/age_compliance") }, true)
+                        { onOpen("settings/age_compliance") }, true, compact = tabletop)
                     if (Build.VERSION.SDK_INT >= 36) {
                         val context = LocalContext.current
                         var live by remember(context) { mutableStateOf(PlaybackPreferences.enabled(context)) }
@@ -60,16 +66,35 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         PanelRow(HomeGlyph.Gesture, "Live playback updates",
                             "Show progress in the status bar on supported phones. Stop stays on screen.",
                             { PlaybackPreferences.setEnabled(context, !live) }, true,
-                            trailing = { Switch(live, { PlaybackPreferences.setEnabled(context, it) }) })
+                            compact = tabletop, trailing = { Switch(live, { PlaybackPreferences.setEnabled(context, it) }) })
                     }
                 }
+            }
+            val feedback: @Composable () -> Unit = {
                 PanelTitle("Help & feedback")
                 AppPanel {
                     PanelRow(HomeGlyph.Mail, "Email the developer", "Report a bug privately", email)
                     PanelRow(HomeGlyph.Ticket, "Open a GitHub issue", "Public issue tracker", github, true)
                 }
+            }
+            PanelPage("Settings", onBack, maxContentWidth = if (tabletop) 1000.dp else 620.dp) {
+                val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                if (tabletop) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (maxWidth >= 660.dp * fontScale) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Column(Modifier.weight(1.1f)) { automations() }
+                                Column(Modifier.weight(1f)) { updates(); feedback() }
+                            }
+                        } else Column { updates(); automations(); feedback() }
+                    }
+                } else {
+                    updates()
+                    automations()
+                    feedback()
+                }
                 Text("Autonion  " + BuildConfig.VERSION_NAME, Modifier.align(Alignment.CenterHorizontally)
-                    .padding(top = 30.dp), fontSize = 13.sp, color = panels.muted)
+                    .padding(top = if (tabletop) 12.dp else 30.dp), fontSize = 13.sp, color = panels.muted)
             }
         } else details.SaveableStateProvider(selection ?: "backup") {
             val back = close.takeUnless { split }

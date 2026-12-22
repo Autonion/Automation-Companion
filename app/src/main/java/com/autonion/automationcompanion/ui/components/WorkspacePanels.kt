@@ -33,9 +33,9 @@ internal data class WorkspaceSize(
 internal fun Workspace(
     modifier: Modifier = Modifier,
     includeFlatFold: Boolean = false,
+    fold: FoldingFeature? = separatingFold(includeFlatFold),
     content: @Composable (WorkspaceSize) -> Unit
 ) {
-    val fold = separatingFold(includeFlatFold)
     var origin by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(modifier.onGloballyPositioned { origin = it.positionInWindow() }) {
         val horizontal = fold?.orientation == FoldingFeature.Orientation.HORIZONTAL
@@ -94,6 +94,37 @@ internal fun Modifier.workspaceSurface(selected: Boolean = false, opaque: Boolea
     val shape = RoundedCornerShape(18.dp)
     return clip(shape).background(if (selected || opaque) panels.sheet else panels.panel)
         .border(1.dp, if (selected) panels.violet else panels.edge, shape)
+}
+
+/** Use the activity's fold bounds in a full-window dialog. A platform-width dialog
+ * has its own origin and otherwise centers its text directly over the crease. */
+@Composable
+internal fun FoldDialog(
+    fold: FoldingFeature,
+    dismiss: () -> Unit,
+    dismissOutside: Boolean,
+    content: @Composable () -> Unit
+) {
+    val configuration = LocalConfiguration.current
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = dismissOutside
+    )) {
+        CompositionLocalProvider(LocalConfiguration provides configuration) {
+            Workspace(Modifier.fillMaxSize().safeDrawingPadding(), fold = fold) { space ->
+                if (dismissOutside) Box(Modifier.fillMaxSize().clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null, onClick = dismiss
+                ))
+                val panel: @Composable () -> Unit = {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Box(Modifier.widthIn(max = 560.dp)) { content() }
+                    }
+                }
+                if (space.first == null) panel()
+                else space.Panes(main = {}, detail = panel)
+            }
+        }
+    }
 }
 
 /** Keep the form and its primary action on the same side of a separating hinge. */

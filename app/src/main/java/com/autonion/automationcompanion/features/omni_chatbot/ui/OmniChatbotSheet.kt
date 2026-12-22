@@ -237,7 +237,9 @@ private fun AnimatedVisibilityScope.ChatOverlay(viewModel: OmniChatbotViewModel,
         val density = LocalDensity.current
         val width = if (vertical) with(density) { hinge.bounds.left.toDp() } else maxWidth
         val height = if (horizontal) with(density) { hinge.bounds.top.toDp() } else maxHeight
-        val keyboard = WindowInsets.ime.getBottom(density) > 0
+        val imeHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val keyboard = imeHeight > 0.dp
+        val belowSheet = (maxHeight - height).coerceAtLeast(0.dp)
         val align = when {
             vertical -> androidx.compose.ui.AbsoluteAlignment.BottomLeft
             horizontal -> Alignment.TopCenter
@@ -245,10 +247,10 @@ private fun AnimatedVisibilityScope.ChatOverlay(viewModel: OmniChatbotViewModel,
         }
         Box(Modifier.align(align).width(width.coerceIn(1.dp, maxWidth))
             .height(height.coerceIn(1.dp, maxHeight))
-            .consumeWindowInsets(PaddingValues(bottom = (maxHeight - height).coerceAtLeast(0.dp)))
+            .consumeWindowInsets(PaddingValues(bottom = belowSheet))
             .imePadding().clipToBounds(), Alignment.BottomCenter) {
             val full = height < 680.dp || keyboard
-            val visible = height - with(density) { WindowInsets.ime.getBottom(density).toDp() }
+            val visible = height - (imeHeight - belowSheet).coerceAtLeast(0.dp)
             Box(Modifier.widthIn(max = 540.dp).fillMaxWidth().fillMaxHeight(if (full) 1f else .88f)
                 .graphicsLayer {
                     // Keep the release position and slide only the remaining distance.
@@ -1272,46 +1274,65 @@ private fun ChatWelcome(
     onModels: () -> Unit, onBrowse: () -> Unit, onFlow: () -> Unit, suggest: (String) -> Unit
 ) {
     val uri = LocalUriHandler.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Box(Modifier.fillMaxWidth().height(if (compact) 56.dp else 100.dp), Alignment.Center) {
-            ContourWave(Modifier.fillMaxSize())
-            Box(Modifier.size(100.dp).background(Brush.radialGradient(listOf(panels.violet.copy(.32f), Color.Transparent))))
-            HomeIcon(HomeGlyph.Chat, Modifier.size(if (compact) 46.dp else 74.dp))
-        }
-        Text(if (canAsk) "What can I help you do?" else "How can I help?", Modifier.padding(horizontal = 16.dp),
-            fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, color = panels.ink)
-        if (!compact) Text(if (canAsk) "Ask about a feature or start a flow." else "Get help or build a flow without a model.",
-            Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = panels.sub, fontSize = 14.sp,
-            textAlign = TextAlign.Center)
-        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (canAsk) {
-                listOf(HomeGlyph.Flow to "Help me build a morning routine",
-                    HomeGlyph.Network to "What can I trigger with Wi-Fi?",
-                    HomeGlyph.Debugger to "How do I troubleshoot a flow?").forEach { (glyph, question) ->
-                    AppPanel { PanelRow(glyph, question, onClick = { suggest(question) }) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tight = maxHeight < 320.dp
+        val paired = tight && maxWidth >= 380.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = if (tight) 4.dp else 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (!tight) {
+                Box(Modifier.fillMaxWidth().height(if (compact) 56.dp else 100.dp), Alignment.Center) {
+                    ContourWave(Modifier.fillMaxSize())
+                    Box(Modifier.size(100.dp).background(Brush.radialGradient(listOf(panels.violet.copy(.32f), Color.Transparent))))
+                    HomeIcon(HomeGlyph.Chat, Modifier.size(if (compact) 46.dp else 74.dp))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onModels),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Spacer(Modifier.size(8.dp).background(if (verified) Color(0xFF41BF9A) else panels.muted, CircleShape))
-                        Text(if (verified) model else "$model · Unverified", Modifier.weight(1f, false).padding(horizontal = 8.dp),
-                            color = panels.ink, fontSize = 13.sp)
-                        Icon(Icons.Default.ExpandMore, "Change assistant", tint = panels.soft)
+                Text(if (canAsk) "What can I help you do?" else "How can I help?", Modifier.padding(horizontal = 16.dp),
+                    fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, color = panels.ink)
+                if (!compact) Text(if (canAsk) "Ask about a feature or start a flow." else "Get help or build a flow without a model.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = panels.sub, fontSize = 14.sp,
+                    textAlign = TextAlign.Center)
+            }
+            Column(Modifier.padding(horizontal = 18.dp).padding(top = if (tight) 0.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp)) {
+                if (canAsk) {
+                    val suggestions = listOf(HomeGlyph.Flow to "Help me build a morning routine",
+                        HomeGlyph.Network to "What can I trigger with Wi-Fi?",
+                        HomeGlyph.Debugger to "How do I troubleshoot a flow?")
+                    suggestions.chunked(if (paired) 3 else 1).forEach { group ->
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
+                            group.forEach { (glyph, question) ->
+                                AppPanel(Modifier.weight(1f).fillMaxHeight()) {
+                                    PanelRow(glyph.takeUnless { paired }, question, compact = tight, onClick = { suggest(question) })
+                                }
+                            }
+                        }
                     }
-                    IconButton({ uri.openUri(YouTubeTutorials.OMNI_CHAT) }) {
-                        Icon(Icons.Default.PlayCircle, "Watch tutorial", tint = panels.soft)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onModels),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.size(8.dp).background(if (verified) Color(0xFF41BF9A) else panels.muted, CircleShape))
+                            Text(if (verified) model else "$model · Unverified", Modifier.weight(1f, false).padding(horizontal = 8.dp),
+                                color = panels.ink, fontSize = 13.sp)
+                            Icon(Icons.Default.ExpandMore, "Change assistant", tint = panels.soft)
+                        }
+                        IconButton({ uri.openUri(YouTubeTutorials.OMNI_CHAT) }) {
+                            Icon(Icons.Default.PlayCircle, "Watch tutorial", tint = panels.soft)
+                        }
                     }
+                } else {
+                    if (paired) {
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                            AppPanel(Modifier.weight(1f)) { PanelRow(HomeGlyph.Book, "Browse FAQs", onClick = onBrowse, compact = true) }
+                            AppPanel(Modifier.weight(1f)) { PanelRow(HomeGlyph.Flow, "Open Flow Builder", onClick = onFlow, compact = true) }
+                        }
+                    } else AppPanel {
+                        PanelRow(HomeGlyph.Book, "Browse FAQs", if (tight) null else "Find answers in the app", onBrowse)
+                        PanelRow(HomeGlyph.Flow, "Open Flow Builder", if (tight) null else "Describe or show a task", onFlow, true)
+                    }
+                    if (!tight) Spacer(Modifier.height(4.dp))
+                    PanelButton("Connect an assistant", onModels, Modifier.fillMaxWidth())
+                    if (!compact || status != null) Text(status ?: "Choose a device, desktop or cloud model.", Modifier.fillMaxWidth(),
+                        color = panels.sub, textAlign = TextAlign.Center, fontSize = 13.sp)
                 }
-            } else {
-                AppPanel {
-                    PanelRow(HomeGlyph.Book, "Browse FAQs", "Find answers in the app", onBrowse)
-                    PanelRow(HomeGlyph.Flow, "Open Flow Builder", "Describe or show a task", onFlow, true)
-                }
-                Spacer(Modifier.height(4.dp))
-                PanelButton("Connect an assistant", onModels, Modifier.fillMaxWidth())
-                if (!compact || status != null) Text(status ?: "Choose a device, desktop or cloud model.", Modifier.fillMaxWidth(),
-                    color = panels.sub, textAlign = TextAlign.Center, fontSize = 13.sp)
             }
         }
     }

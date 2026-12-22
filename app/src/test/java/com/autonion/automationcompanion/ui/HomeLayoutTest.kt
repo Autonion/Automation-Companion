@@ -24,6 +24,18 @@ class HomeLayoutTest {
         assertEquals(listOf(2, 2, 2, 1), rows(1024, 1.5f).map { it.features.size })
     }
 
+    @Test fun bookPanesKeepBothGroupsConsistentAndFadeFromTheTop() {
+        for (width in listOf(290, 422, 600)) {
+            val first = homeRows(width, 1f, HomePane.First, book = true)
+            val second = homeRows(width, 1f, HomePane.Second, book = true)
+            assertEquals(List(3) { CardLayout.Grid }, first.map { it.layout })
+            assertEquals(List(4) { CardLayout.Horizontal }, second.map { it.layout })
+            assertEquals(HomeFeature.entries, (first + second).flatMap { it.features })
+            assertEquals(first.first().fade, second.first().fade)
+            assertEquals(first.last().fade, second.last().fade, .001f)
+        }
+    }
+
     @Test fun everyLayoutPreservesOrderRoutesAndProgressiveFade() {
         val routes = listOf(AutomationRoutes.GESTURE, AutomationRoutes.SCREEN_UNDERSTAND,
             AutomationRoutes.VISUAL_TRIGGER, AutomationRoutes.FLOW_BUILDER, AutomationRoutes.SYSTEM_CONTEXT,

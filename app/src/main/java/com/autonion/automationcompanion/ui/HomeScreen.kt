@@ -1,6 +1,5 @@
 package com.autonion.automationcompanion.ui
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Settings
@@ -15,13 +14,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.heading
@@ -29,23 +28,31 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.FoldingFeature
-import androidx.window.layout.WindowInfoTracker
 import com.autonion.automationcompanion.BuildConfig
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.*
 
 @Composable
 fun HomeScreen(onOpen: (String) -> Unit, onConnectAI: () -> Unit, onChat: () -> Unit) {
-    AdaptivePanels(splitWide = false) { pane -> HomeFeed(pane, onOpen, onConnectAI, onChat) }
+    val fold = separatingFold()
+    AdaptivePanels(splitWide = false, hinge = fold) { pane ->
+        HomeFeed(pane, onOpen, onConnectAI, onChat,
+            book = pane != HomePane.Whole && fold?.orientation == FoldingFeature.Orientation.VERTICAL)
+    }
 }
 
 @Composable
-internal fun AdaptivePanels(splitWide: Boolean = true, content: @Composable (HomePane) -> Unit) {
-    val hinge = separatingFold()
+internal fun AdaptivePanels(
+    splitWide: Boolean = true,
+    hinge: FoldingFeature? = separatingFold(),
+    hingeGap: Dp = 0.dp,
+    content: @Composable (HomePane) -> Unit
+) {
     val safe = WindowInsets.safeDrawing
     val direction = LocalLayoutDirection.current
     AuroraBackground {
@@ -66,8 +73,8 @@ internal fun AdaptivePanels(splitWide: Boolean = true, content: @Composable (Hom
                     }
                 } else content(HomePane.Whole)
             } else {
-                val first = with(density) { start.toDp() }
-                val second = with(density) { (length - end).toDp() }
+                val first = (with(density) { start.toDp() } - hingeGap / 2).coerceAtLeast(0.dp)
+                val second = (with(density) { (length - end).toDp() } - hingeGap / 2).coerceAtLeast(0.dp)
                 if (vertical) {
                     val rtl = direction == LayoutDirection.Rtl
                     Box(Modifier.width(if (rtl) second else first)) { content(HomePane.First) }
@@ -82,28 +89,25 @@ internal fun AdaptivePanels(splitWide: Boolean = true, content: @Composable (Hom
 }
 
 @Composable
-internal fun separatingFold(includeFlatFold: Boolean = false): FoldingFeature? {
-    val activity = LocalActivity.current ?: return null
-    if (LocalInspectionMode.current) return null
-    val updates = remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }
-    val layout by updates.collectAsState(initial = null)
-    return layout?.displayFeatures?.filterIsInstance<FoldingFeature>()?.firstOrNull { it.isSeparating || includeFlatFold }
-}
-
-@Composable
 private fun HomeFeed(
     pane: HomePane,
     onOpen: (String) -> Unit,
     onConnectAI: () -> Unit,
     onChat: () -> Unit,
+    book: Boolean,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val width = maxWidth.coerceAtMost(1200.dp)
         val fontScale = LocalDensity.current.fontScale
-        val rows = remember(width, fontScale, pane) { homeRows(width.value.toInt(), fontScale, pane) }
+        val rows = remember(width, fontScale, pane, book) { homeRows(width.value.toInt(), fontScale, pane, book) }
         val short = maxHeight < 500.dp
-        val large = width >= 600.dp && !short
+        val groupHeight = (maxHeight - 196.dp).coerceIn(470.dp, 570.dp)
+        val tabletop = !book && pane != HomePane.Whole
+        // A square inner display has room for four rows, but not for tablet-height tiles.
+        val denseGrid = pane == HomePane.Whole && width >= 600.dp && maxHeight < 960.dp && rows.size == 4
+        val large = width >= 600.dp && !short && !denseGrid
+        val compactNotices = (pane == HomePane.First || denseGrid) && width >= 308.dp * fontScale.coerceAtLeast(1f)
         val gutter = when {
             width >= 900.dp -> 36.dp
             width >= 390.dp -> 24.dp
@@ -113,22 +117,26 @@ private fun HomeFeed(
         val titleColor = if (isSystemInDarkTheme()) Color(0xFFF4F4FD) else Color(0xFF1D2139)
         val unread = rememberReleaseNotice()
         Column(Modifier.width(width).fillMaxHeight()) {
-            if (pane != HomePane.Second) {
+            if (book || pane != HomePane.Second) {
                 Row(Modifier.fillMaxWidth().padding(start = gutter, end = gutter, top = if (short) 0.dp else 8.dp,
-                    bottom = if (short) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Autonion", Modifier.weight(1f).semantics { heading() }, color = if (isSystemInDarkTheme()) Color(0xFFB4C9E9) else Color(0xFF465485),
+                    bottom = if (short) 0.dp else 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (pane == HomePane.Second) Spacer(Modifier.weight(1f))
+                    else Text("Autonion", Modifier.weight(1f).semantics { heading() }, color = if (isSystemInDarkTheme()) Color(0xFFB4C9E9) else Color(0xFF465485),
                         fontSize = if (width < 340.dp * fontScale) 22.sp else 27.sp, fontWeight = FontWeight.Bold)
-                    IconButton(onClick = onChat) { HomeIcon(HomeGlyph.Chat, Modifier.size(42.dp), "Open Omni-Chat") }
-                    IconButton(onClick = { onOpen(AutomationRoutes.SETTINGS) }) {
-                        Box {
-                            Icon(Icons.Default.Settings, "Settings", tint = panels.ink, modifier = Modifier.size(26.dp))
-                            if (unread) Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(panels.soft, CircleShape))
+                    if (compactNotices) HomeNotices(onOpen, onConnectAI, unread, wide = false, compact = true)
+                    if (!book || pane == HomePane.Second) {
+                        IconButton(onClick = onChat) { HomeIcon(HomeGlyph.Chat, Modifier.size(42.dp), "Open Omni-Chat") }
+                        IconButton(onClick = { onOpen(AutomationRoutes.SETTINGS) }) {
+                            Box {
+                                Icon(Icons.Default.Settings, "Settings", tint = panels.ink, modifier = Modifier.size(26.dp))
+                                if (unread) Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(panels.soft, CircleShape))
+                            }
                         }
                     }
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                if (pane != HomePane.Second) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
+                if (!compactNotices && pane == HomePane.Whole) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
                     Modifier.fillMaxWidth().padding(horizontal = gutter))
                 Column(Modifier.padding(horizontal = gutter)) {
                     StaggeredEntry(1) {
@@ -147,21 +155,32 @@ private fun HomeFeed(
                             )
                         )
                     }
+                    // Three stacked recording tiles face four compact management rows.
+                    // Keep the groups level while allowing wrapped text to grow.
+                    val gap = if (short) 12.dp else if (large) 20.dp else 14.dp
+                    val rowMin = when {
+                        book && !short -> (groupHeight + gap) / rows.size - gap
+                        tabletop && pane == HomePane.First -> ((this@BoxWithConstraints.maxHeight - 128.dp) / rows.size).coerceIn(0.dp, 246.dp)
+                        tabletop -> ((this@BoxWithConstraints.maxHeight - 116.dp) / rows.size - gap).coerceIn(0.dp, 156.dp)
+                        else -> 0.dp
+                    }
                     rows.forEachIndexed { index, row ->
-                        if (index > 0) Spacer(Modifier.height(if (short) 12.dp else if (large) 20.dp else 14.dp))
+                        if (index > 0) Spacer(Modifier.height(gap))
                         StaggeredEntry(index + 2) {
                             Row(
-                                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min),
                                 horizontalArrangement = Arrangement.spacedBy(if (large) 16.dp else 12.dp)
                             ) {
                                 row.features.forEachIndexed { column, tool ->
                                     val position = CardPosition(column, row.features.size, row.fade)
-                                    ToolCard(tool, row.layout, position, large, short, onOpen,
-                                        Modifier.weight(1f).fillMaxHeight())
+                                    ToolCard(tool, row.layout, position, large, short || denseGrid, onOpen,
+                                        Modifier.weight(1f).fillMaxHeight(), book, pane != HomePane.Whole)
                                 }
                             }
                         }
                     }
+                    if (!compactNotices && pane == HomePane.First) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
+                        Modifier.fillMaxWidth().padding(top = 8.dp))
                     if (pane != HomePane.First) HomeFooter()
                     Spacer(Modifier.height(20.dp))
                 }
@@ -176,13 +195,47 @@ private fun HomeNotices(
     onConnectAI: () -> Unit,
     showNews: Boolean,
     wide: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { OnboardingPreferences.getInstance(context) }
     var dismissed by remember { mutableStateOf(prefs.isGettingStartedDismissed) }
     val showChecklist = !dismissed && !prefs.isChecklistComplete()
     if (!showNews && !showChecklist) return
+    var expanded by remember { mutableStateOf(false) }
+    if (compact) {
+        TextButton({
+            if (showNews) onOpen(AutomationRoutes.WHATS_NEW) else expanded = true
+        }) {
+            Text(if (showNews) "What’s new" else "Getting started", color = panels.soft, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = panels.soft)
+        }
+        if (!expanded) return
+    }
+    val checklist: @Composable (Modifier) -> Unit = { card ->
+        GettingStartedCard(
+            isAIConnected = prefs.hasConnectedAI,
+            hasCreatedAutomation = prefs.hasCreatedFirstAutomation,
+            onConnectAI = { expanded = false; onConnectAI() },
+            onCreateAutomation = { expanded = false; onOpen(AutomationRoutes.GESTURE) },
+            onDismiss = {
+                prefs.isGettingStartedDismissed = true
+                dismissed = true
+                expanded = false
+            },
+            modifier = card
+        )
+    }
+    if (compact) {
+        val content: @Composable () -> Unit = {
+            checklist(Modifier.verticalScroll(rememberScrollState()).padding(12.dp))
+        }
+        val fold = separatingFold()
+        if (fold != null) FoldDialog(fold, { expanded = false }, dismissOutside = true, content)
+        else androidx.compose.ui.window.Dialog({ expanded = false }) { content() }
+        return
+    }
     FlowRow(
         modifier = modifier.padding(vertical = 6.dp),
         maxItemsInEachRow = if (wide) 2 else 1,
@@ -196,19 +249,7 @@ private fun HomeNotices(
                 modifier = Modifier.weight(1f)
             )
         }
-        if (showChecklist) {
-            GettingStartedCard(
-                isAIConnected = prefs.hasConnectedAI,
-                hasCreatedAutomation = prefs.hasCreatedFirstAutomation,
-                onConnectAI = onConnectAI,
-                onCreateAutomation = { onOpen(AutomationRoutes.GESTURE) },
-                onDismiss = {
-                    prefs.isGettingStartedDismissed = true
-                    dismissed = true
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
+        if (showChecklist) checklist(Modifier.weight(1f))
     }
 }
 
@@ -220,7 +261,9 @@ private fun ToolCard(
     large: Boolean,
     short: Boolean,
     onOpen: (String) -> Unit,
-    modifier: Modifier
+    modifier: Modifier,
+    book: Boolean,
+    centerContent: Boolean
 ) {
     val dark = isSystemInDarkTheme()
     val title = if (dark) Color(0xFFF4F4FD) else Color(0xFF1D2139)
@@ -242,17 +285,20 @@ private fun ToolCard(
         else -> 48.dp
     }
     val padding = when {
+        book && !short -> 18.dp
         tile || small -> 13.dp
         hero || short || !large -> 14.dp
         else -> 20.dp
     }
-    val chevron = hero || (!large && side && (tool == HomeFeature.Sync || tool == HomeFeature.Flow))
+    val chevron = !book && (hero || (!large && side && (tool == HomeFeature.Sync || tool == HomeFeature.Flow)))
     val titleSize = when {
+        book -> 17
         large -> 18
         small || tile -> 14
         else -> 16
     }
     val bodySize = when {
+        book -> 14
         large -> 15
         small -> 12
         else -> 13
@@ -279,18 +325,19 @@ private fun ToolCard(
                 else -> 4.dp
             }))
             Text(
-                if (large) tool.wideDescription else tool.description,
+                if (large || book) tool.wideDescription else tool.description,
                 color = supporting, fontSize = bodySize.sp,
-                lineHeight = (if (small || tile) 17 else if (large) 22 else 18).sp,
+                lineHeight = (if (small || tile) 17 else if (large) 22 else if (book) 20 else 18).sp,
                 letterSpacing = 0.sp
             )
         }
     }
 
     ContourCard(position, contour, small, { onOpen(tool.route) }, modifier) {
+        val inner = if (centerContent) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
         if (side) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = if (short) 88.dp else if (large) 110.dp else 101.dp)
+                inner.heightIn(min = if (short) 88.dp else if (large) 110.dp else 101.dp)
                     .padding(padding),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -308,7 +355,8 @@ private fun ToolCard(
                 large -> 184.dp
                 else -> 152.dp
             }
-            Column(Modifier.fillMaxWidth().heightIn(min = minimum).padding(padding)) {
+            Column(inner.heightIn(min = minimum).padding(padding),
+                verticalArrangement = if (centerContent) Arrangement.Center else Arrangement.Top) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     symbol()
                     if (chevron) arrow()

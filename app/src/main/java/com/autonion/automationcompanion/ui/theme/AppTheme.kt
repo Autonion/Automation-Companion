@@ -11,6 +11,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.autonion.automationcompanion.ui.ProvideWindowLayout
 
 @Composable
 fun AppTheme(
@@ -41,7 +42,6 @@ fun AppTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = AppTypography,
-        shapes = AppShapes,
-        content = content
-    )
-}
+        shapes = AppShapes
+    ) { ProvideWindowLayout(content) }
+}

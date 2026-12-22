@@ -15,6 +15,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.autonion.automationcompanion.ui.components.FoldDialog
+import com.autonion.automationcompanion.ui.separatingFold
 
 @Composable
 fun PermissionDisclosureDialog(
@@ -28,13 +30,9 @@ fun PermissionDisclosureDialog(
     cancelText: String = "Cancel"
 ) {
     if (showDialog) {
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
-        ) {
+        val fold = separatingFold()
+        val tabletop = fold?.orientation == androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL
+        val disclosure: @Composable () -> Unit = {
             Surface(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface,
@@ -45,19 +43,19 @@ fun PermissionDisclosureDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(24.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .padding(if (fold != null) 16.dp else 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
+                    if (!tabletop) Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(48.dp)
                     )
                     
-                    Spacer(modifier = Modifier.height(16.dp))
-                    
+                    if (!tabletop) Spacer(modifier = Modifier.height(16.dp))
+
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineSmall,
@@ -75,7 +73,7 @@ fun PermissionDisclosureDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     
-                    Spacer(modifier = Modifier.height(32.dp))
+                    Spacer(modifier = Modifier.height(if (fold != null) 16.dp else 32.dp))
                     
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -100,5 +98,10 @@ fun PermissionDisclosureDialog(
                 }
             }
         }
+        if (fold == null) Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(dismissOnClickOutside = false),
+            content = disclosure
+        ) else FoldDialog(fold, onDismiss, dismissOutside = false, content = disclosure)
     }
 }

@@ -42,6 +42,9 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.features.system_context_automation.location.ui.SlotConfigActivity
 import com.autonion.automationcompanion.features.system_context_automation.timeofday.ui.*
 import com.autonion.automationcompanion.features.system_context_automation.wifi.ui.*
+import androidx.compose.ui.semantics.selected
+import androidx.window.layout.FoldingFeature
+import com.autonion.automationcompanion.ui.separatingFold
 import com.autonion.automationcompanion.ui.AdaptivePanels
 import com.autonion.automationcompanion.ui.HomePane
 import com.autonion.automationcompanion.ui.components.*
@@ -85,12 +88,20 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
     val slots by source.collectAsState(initial = emptyList())
     val counts = remember(slots) { slots.groupingBy { it.triggerType }.eachCount() }
     var selected by rememberSaveable { mutableStateOf(Trigger.Wifi) }
-    AdaptivePanels { pane ->
+    val hinge = separatingFold()
+    AdaptivePanels(hinge = hinge, hingeGap = 16.dp) { pane ->
         if (pane == HomePane.Second) {
             key(selected) { RulePane(selected, onBack) }
         } else {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val columns = if (maxWidth >= 332.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) 2 else 1
+                val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val tabletop = pane == HomePane.First && hinge?.orientation == FoldingFeature.Orientation.HORIZONTAL
+                val columns = when {
+                    tabletop && maxWidth >= 680.dp * scale -> 5
+                    tabletop && maxWidth >= 436.dp * scale -> 3
+                    maxWidth >= 332.dp * scale -> 2
+                    else -> 1
+                }
                 PanelPage("System Context", onBack, actions = {
                     IconButton({ uriHandler.openUri(YouTubeTutorials.SYSTEM_CONTEXT) }) {
                         Icon(Icons.Default.PlayCircle, "Watch video tutorial", tint = panels.sub)
@@ -98,25 +109,37 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                     IconButton({ startWalkthrough("system_context") }) {
                         Icon(Icons.Outlined.Info, "Take a walkthrough", tint = panels.sub)
                     }
-                }) {
-                    Text("What should start your automation?", color = panels.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Choose a trigger to set up or edit its rules.", Modifier.padding(top = 5.dp, bottom = 20.dp),
-                        color = panels.sub, fontSize = 14.sp)
+                }, maxContentWidth = if (tabletop) 1000.dp else 620.dp) {
+                    if (!tabletop || this@BoxWithConstraints.maxHeight >= 300.dp) {
+                        Text("What should start your automation?", color = panels.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Choose a trigger to set up or edit its rules.", Modifier.padding(top = 5.dp, bottom = 20.dp),
+                            color = panels.sub, fontSize = 14.sp)
+                    }
                     Trigger.entries.chunked(columns).forEach { row ->
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
                             row.forEachIndexed { index, trigger ->
                                 val active = pane == HomePane.First && trigger == selected
                                 val single = row.size == 1
                                 val count = counts[trigger.type] ?: 0
-                                val shape = RoundedCornerShape(if (single) 20.dp else 24.dp)
+                                val ruleCount = when (count) { 0 -> "No rules"; 1 -> "1 rule"; else -> "$count rules" }
+                                val shape = RoundedCornerShape(24.dp)
                                 ContourCard(CardPosition(index, row.size, trigger.ordinal * .21f),
-                                    if (single) Contour.Side else if (index == 0) Contour.Left else Contour.Right,
+                                    if (tabletop) Contour.Wave else if (single) Contour.Side else if (index == 0) Contour.Left else Contour.Right,
                                     false, {
                                         if (pane == HomePane.First) selected = trigger
                                         else context.startActivity(Intent(context, trigger.list))
                                     }, Modifier.weight(1f).fillMaxHeight()
+                                        .then(if (pane == HomePane.First) Modifier.semantics { this.selected = active } else Modifier)
                                         .then(if (active) Modifier.border(2.dp, panels.soft, shape) else Modifier)) {
-                                    Row(Modifier.heightIn(min = if (single) 120.dp else 186.dp).fillMaxHeight()
+                                    if (tabletop) {
+                                        Column(Modifier.fillMaxSize().heightIn(min = 116.dp).padding(12.dp),
+                                            verticalArrangement = Arrangement.Center) {
+                                            HomeIcon(trigger.glyph, Modifier.size(34.dp))
+                                            Text(trigger.label, Modifier.padding(top = 6.dp), fontSize = 14.sp, lineHeight = 18.sp,
+                                                color = panels.ink, fontWeight = FontWeight.Bold)
+                                            Text(ruleCount, fontSize = 13.sp, color = panels.soft)
+                                        }
+                                    } else Row(Modifier.heightIn(min = if (single) 120.dp else 186.dp).fillMaxHeight()
                                         .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (single) {
                                             HomeIcon(trigger.glyph, Modifier.size(46.dp))
@@ -133,7 +156,7 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                                                 fontSize = 13.sp, lineHeight = 18.sp, color = panels.sub)
                                             Spacer(Modifier.weight(1f))
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(when (count) { 0 -> "No rules"; 1 -> "1 rule"; else -> "$count rules" },
+                                                Text(ruleCount,
                                                     Modifier.weight(1f), color = panels.soft, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = panels.sub)
                                             }
@@ -200,14 +223,17 @@ internal fun RuleSummary(trigger: Trigger, count: Int, add: () -> Unit) {
 
 @Composable
 internal fun RuleEmpty(trigger: Trigger, embedded: Boolean, add: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        if (embedded) RuleSummary(trigger, 0, add)
-        Spacer(Modifier.height(24.dp))
-        FeatureArt(trigger.glyph)
-        Text("No saved rules", color = panels.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text(trigger.help, color = panels.sub, modifier = Modifier.padding(vertical = 8.dp))
-        Spacer(Modifier.height(88.dp))
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = embedded && maxHeight < 420.dp
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            if (embedded) RuleSummary(trigger, 0, add)
+            Spacer(Modifier.height(24.dp))
+            if (!compact) FeatureArt(trigger.glyph)
+            Text("No saved rules", color = panels.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text(trigger.help, color = panels.sub, modifier = Modifier.padding(vertical = 8.dp))
+            if (!embedded) Spacer(Modifier.height(88.dp))
+        }
     }
 }
 

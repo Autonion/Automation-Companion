@@ -103,8 +103,10 @@ internal fun PanelHeader(title: String, onBack: (() -> Unit)?, actions: @Composa
         verticalAlignment = Alignment.CenterVertically) {
         if (onBack == null) Spacer(Modifier.width(13.dp))
         else IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = panels.ink) }
-        Text(title, Modifier.weight(1f).semantics { heading() }, color = panels.ink, fontSize = 21.sp,
-            lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+        Box(Modifier.weight(1f)) {
+            Text(title, Modifier.semantics { heading() }, color = panels.ink, fontSize = 21.sp,
+                lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+        }
         actions()
     }
 }
@@ -193,10 +195,11 @@ internal fun FeatureArt(glyph: HomeGlyph, size: Dp = 184.dp) {
 internal fun PanelPage(
     title: String, onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit = {},
+    maxContentWidth: Dp = 620.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
+        Column(Modifier.widthIn(max = maxContentWidth).fillMaxSize()) {
             PanelHeader(title, onBack, actions)
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 32.dp), content = content)
@@ -248,7 +251,7 @@ internal fun FeatureStart(
                 PanelButton(action, onCreate, Modifier.widthIn(min = 226.dp), Icons.Default.Add)
                 Spacer(Modifier.height(10.dp))
                 if (glyph == HomeGlyph.Flow) {
-                    OutlinedButton(onClick = onSecondary, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
+                    if (!split || android.os.Build.VERSION.SDK_INT >= 34) OutlinedButton(onClick = onSecondary, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
                         shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, panels.edge)) {
                         Text("Record with assistance", color = panels.soft)
                     }

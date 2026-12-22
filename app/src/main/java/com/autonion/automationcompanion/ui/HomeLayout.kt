@@ -35,7 +35,7 @@ internal enum class CardLayout { Hero, Tile, Small, Horizontal, Grid }
 internal data class HomeRow(val features: List<HomeFeature>, val layout: CardLayout, val fade: Float)
 
 /** Use the available pane width after insets, also when Android resizes an existing window. */
-internal fun homeRows(width: Int, fontScale: Float, pane: HomePane): List<HomeRow> {
+internal fun homeRows(width: Int, fontScale: Float, pane: HomePane, book: Boolean = false): List<HomeRow> {
     val scale = fontScale.coerceAtLeast(1f)
     val tools = HomeFeature.entries
     val first = tools.take(3)
@@ -45,6 +45,14 @@ internal fun homeRows(width: Int, fontScale: Float, pane: HomePane): List<HomeRo
     val two = width >= 600 && width >= 480 * scale
     val three = width >= 900 && width >= 735 * scale
     // A separating hinge gets two independent scroll areas. Neither contains a spanning card.
+    if (book && pane != HomePane.Whole) {
+        val recording = pane == HomePane.First
+        val toolsInPane = if (recording) first else second
+        return toolsInPane.mapIndexed { index, tool ->
+            HomeRow(listOf(tool), if (recording) CardLayout.Grid else horizontal,
+                .88f * index / toolsInPane.lastIndex)
+        }
+    }
     if (pane == HomePane.First) {
         return if (width >= 720 * scale) listOf(HomeRow(first, CardLayout.Grid, 0f))
         else first.mapIndexed { index, tool ->

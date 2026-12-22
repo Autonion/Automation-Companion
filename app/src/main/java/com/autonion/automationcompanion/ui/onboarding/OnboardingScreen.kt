@@ -53,6 +53,10 @@ import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.AutomationRoutes
 import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.FeatureArt
+import com.autonion.automationcompanion.ui.components.HomeGlyph
+import com.autonion.automationcompanion.ui.components.Workspace
+import com.autonion.automationcompanion.ui.components.Panes
 import com.autonion.automationcompanion.ui.theme.KeyBlue
 import com.autonion.automationcompanion.ui.theme.KeyPurple
 import com.autonion.automationcompanion.ui.theme.LightPrimaryContainer
@@ -81,23 +85,40 @@ fun OnboardingScreen(
     }
 
     AuroraBackground {
-        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
-            Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
-                StepHeader(pager.currentPage, pager.pageCount)
-                HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
-                    when (page) {
-                        0 -> WelcomePage(animateLogo = pager.currentPage == 0)
-                        1 -> AIOverviewPage()
-                        2 -> QuickStartPage(onPick = { finish(it) })
+        Workspace(Modifier.fillMaxSize().safeDrawingPadding()) { space ->
+            val folded = space.first != null
+            val pages: @Composable () -> Unit = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
+                        if (!folded) StepHeader(pager.currentPage, pager.pageCount)
+                        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+                            when (page) {
+                                0 -> WelcomePage(animateLogo = pager.currentPage == 0, showLogo = !folded)
+                                1 -> AIOverviewPage()
+                                2 -> QuickStartPage(onPick = { finish(it) })
+                            }
+                        }
+                        val nextPage = pager.currentPage + 1
+                        OnboardingFooter(
+                            page = pager.currentPage,
+                            onNext = { scope.launch { pager.animateScrollToPage(nextPage) } },
+                            onFinish = { finish() }
+                        )
                     }
                 }
-                val nextPage = pager.currentPage + 1
-                OnboardingFooter(
-                    page = pager.currentPage,
-                    onNext = { scope.launch { pager.animateScrollToPage(nextPage) } },
-                    onFinish = { finish() }
-                )
             }
+            if (!folded) pages() else space.Panes(main = {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.widthIn(max = 480.dp)) { StepHeader(pager.currentPage, pager.pageCount) }
+                    Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                        when (pager.currentPage) {
+                            0 -> WelcomeLogo(animate = true)
+                            1 -> FeatureArt(HomeGlyph.Chat)
+                            else -> FeatureArt(HomeGlyph.Flow)
+                        }
+                    }
+                }
+            }, detail = pages)
         }
     }
 }
@@ -108,8 +129,8 @@ private fun StepHeader(page: Int, pageCount: Int) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.autonion_logo), null, Modifier.size(28.dp))
             Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.app_name), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Spacer(Modifier.weight(1f))
+            Text(stringResource(R.string.app_name), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.width(8.dp))
             Text("Step ${page + 1} of $pageCount", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
         Spacer(Modifier.height(14.dp))
@@ -125,42 +146,47 @@ private fun StepHeader(page: Int, pageCount: Int) {
 }
 
 @Composable
-private fun WelcomePage(animateLogo: Boolean) {
+private fun WelcomeLogo(animate: Boolean) {
+    val haloStrength = if (isSystemInDarkTheme()) 1f else 0.4f
+    val pulse = if (animate) {
+        rememberInfiniteTransition(label = "Welcome halo").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "Halo intensity"
+        )
+    } else null
+    Image(
+        painter = painterResource(R.drawable.autonion_logo),
+        contentDescription = null,
+        modifier = Modifier.size(96.dp).drawWithCache {
+            val radius = size.minDimension * 0.80f
+            val halo = Brush.radialGradient(
+                0f to Color(0xFF6255EA),
+                0.52f to Color(0xFF7865F6),
+                0.74f to Color(0x667D63F2),
+                1f to Color(0x007D63F2),
+                center = size.center,
+                radius = radius
+            )
+            onDrawBehind {
+                val phase = pulse?.value ?: 0.5f
+                scale(0.93f + 0.12f * phase) {
+                    drawCircle(halo, radius, alpha = (0.34f + 0.26f * phase) * haloStrength)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        val haloStrength = if (isSystemInDarkTheme()) 1f else 0.4f
-        val pulse = if (animateLogo) {
-            rememberInfiniteTransition(label = "Welcome halo").animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "Halo intensity"
-            )
-        } else null
-        Image(
-            painter = painterResource(R.drawable.autonion_logo),
-            contentDescription = null,
-            modifier = Modifier.size(96.dp).drawWithCache {
-                val radius = size.minDimension * 0.80f
-                val halo = Brush.radialGradient(
-                    0f to Color(0xFF6255EA),
-                    0.52f to Color(0xFF7865F6),
-                    0.74f to Color(0x667D63F2),
-                    1f to Color(0x007D63F2),
-                    center = size.center,
-                    radius = radius
-                )
-                onDrawBehind {
-                    val phase = pulse?.value ?: 0.5f
-                    scale(0.93f + 0.12f * phase) {
-                        drawCircle(halo, radius, alpha = (0.34f + 0.26f * phase) * haloStrength)
-                    }
-                }
-            }
-        )
+        if (showLogo) WelcomeLogo(animateLogo)
         Spacer(Modifier.height(12.dp))
         PageHeading("Welcome to Autonion", centered = true)
         Spacer(Modifier.height(7.dp))

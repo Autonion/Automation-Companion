@@ -20,6 +20,7 @@ import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -90,14 +91,11 @@ fun DeviceManagementScreen(
     val warning by viewModel.compatibilityWarning.collectAsState()
     val clipboard by viewModel.isClipboardSyncEnabled.collectAsState()
     val accessible by com.autonion.automationcompanion.AccessibilityRouter.isConnected.collectAsState()
-    var pendingClipboard by remember { mutableStateOf(false) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = devices.firstOrNull { it.id == selectedId && isEnabled }
     var unpair by rememberSaveable { mutableStateOf<String?>(null) }
     val ok = if (isSystemInDarkTheme()) Color(0xFF8BDFC6) else Color(0xFF1E7664)
-    LaunchedEffect(accessible, isEnabled) {
-        if (pendingClipboard && accessible && isEnabled) viewModel.toggleClipboardSync(true)
-        if (accessible || !isEnabled) pendingClipboard = false
+    LaunchedEffect(isEnabled) {
         if (!isEnabled) selectedId = null
     }
     devices.find { it.id == unpair }?.let { device ->
@@ -120,12 +118,17 @@ fun DeviceManagementScreen(
         if (isEnabled) {
             PanelTitle("Connection settings")
             AppPanel {
-                PanelRow(null, "Sync clipboard", if (clipboard && !accessible) "Tap to enable Accessibility" else "Share copied text",
+                PanelRow(null, "Sync clipboard", when {
+                    !clipboard -> "Share copied text and images with your desktop"
+                    !accessible -> "Tap to enable Accessibility"
+                    !devices.any { it.isConnected && !it.isServiceOnly } -> "Waiting for a desktop"
+                    else -> "On · Sharing with your desktop"
+                },
                     onClick = if (clipboard && !accessible) onAccessibilityNeeded else null,
                     leading = { WorkspaceIcon(WorkspaceGlyph.Clipboard) }, trailing = {
                         Switch(clipboard, {
-                            if (it && !accessible) { pendingClipboard = true; onAccessibilityNeeded() }
-                            else { pendingClipboard = false; viewModel.toggleClipboardSync(it) }
+                            if (it && !accessible) onAccessibilityNeeded()
+                            else viewModel.toggleClipboardSync(it)
                         }, Modifier.semantics { contentDescription = "Sync clipboard" })
                     })
                 PanelRow(null, "Background activity", when {
@@ -136,7 +139,6 @@ fun DeviceManagementScreen(
                     leading = { WorkspaceIcon(WorkspaceGlyph.Power) })
             }
         }
-        if (!isEnabled || devices.isEmpty()) SetupGuide(scoped)
     }
     val details: @Composable (Device) -> Unit = { device ->
         PanelHeader(device.name, { selectedId = null })
@@ -162,8 +164,9 @@ fun DeviceManagementScreen(
     }
     BackHandler(selected != null) { selectedId = null }
     Workspace(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 6.dp)) { size ->
+        val book = size.first != null && !size.tabletop
         val overview: @Composable () -> Unit = {
-            AppPanel(tinted = true) {
+            AppPanel(if (book) Modifier.heightIn(min = 160.dp) else Modifier, tinted = true) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Cross-Device Sync", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = panels.ink)
@@ -227,21 +230,35 @@ fun DeviceManagementScreen(
                     }
                 }
             }
-            if (!size.split || selected == null && !size.tabletop) remote()
+            if (book && (!isEnabled || devices.isEmpty())) SetupGuide(scoped, includeExtension = false)
+            if (!size.split || selected == null && !size.tabletop && !book) remote()
         }
         if (size.split) size.Panes(main = {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { overview() }
         }, detail = {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 if (selected != null) details(selected) else {
-                    if (size.tabletop) remote()
+                    if (book) {
+                        RemoteControls(remoteActive, connected, onRemote, book = true) { HardwareButtonMapper.deactivate() }
+                    } else if (size.tabletop) remote()
                     settings()
+                    if (!isEnabled || devices.isEmpty()) {
+                        if (!book) SetupGuide(scoped)
+                        else {
+                            PanelTitle("Browser rules")
+                            AppPanel { ExtensionLink() }
+                        }
+                    }
                 }
             }
         }) else {
             key(selectedId) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    if (selected != null) details(selected) else { overview(); settings() }
+                    if (selected != null) details(selected) else {
+                        overview()
+                        settings()
+                        if (!isEnabled || devices.isEmpty()) SetupGuide(scoped)
+                    }
                 }
             }
         }
@@ -249,14 +266,34 @@ fun DeviceManagementScreen(
 }
 
 @Composable
-internal fun RemoteControls(remoteActive: Boolean, connected: Boolean, onRemote: () -> Unit, stop: () -> Unit) {
+internal fun RemoteControls(
+    remoteActive: Boolean, connected: Boolean, onRemote: () -> Unit, book: Boolean = false, stop: () -> Unit
+) {
+    val description = when {
+        remoteActive -> "Remote active"
+        connected -> "Use your phone’s volume buttons as keyboard shortcuts."
+        else -> "Map volume buttons. Connect an unlocked desktop to start."
+    }
+    if (book) {
+        AppPanel(tinted = true) {
+            Column(Modifier.fillMaxWidth().heightIn(min = 160.dp)
+                .clickable(role = Role.Button, onClick = onRemote).padding(16.dp),
+                verticalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(28.dp))
+                    Text("Hardware Remote", color = panels.ink, fontWeight = FontWeight.Bold)
+                }
+                Text(description, color = panels.sub, fontSize = 14.sp, lineHeight = 20.sp,
+                    modifier = Modifier.padding(vertical = 8.dp))
+                if (remoteActive) TextButton(stop) { Text("Stop", color = MaterialTheme.colorScheme.error) }
+                else Text("Open remote", color = panels.soft, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        }
+        return
+    }
     PanelTitle("Desktop controls")
     AppPanel {
-        PanelRow(null, "Hardware Remote", when {
-            remoteActive -> "Remote active"
-            connected -> "Use your phone’s volume buttons as keyboard shortcuts."
-            else -> "Map volume buttons. Connect an unlocked desktop to start."
-        }, onRemote, leading = { WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(28.dp)) },
+        PanelRow(null, "Hardware Remote", description, onRemote, leading = { WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(28.dp)) },
             trailing = if (!remoteActive) null else ({
                 TextButton(stop) { Text("Stop", color = MaterialTheme.colorScheme.error) }
             }))
@@ -314,10 +351,9 @@ internal fun BackgroundActivityTip(onSkip: () -> Unit, onReview: () -> Unit) {
 }
 
 @Composable
-private fun SetupGuide(scoped: Boolean) {
+internal fun SetupGuide(scoped: Boolean, includeExtension: Boolean = true) {
     val context = LocalContext.current
     val agentUrl = "https://github.com/Autonion/Autonion-Agent/releases"
-    val extensionUrl = "https://github.com/Autonion/Autonion-Extension/releases"
     PanelTitle("Connect your first desktop")
     AppPanel {
         PanelRow(null, "Install the Desktop Agent", "Open it on your PC using the same Wi-Fi network.",
@@ -326,10 +362,17 @@ private fun SetupGuide(scoped: Boolean) {
         PanelRow(null, if (scoped) "Choose desktop" else "Select your desktop",
             if (scoped) "Turn on sync and select your PC in Android’s picker." else "Turn on sync and select a nearby PC.",
             divider = true, leading = { WorkspaceIcon(WorkspaceGlyph.Link) })
-        PanelRow(null, "Browser extension", "Install on your PC for browser rules.",
-            { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extensionUrl))) },
-            divider = true, leading = { WorkspaceIcon(WorkspaceGlyph.Network) })
+        if (includeExtension) ExtensionLink(divider = true)
     }
+}
+
+@Composable
+private fun ExtensionLink(divider: Boolean = false) {
+    val context = LocalContext.current
+    val extensionUrl = "https://github.com/Autonion/Autonion-Extension/releases"
+    PanelRow(null, "Browser extension", "Install on your PC for browser rules.",
+        { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extensionUrl))) },
+        divider = divider, leading = { WorkspaceIcon(WorkspaceGlyph.Network) })
 }
 
 @Composable

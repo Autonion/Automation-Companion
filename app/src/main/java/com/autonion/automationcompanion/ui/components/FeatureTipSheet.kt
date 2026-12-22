@@ -70,35 +70,19 @@ internal fun FeatureTipSheet(
     val buttonBgColor = if (isDark) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val buttonTextColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = sheetBg,
-        // Material 3 uses the sheet's content color to choose system bar icon contrast.
-        contentColor = textColor,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(dragHandleColor)
-            )
-        },
-        tonalElevation = 0.dp
-    ) {
+    val fold = com.autonion.automationcompanion.ui.separatingFold()
+    val tabletop = fold?.orientation == androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL
+    val tipsContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp),
+                .padding(horizontal = if (fold != null) 16.dp else 24.dp)
+                .padding(top = if (fold != null) 16.dp else 0.dp, bottom = if (fold != null) 16.dp else 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // ── Icon ──
-            AmbientMotionBox(Modifier.size(64.dp)) {
+            if (!tabletop) AmbientMotionBox(Modifier.size(64.dp)) {
                 val time by rememberAmbientTime(4000)
                 HomeIcon(icon, Modifier.size(60.dp).align(Alignment.Center).graphicsLayer {
                     scaleX = .95f + .1f * ambientPulse(time, 2000)
@@ -106,7 +90,7 @@ internal fun FeatureTipSheet(
                 })
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            if (!tabletop) Spacer(modifier = Modifier.height(16.dp))
 
             // ── Title ──
             Text(
@@ -117,16 +101,16 @@ internal fun FeatureTipSheet(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            if (!tabletop) Spacer(modifier = Modifier.height(6.dp))
 
-            Text(
+            if (!tabletop) Text(
                 text = "Quick tips to get started",
                 color = secondaryTextColor,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(if (tabletop) 10.dp else 20.dp))
 
             // ── Tips List ──
             Surface(
@@ -144,7 +128,7 @@ internal fun FeatureTipSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(if (tabletop) 10.dp else 24.dp))
 
             // ── Action Buttons ──
             Row(
@@ -156,7 +140,7 @@ internal fun FeatureTipSheet(
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = buttonBgColor,
                         contentColor = buttonTextColor
@@ -179,7 +163,7 @@ internal fun FeatureTipSheet(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.Transparent,
                             contentColor = Color.White
@@ -189,7 +173,7 @@ internal fun FeatureTipSheet(
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth().heightIn(min = 48.dp)
                                 .background(
                                     Brush.horizontalGradient(
                                         listOf(AccentPurple, AccentBlue)
@@ -242,6 +226,32 @@ internal fun FeatureTipSheet(
                 }
             }
         }
+    }
+    if (fold != null) {
+        FoldDialog(fold, onDismiss, dismissOutside = true) {
+            Surface(Modifier.padding(12.dp), shape = RoundedCornerShape(24.dp), color = sheetBg,
+                contentColor = textColor, content = tipsContent)
+        }
+    } else ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        // Material 3 uses the sheet's content color to choose system bar icon contrast.
+        contentColor = textColor,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(dragHandleColor)
+            )
+        },
+        tonalElevation = 0.dp
+    ) {
+        tipsContent()
     }
 }
 

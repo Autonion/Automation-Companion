@@ -20,6 +20,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import com.autonion.automationcompanion.ui.components.Workspace
+import com.autonion.automationcompanion.ui.components.panels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -37,18 +40,28 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 
-private val paper = Color(0xFF141420)
-private val ink = Color(0xFFF7F7FF)
-private val muted = Color(0xFFB4B6CA)
-private val accent = Color(0xFFC4B6FF)
-private val mint = Color(0xFF79EAD5)
-private val tile = Color(0xFF27283D)
-private val line = Color(0xFF393A52)
-private val palette = darkColorScheme(
-    primary = accent, onPrimary = paper, primaryContainer = Color(0xFF332F50),
-    onPrimaryContainer = ink, surface = paper, onSurface = ink, onSurfaceVariant = muted,
-    surfaceContainerHigh = tile, outlineVariant = line, outline = Color(0xFF74718F)
+private val darkPalette = darkColorScheme(
+    primary = Color(0xFFC4B6FF), onPrimary = Color(0xFF141420), primaryContainer = Color(0xFF332F50),
+    onPrimaryContainer = Color(0xFFF7F7FF), surface = Color(0xFF141420), onSurface = Color(0xFFF7F7FF),
+    onSurfaceVariant = Color(0xFFB4B6CA), surfaceContainerHigh = Color(0xFF27283D),
+    surfaceContainerLow = Color(0xFF10111C), outlineVariant = Color(0xFF393A52), outline = Color(0xFF74718F),
+    tertiary = Color(0xFF79EAD5), tertiaryContainer = Color(0xFF1F4343)
 )
+private val lightPalette = lightColorScheme(
+    primary = Color(0xFF6246A3), onPrimary = Color.White, primaryContainer = Color(0xFFEAE4FF),
+    onPrimaryContainer = Color(0xFF34285A), surface = Color(0xFFF8FAFF), onSurface = Color(0xFF1D2139),
+    onSurfaceVariant = Color(0xFF525B76), surfaceContainerHigh = Color(0xFFEBEDFA),
+    surfaceContainerLow = Color.White, outlineVariant = Color(0xFFCED3E7), outline = Color(0xFF777D99),
+    tertiary = Color(0xFF006B60), tertiaryContainer = Color(0xFFCDEFEA)
+)
+
+private val paper @Composable get() = MaterialTheme.colorScheme.surface
+private val ink @Composable get() = MaterialTheme.colorScheme.onSurface
+private val muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val accent @Composable get() = MaterialTheme.colorScheme.primary
+private val mint @Composable get() = MaterialTheme.colorScheme.tertiary
+private val tile @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
+private val line @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,18 +93,36 @@ private fun Eyebrow(text: String) {
 // animation. Keep one bottom-aligned window so height changes never select a hidden anchor.
 @Composable
 private fun RecorderDialog(dismiss: () -> Unit, body: @Composable () -> Unit) {
+    val configuration = LocalConfiguration.current
     Dialog(onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.matchParentSize().clickable(
                 interactionSource = null, indication = null, onClick = dismiss
             ).clearAndSetSemantics {})
-            Surface(
-                Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                    .imePadding().widthIn(max = 640.dp).fillMaxWidth(),
-                color = paper, shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-            ) {
-                Box(Modifier.navigationBarsPadding()) { body() }
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                Workspace(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).imePadding()) { space ->
+                    // Keep one dialog composition when the hinge appears or the keyboard
+                    // resizes it. Prefer the larger usable pane, with a gap at the crease.
+                    val end = space.second ?: 0.dp
+                    val before = space.first ?: 0.dp
+                    val margin = 8.dp
+                    val pane = when {
+                        space.first == null -> Modifier
+                        space.tabletop && before > space.height - end ->
+                            Modifier.padding(bottom = space.height - before + margin)
+                        space.tabletop -> Modifier.padding(top = end + margin)
+                        before > space.width - end -> Modifier.absolutePadding(right = space.width - before + margin)
+                        else -> Modifier.absolutePadding(left = end + margin)
+                    }
+                    Box(Modifier.fillMaxSize().then(pane), contentAlignment = Alignment.BottomCenter) {
+                        Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth(), color = paper,
+                            contentColor = ink, shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)) {
+                            Box(Modifier.navigationBarsPadding()) { body() }
+                        }
+                    }
+                }
             }
         }
     }
@@ -111,10 +142,11 @@ internal fun RecorderSheet(
     val scroll = rememberScrollState()
     LaunchedEffect(reviewing, manual, pickingModel, busy) { scroll.scrollTo(0) }
     val onDismiss by rememberUpdatedState(dismiss)
-    MaterialTheme(colorScheme = palette) {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkPalette else lightPalette) {
         RecorderDialog(dismiss) {
             Column(
-                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF222237), paper, paper)))
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
+                    if (isSystemInDarkTheme()) Color(0xFF222237) else Color(0xFFECEBFF), paper, paper)))
                     .verticalScroll(scroll).padding(start = 18.dp, end = 18.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -203,8 +235,8 @@ internal fun RecorderPrompt(value: String, enabled: Boolean, model: RecorderMode
     var focused by remember { mutableStateOf(false) }
     val title = stringResource(R.string.flow_recorder_describe_your_flow)
     val shape = RoundedCornerShape(20.dp)
-    Column(Modifier.fillMaxWidth().background(Color(0xFF10111C), shape)
-        .border(1.dp, if (focused) accent else Color(0xFF5E577E), shape).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
+        .border(1.dp, if (focused) accent else MaterialTheme.colorScheme.outline, shape).padding(12.dp)) {
         Box(Modifier.padding(horizontal = 4.dp)) { Eyebrow(title.uppercase()) }
         BasicTextField(
             value = value, onValueChange = onChange, enabled = enabled,
@@ -233,7 +265,8 @@ internal fun RecorderPrompt(value: String, enabled: Boolean, model: RecorderMode
                             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                             if (location != null) Text(location, style = MaterialTheme.typography.labelSmall,
                                 color = when (location) {
-                                    "Ollama · Offline", "Ollama · Model unavailable" -> Color(0xFFFFC483)
+                                    "Ollama · Offline", "Ollama · Model unavailable" ->
+                                        if (isSystemInDarkTheme()) Color(0xFFFFC483) else Color(0xFF834A05)
                                     "Ollama · Connected" -> mint
                                     else -> muted
                                 })
@@ -283,10 +316,10 @@ internal fun RecorderModels(current: RecorderModel?, options: List<RecorderModel
 @Composable
 internal fun RecorderAction(label: String, enabled: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(15.dp)
-    val brush = Brush.horizontalGradient(listOf(accent, Color(0xFFAAA3FF)))
+    val brush = if (isSystemInDarkTheme()) Brush.horizontalGradient(listOf(accent, Color(0xFFAAA3FF))) else panels.action
     Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .then(if (enabled) Modifier.background(brush, shape) else Modifier),
-        shape = shape, colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = paper),
+        shape = shape, colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onPrimary),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
         Spacer(Modifier.size(20.dp))
         Text(label, Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
@@ -317,7 +350,7 @@ internal fun ShowOnScreenOption(connected: Boolean, enabled: Boolean, onClick: (
         color = tile, border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(36.dp).background(Color(0xFF1F4343), RoundedCornerShape(12.dp)),
+            Box(Modifier.size(36.dp).background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.flow_scan), null, Modifier.size(20.dp), tint = mint)
             }
