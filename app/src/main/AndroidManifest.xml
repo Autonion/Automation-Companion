@@ -11,10 +11,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
-    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -22,6 +19,12 @@
 
 
     <uses-permission android:name="android.permission.SEND_SMS"/>
+    <!-- LiteRT GPU API's legacy target adds this implicitly, so there is no explicit
+         declaration for the merger to match. ForegroundServiceManifestTest checks the result. -->
+    <uses-permission
+        android:name="android.permission.READ_PHONE_STATE"
+        tools:node="remove"
+        tools:ignore_warning="true" />
     <uses-permission android:name="android.permission.USE_LOCATION_BUTTON" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
@@ -188,7 +191,9 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|specialUse">
-            <property android:name="android.app.property.FOREGROUND_SERVICE_TYPE" android:value="specialUse" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a user-started flow without screen capture while the user switches to other apps. A persistent notification shows progress and lets the user stop playback." />
         </service>
 
         <receiver
@@ -252,7 +257,9 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse">
-            <property android:name="android.app.property.FOREGROUND_SERVICE_TYPE" android:value="specialUse" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the gesture editor and playback controls visible over other apps while the user places, edits or replays taps and swipes. The user can stop playback or close the editor from the overlay." />
         </service>
 
         <!-- User starts and stops volume-key control of a connected desktop. -->
