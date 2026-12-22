@@ -63,6 +63,21 @@ class FlowGraphCaptureScopeTest {
         assertFalse(graph.requiresFullDisplayCapture())
     }
 
+    @Test
+    fun livePlaybackRequiresAnEndOnEveryReachablePath() {
+        val start = StartNode()
+        val wait = DelayNode()
+        val forever = RepeatNode(repeatCount = 0)
+        val graph = connectedGraph(start, wait)
+        assertTrue(graph.hasPlaybackEnd())
+        assertTrue(graph.withNode(forever).hasPlaybackEnd())
+        assertTrue(connectedGraph(start, RepeatNode(repeatCount = 4), wait).hasPlaybackEnd())
+        assertFalse(connectedGraph(start, forever, wait).hasPlaybackEnd())
+        assertFalse(graph.withEdge(FlowEdge(fromNodeId = wait.id, toNodeId = start.id)).hasPlaybackEnd())
+        val visual = VisualTriggerNode()
+        assertFalse(connectedGraph(start, visual).addRecovery(visual, "sample", MissingTargetAction.SWIPE_UP).hasPlaybackEnd())
+    }
+
     private fun connectedGraph(vararg nodes: FlowNode): FlowGraph {
         val edges = mutableListOf<FlowEdge>()
         for (index in 0 until nodes.lastIndex) {

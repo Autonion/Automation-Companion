@@ -1,13 +1,11 @@
 package com.autonion.automationcompanion.features.flow_automation.engine
 
 import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
-import com.autonion.automationcompanion.features.flow_automation.model.GestureNode
-import com.autonion.automationcompanion.features.flow_automation.model.missingTargetCondition
-import com.autonion.automationcompanion.features.flow_automation.model.MissingTargetAction
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
-import android.annotation.SuppressLint
+import com.autonion.automationcompanion.core.ui.LiveControls
+import com.autonion.automationcompanion.core.ui.PlaybackLiveUpdates
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,16 +13,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
-import android.view.Gravity
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.ImageButton
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -66,7 +59,13 @@ class FlowExecutionService : Service() {
     private var isStopping = false
     private var observer: Job? = null
     private var windowManager: WindowManager? = null
-    private var overlayView: LinearLayout? = null
+    private var overlayView: LiveControls? = null
+    private var nodeLabel = "Starting…"
+    private val updates by lazy {
+        PlaybackLiveUpdates(this, NOTIFICATION_ID, CHANNEL_ID, "Flow running") { compact ->
+            overlayView?.flow(nodeLabel, compact)
+        }
+    }
 
     companion object {
         private const val EXTRA_FLOW_ID = "extra_flow_id"
@@ -203,10 +202,8 @@ class FlowExecutionService : Service() {
             return
         }
 
-        // Overlays can cover assisted image and swipe targets. The notification and
-        // in-app Stop controls remain bound to this run even when the orb is hidden.
-        if (reachable.none { (it is VisualTriggerNode && (it.recordedImage != null || it.assistedPackage != null)) ||
-            (it is GestureNode && it.recordedSwipe != null) || it.missingTargetCondition?.action == MissingTargetAction.SWIPE_UP }) showOverlay()
+        showOverlay()
+        updates.begin(stopAction(), graph.hasPlaybackEnd(reachable), nodeLabel, "Flow")
 
         executionEngine = FlowExecutionEngine(applicationContext, screenCaptureProvider)
         observer = scope.launch {
@@ -214,8 +211,9 @@ class FlowExecutionService : Service() {
                 when (state) {
                     is FlowExecutionState.Running -> {
                         currentNodeId = state.currentNodeId
-                        updateNotification("Running: ${state.currentNodeLabel}")
-                        updateOverlayStatus(state.currentNodeLabel)
+                        nodeLabel = state.currentNodeLabel
+                        updates.update(nodeLabel, nodeLabel.takeIf { it.length <= 7 } ?: "Flow")
+                        overlayView?.updateDetail(nodeLabel)
                         broadcastState("RUNNING") {
                             putExtra("node_id", state.currentNodeId)
                             putExtra("node_label", state.currentNodeLabel)
@@ -226,7 +224,7 @@ class FlowExecutionService : Service() {
                 }
             }
         }
-        executionEngine.execute(graph, scope)
+        executionEngine.execute(graph, CoroutineScope(scope.coroutineContext + PlaybackArea { overlayView }))
     }
 
     // ─── Notification ────────────────────────────────────────────────────
@@ -245,27 +243,21 @@ class FlowExecutionService : Service() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
-        val stopIntent = stopIntent(this, requireNotNull(run))
-        val stopPending = PendingIntent.getService(
-            this, 0, stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun stopAction() = PendingIntent.getService(
+        this, 0, stopIntent(this, requireNotNull(run)),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Flow Running")
+    private fun buildNotification(text: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Flow running")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopPending)
+            .setSmallIcon(R.drawable.ic_notification)
+            .addAction(android.R.drawable.ic_delete, "Stop", stopAction())
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .build()
-    }
-
-    private fun updateNotification(text: String) {
-        if (isStopping) return
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification(text))
-    }
 
     private fun requestFreshConsent(owner: FlowRun) {
         val recoveryIntent = FlowMediaProjectionActivity.flowRecoveryIntent(this, owner.flowId, owner.runId)
@@ -304,73 +296,21 @@ class FlowExecutionService : Service() {
 
     // ─── Floating Overlay (Panic Button + Status) ────────────────────────
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun showOverlay() {
-        // Guard: overlay permission required
-        if (!android.provider.Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "Overlay permission not granted — skipping floating overlay")
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Floating controls unavailable. Stop the flow from Autonion.", Toast.LENGTH_LONG).show()
             return
         }
         try {
-            windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-
-            val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                layoutType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = 16
-                y = 200
-            }
-
-            overlayView = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                // Simple overlay: status text + stop button
-                val statusText = TextView(this@FlowExecutionService).apply {
-                    id = android.R.id.text1
-                    text = "Flow Running"
-                    setTextColor(0xFFFFFFFF.toInt())
-                    textSize = 12f
-                    setPadding(16, 8, 16, 8)
-                }
-
-                val stopButton = ImageButton(this@FlowExecutionService).apply {
-                    setImageResource(android.R.drawable.ic_media_pause)
-                    contentDescription = "Stop flow"
-                    minimumHeight = (48 * resources.displayMetrics.density).toInt()
-                    minimumWidth = minimumHeight
-                    setBackgroundColor(0xFFFF1744.toInt())
-                    setPadding(24, 24, 24, 24)
-                    setOnClickListener {
-                        finishRun(FlowExecutionState.Stopped)
-                    }
-                }
-
-                setBackgroundColor(0xCC1A1C1E.toInt())
-                setPadding(16, 8, 16, 8)
-                addView(statusText)
-                addView(stopButton)
-            }
-
-            windowManager?.addView(overlayView, params)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to show overlay: ${e.message}")
+            val wm = getSystemService(WindowManager::class.java)
+            windowManager = wm
+            val bar = LiveControls(this, image = false, stop = { finishRun(FlowExecutionState.Stopped) })
+            bar.flow(nodeLabel, compact = false)
+            wm.addView(bar, bar.params)
+            overlayView = bar
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Failed to show flow controls", e)
         }
-    }
-
-    private fun updateOverlayStatus(nodeLabel: String) {
-        overlayView?.findViewById<TextView>(android.R.id.text1)
-            ?.let { it.text = "▶ $nodeLabel" }
     }
 
     private fun removeOverlay() {
@@ -398,6 +338,7 @@ class FlowExecutionService : Service() {
         val owner = run ?: return
         if (isStopping) return
         isStopping = true
+        updates.end()
         observer?.cancel()
         screenCaptureProvider?.onProjectionLost = null
         scope.launch {
@@ -439,6 +380,7 @@ class FlowExecutionService : Service() {
 
     override fun onDestroy() {
         val owner = run
+        updates.end()
         scope.cancel()
         releaseResources()
         if (owner != null) {

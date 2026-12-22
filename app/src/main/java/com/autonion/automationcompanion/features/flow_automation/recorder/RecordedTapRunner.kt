@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
+import com.autonion.automationcompanion.features.flow_automation.engine.clearPlaybackArea
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Path
@@ -410,7 +411,7 @@ internal object RecordedTapRunner {
             pixels(template), template.width, template.height)
     }
 
-    private suspend fun imageTap(node: VisualTriggerNode, frames: FlowCaptureFrames, expected: WindowStamp?, afterMs: Long) {
+    private suspend fun imageTap(node: VisualTriggerNode, frames: FlowCaptureFrames, expected: WindowStamp?, afterMs: Long) = clearPlaybackArea {
         val image = requireNotNull(node.recordedImage)
         val stamp = RecorderWindow.scan(image.packageName, expected).stamp
         check(stamp.width == image.displayWidth && stamp.height == image.displayHeight) { "Display size changed. Re-record this crop." }
@@ -459,7 +460,7 @@ internal object RecordedTapRunner {
         swipe(pkg, stamp, "up")
     }
 
-    private suspend fun swipe(pkg: String, stamp: WindowStamp, direction: String) {
+    private suspend fun swipe(pkg: String, stamp: WindowStamp, direction: String) = clearPlaybackArea {
         val area = RecorderWindow.imageBounds(pkg, stamp)
         val dx = when (direction) { "right" -> 0.24f; "left" -> -0.24f; else -> 0f } * area.width()
         val dy = when (direction) { "down" -> 0.24f; "up" -> -0.24f; else -> 0f } * area.height()

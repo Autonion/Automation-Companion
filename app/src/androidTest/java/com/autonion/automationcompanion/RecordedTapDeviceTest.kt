@@ -298,6 +298,43 @@ class RecordedTapDeviceTest {
         assertNull(RecorderWindow.scan(youtube).field(field.selector))
     }
 
+    @Test fun assistedSwipeReturnsTheStopBarAfterDispatch() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && target.packageName.endsWith(".lanpreview"))
+        awaitRecorderTestService(automation)
+        val start = StartNode()
+        val swipe = GestureNode(recordedSwipe = RecordedSwipe(pkg, "up"))
+        val delay = DelayNode(delayMs = 45000L, timeoutMs = 60000L)
+        val graph = FlowGraph(name = "Playback clearance", nodes = listOf(start, swipe, delay),
+            edges = listOf(FlowEdge(fromNodeId = start.id, toNodeId = swipe.id),
+                FlowEdge(fromNodeId = swipe.id, toNodeId = delay.id)))
+        val repository = FlowRepository(target)
+        val service = com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService
+        repository.save(graph)
+        try {
+            open(revealAfterSwipes = 2)
+            assertTrue(service.start(target, graph.id))
+            await(12000) {
+                fixtureRoot?.findAccessibilityNodeInfosByText("Swipes 1")?.isNotEmpty() == true
+            }
+            await {
+                var stopped = false
+                inst.runOnMainSync {
+                    val controls = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                        .filterIsInstance<com.autonion.automationcompanion.core.ui.LiveControls>()
+                        .singleOrNull { it.isShown } ?: return@runOnMainSync
+                    val button = controls.getChildAt(controls.childCount - 1)
+                    if (button.contentDescription == "Stop flow") stopped = button.performClick()
+                }
+                stopped
+            }
+            await { service.activeRun.value == null }
+            assertTrue(taps(0))
+        } finally {
+            service.stop(target, graph.id)
+            repository.delete(graph.id)
+        }
+    }
+
     @Test fun editableSwipeBranchRechecksTheScreenAndTapsOnce() = runBlocking {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         awaitRecorderTestService(automation)

@@ -1,6 +1,8 @@
 package com.autonion.automationcompanion.ui
 
 import android.content.Intent
+import com.autonion.automationcompanion.core.ui.PlaybackPreferences
+import androidx.compose.material3.Switch
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -44,6 +46,22 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         selected = split && selection != "excluded")
                     PanelRow(HomeGlyph.Profile, "Age & compliance", "Google Play age sharing and approval",
                         { onOpen("settings/age_compliance") }, true)
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        val context = LocalContext.current
+                        var live by remember(context) { mutableStateOf(PlaybackPreferences.enabled(context)) }
+                        DisposableEffect(context) {
+                            val prefs = PlaybackPreferences.store(context)
+                            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                                live = PlaybackPreferences.enabled(context)
+                            }
+                            prefs.registerOnSharedPreferenceChangeListener(listener)
+                            onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+                        }
+                        PanelRow(HomeGlyph.Gesture, "Live playback updates",
+                            "Show progress in the status bar on supported phones. Stop stays on screen.",
+                            { PlaybackPreferences.setEnabled(context, !live) }, true,
+                            trailing = { Switch(live, { PlaybackPreferences.setEnabled(context, it) }) })
+                    }
                 }
                 PanelTitle("Help & feedback")
                 AppPanel {

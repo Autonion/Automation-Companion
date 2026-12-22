@@ -65,6 +65,7 @@ internal class LiveControls(
     private var anchor: PointF? = null
     private var preferred = 268
     private var detail: TextView? = null
+    private var flowDetail = ""
     private var refresh: (() -> Unit)? = null
     private var style = RecorderStyle(context)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -155,6 +156,7 @@ internal class LiveControls(
         refresh = { render(width, block) }
         preferred = width
         style = RecorderStyle(context)
+        detail = null
         removeAllViews()
         gravity = Gravity.CENTER_VERTICAL
         setOnTouchListener(drag)
@@ -217,6 +219,14 @@ internal class LiveControls(
         command(if (image) "Close preset" else "Stop", Glyph.Stop, "Stop", danger = true, click = stop)
     }
 
+    fun flow(label: String, compact: Boolean) {
+        flowDetail = label
+        render(if (compact) 138 else 278) {
+            if (!compact) status("Flow running", flowDetail, true)
+            command("Stop flow", Glyph.Stop, "Stop", danger = true, click = stop)
+        }
+    }
+
     fun debug(expanded: Boolean, toggle: () -> Unit) = render(300) {
         status(if (expanded) "Detection test  ▴" else "Detection test  ▾", "Looking for controls…", false)
         detail?.maxLines = if (expanded) 8 else 1
@@ -227,5 +237,8 @@ internal class LiveControls(
         command("Stop test", Glyph.Close, click = stop)
     }
 
-    fun updateDetail(value: String) { if (detail?.text != value) detail?.text = value }
+    fun updateDetail(value: String) {
+        flowDetail = value
+        if (detail?.text != value) detail?.text = value
+    }
 }

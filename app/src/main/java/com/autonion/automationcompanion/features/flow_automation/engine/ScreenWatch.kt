@@ -97,7 +97,9 @@ internal suspend fun runScreenWatch(
                     dispatching = true
                 }
                 if (image != null) {
-                    requireNotNull(vision).observeImage(image, scan.stamp, tap, ::beforeDispatch)
+                    clearPlaybackArea {
+                        requireNotNull(vision).observeImage(image, scan.stamp, tap, ::beforeDispatch)
+                    }
                 } else {
                     val target = requireNotNull(selector)
                     val hits = scan.matchingControls(target)

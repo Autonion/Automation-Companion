@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.engine.executors
 
+import com.autonion.automationcompanion.features.flow_automation.engine.clearPlaybackArea
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -272,11 +273,16 @@ class VisualTriggerNodeExecutor(
             repeat(3) { attempt ->
                 var app: AppWindow? = null
                 try {
-                    RecorderWindow.awaitForeground(pkg, forImage = true)
+                    RecorderWindow.awaitForeground(pkg)
                     val before = RecorderWindow.scan(pkg)
-                    app = AppWindow(pkg, before.stamp, node.assistedImageWaitMs)
-                    val result = executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, app)
-                    if (result is NodeResult.NoImageMatch) app.bounds()
+                    val target = AppWindow(pkg, before.stamp, node.assistedImageWaitMs)
+                    app = target
+                    val result = clearPlaybackArea {
+                        target.bounds()
+                        executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, target).also {
+                            if (it is NodeResult.NoImageMatch) target.bounds()
+                        }
+                    }
                     if (result == NodeResult.Success && node.recordedSearchResult) {
                         RecordedTapRunner.awaitOpenedResult(pkg, null, before.controls.map { it.selector }.toSet())
                     }

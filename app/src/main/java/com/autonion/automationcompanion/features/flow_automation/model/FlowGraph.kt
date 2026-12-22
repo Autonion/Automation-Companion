@@ -172,6 +172,27 @@ data class FlowGraph(
         return graph
     }
 
+    /** Keep full playback controls for watches, unlimited repeats and open-ended graph cycles.
+     * A missing-target branch can reconnect directly without a Repeat node. */
+    internal fun hasPlaybackEnd(reachable: List<FlowNode> = reachableNodes()): Boolean {
+        if (reachable.any { it is RepeatNode && it.repeatCount <= 0 || it.targetWatch?.untilStopped == true }) return false
+        val incoming = reachable.associate { it.id to 0 }.toMutableMap()
+        val routes = edges.filter { it.fromNodeId in incoming && it.toNodeId in incoming }.groupBy { it.fromNodeId }
+        for (list in routes.values) for (route in list) incoming[route.toNodeId] = incoming.getValue(route.toNodeId) + 1
+        val ready = ArrayDeque(incoming.filterValues { it == 0 }.keys)
+        var remaining = incoming.size
+        while (ready.isNotEmpty()) {
+            val id = ready.removeFirst()
+            remaining--
+            for (edge in routes[id].orEmpty()) {
+                val count = incoming.getValue(edge.toNodeId) - 1
+                incoming[edge.toNodeId] = count
+                if (count == 0) ready.addLast(edge.toNodeId)
+            }
+        }
+        return remaining == 0
+    }
+
     /** Get the failure edge for a node, if any. */
     fun failureEdge(nodeId: String): FlowEdge? =
         edges.firstOrNull { it.fromNodeId == nodeId && it.isFailurePath }
