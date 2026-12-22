@@ -123,6 +123,7 @@ class SlotConfigActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         if (isLoading) return
         outState.putSerializable("draft.actions", ArrayList(configuredActions))
+        outState.putInt("draft.appPickerActionIndex", appPickerActionIndex)
         outState.putString("latitude", lat)
         outState.putString("longitude", lng)
         outState.putInt("radius", radius)
@@ -132,6 +133,7 @@ class SlotConfigActivity : AppCompatActivity() {
     }
 
     private fun restoreDraft(state: Bundle) {
+        appPickerActionIndex = state.getInt("draft.appPickerActionIndex", -1)
         @Suppress("DEPRECATION")
         configuredActions = (state.getSerializable("draft.actions") as List<*>).filterIsInstance<ConfiguredAction>()
         lat = state.getString("latitude").orEmpty()

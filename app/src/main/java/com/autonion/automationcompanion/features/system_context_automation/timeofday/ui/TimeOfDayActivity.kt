@@ -302,6 +302,7 @@ class TimeOfDayConfigActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         if (slotId != -1L && !loaded) return
         outState.putSerializable("draft.actions", ArrayList(configuredActionsState))
+        outState.putInt("draft.appPickerActionIndex", appPickerActionIndex)
     }
 
     private var loaded = false
@@ -310,6 +311,7 @@ class TimeOfDayConfigActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         slotId = intent.getLongExtra("slotId", -1L)
         if (savedInstanceState?.containsKey("draft.actions") == true) {
+            appPickerActionIndex = savedInstanceState.getInt("draft.appPickerActionIndex", -1)
             @Suppress("DEPRECATION")
             configuredActionsState = (savedInstanceState.getSerializable("draft.actions") as List<*>)
                 .filterIsInstance<ConfiguredAction>()

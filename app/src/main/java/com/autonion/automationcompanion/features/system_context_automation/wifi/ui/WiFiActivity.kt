@@ -369,6 +369,7 @@ class WiFiConfigActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         if (slotId != -1L && !loaded) return
         outState.putSerializable("draft.actions", ArrayList(configuredActionsState))
+        outState.putInt("draft.appPickerActionIndex", appPickerActionIndex)
         outState.putString("ssid", ssidFilter)
         outState.putString("state", connectionState.name)
     }
@@ -379,6 +380,7 @@ class WiFiConfigActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         slotId = intent.getLongExtra("slotId", -1L)
         if (savedInstanceState?.containsKey("draft.actions") == true) {
+            appPickerActionIndex = savedInstanceState.getInt("draft.appPickerActionIndex", -1)
             @Suppress("DEPRECATION")
             configuredActionsState = (savedInstanceState.getSerializable("draft.actions") as List<*>)
                 .filterIsInstance<ConfiguredAction>()
