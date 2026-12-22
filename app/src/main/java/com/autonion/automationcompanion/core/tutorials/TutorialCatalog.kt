@@ -49,6 +49,16 @@ internal class TutorialCatalog private constructor(private val videos: Map<Strin
     fun overview(version: String): TutorialVideo? =
         videos["whats_new_" + version.replace('.', '_')] ?: this[Tutorial.WHATS_NEW]
 
+    /** One overview, then available features in the same order as the app. */
+    fun library(version: String, assistedRecording: Boolean): Map<Tutorial, TutorialVideo> = buildMap {
+        overview(version)?.let { put(Tutorial.WHATS_NEW, it) }
+        for (topic in Tutorial.entries) {
+            if (topic == Tutorial.WHATS_NEW || topic == Tutorial.WHATS_NEW_1_2_0) continue
+            if (topic == Tutorial.RECORD_WITH_ASSISTANCE && !assistedRecording) continue
+            this@TutorialCatalog[topic]?.let { put(topic, it) }
+        }
+    }
+
     fun updated(body: String): TutorialCatalog {
         val document = Json.decodeFromString<TutorialDocument>(body)
         require(document.schemaVersion == 1)

@@ -18,19 +18,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.autonion.automationcompanion.AutomationCompanionApplication
 import com.autonion.automationcompanion.core.tutorials.Tutorial
+import com.autonion.automationcompanion.core.tutorials.TutorialCatalog
 import com.autonion.automationcompanion.core.tutorials.TutorialStatus
 import com.autonion.automationcompanion.core.tutorials.TutorialVideo
 import com.autonion.automationcompanion.ui.separatingFold
 
 @Composable
-private fun videoFor(topic: Tutorial, release: String? = null): TutorialVideo? {
+internal fun currentTutorialCatalog(): TutorialCatalog {
     val app = LocalContext.current.applicationContext as AutomationCompanionApplication
-    val catalog by app.tutorials.catalog.collectAsState()
+    return app.tutorials.catalog.collectAsState().value
+}
+
+@Composable
+private fun videoFor(topic: Tutorial, release: String? = null): TutorialVideo? {
+    val catalog = currentTutorialCatalog()
     return if (release == null) catalog[topic] else catalog.overview(release)
 }
 
 @Composable
-private fun openVideo(video: TutorialVideo): () -> Unit {
+internal fun openTutorialVideo(video: TutorialVideo): () -> Unit {
     val uri = LocalUriHandler.current
     val context = LocalContext.current
     return {
@@ -48,7 +54,7 @@ private fun openVideo(video: TutorialVideo): () -> Unit {
 @Composable
 internal fun TutorialIcon(topic: Tutorial, tint: Color, release: String? = null) {
     val video = videoFor(topic, release) ?: return
-    val watch = openVideo(video)
+    val watch = openTutorialVideo(video)
     val earlier = video.status == TutorialStatus.EARLIER
     var showNotice by remember(video) { mutableStateOf(false) }
     val label = if (release == null) "Watch tutorial" else "Watch overview"
@@ -86,7 +92,7 @@ private fun EarlierVideoNotice(release: String?, dismiss: () -> Unit, watch: () 
 @Composable
 internal fun TutorialTextButton(topic: Tutorial, tint: Color) {
     val video = videoFor(topic) ?: return
-    TextButton(onClick = openVideo(video), colors = ButtonDefaults.textButtonColors(contentColor = tint)) {
+    TextButton(onClick = openTutorialVideo(video), colors = ButtonDefaults.textButtonColors(contentColor = tint)) {
         Icon(Icons.Default.PlayCircle, null, Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -101,7 +107,7 @@ internal fun TutorialTextButton(topic: Tutorial, tint: Color) {
 @Composable
 internal fun TutorialMenuItem(topic: Tutorial, dismiss: () -> Unit) {
     val video = videoFor(topic) ?: return
-    val watch = openVideo(video)
+    val watch = openTutorialVideo(video)
     val assisted = topic == Tutorial.RECORD_WITH_ASSISTANCE
     DropdownMenuItem(
         text = {

@@ -49,7 +49,7 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     PanelRow(HomeGlyph.Shield, "Excluded apps", "Choose where automation pauses", { selection = "excluded" },
                         compact = tabletop, selected = split && selection == "excluded")
                     PanelRow(HomeGlyph.Backup, "Backup & restore", "Save a file or restore your data", { selection = "backup" }, true,
-                        compact = tabletop, selected = split && selection != "excluded")
+                        compact = tabletop, selected = split && (selection == null || selection == "backup"))
                     PanelRow(HomeGlyph.Profile, "Age & compliance", "Google Play age sharing and approval",
                         { onOpen("settings/age_compliance") }, true, compact = tabletop)
                     if (Build.VERSION.SDK_INT >= 36) {
@@ -73,8 +73,11 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             val feedback: @Composable () -> Unit = {
                 PanelTitle("Help & feedback")
                 AppPanel {
-                    PanelRow(HomeGlyph.Mail, "Email the developer", "Report a bug privately", email)
-                    PanelRow(HomeGlyph.Ticket, "Open a GitHub issue", "Public issue tracker", github, true)
+                    PanelRow(null, "Video tutorials", "Watch feature demos on YouTube",
+                        { selection = "tutorials" }, selected = split && selection == "tutorials", compact = tabletop,
+                        leading = { WorkspaceIcon(WorkspaceGlyph.Play, Modifier.size(30.dp)) })
+                    PanelRow(HomeGlyph.Mail, "Email the developer", "Report a bug privately", email, true, compact = tabletop)
+                    PanelRow(HomeGlyph.Ticket, "Open a GitHub issue", "Public issue tracker", github, true, compact = tabletop)
                 }
             }
             PanelPage("Settings", onBack, maxContentWidth = if (tabletop) 1000.dp else 620.dp) {
@@ -98,11 +101,14 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             }
         } else details.SaveableStateProvider(selection ?: "backup") {
             val back = close.takeUnless { split }
-            if (selection == "excluded") ExclusionContent(back)
-            else BackupContent(back, backupPage, { page ->
-                selection = "backup"
-                backupPage = page
-            })
+            when (selection) {
+                "tutorials" -> VideoTutorialsContent(back)
+                "excluded" -> ExclusionContent(back)
+                else -> BackupContent(back, backupPage, { page ->
+                    selection = "backup"
+                    backupPage = page
+                })
+            }
         }
     }
 }

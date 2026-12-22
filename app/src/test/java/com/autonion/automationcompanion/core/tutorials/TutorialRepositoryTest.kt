@@ -72,6 +72,37 @@ class TutorialRepositoryTest {
         assertEquals(TutorialStatus.EARLIER, removed.overview("1.2.0")?.status)
     }
 
+    @Test fun libraryUsesOneOverviewAndMatchesAssistedRecordingAvailability() {
+        val catalog = TutorialCatalog.empty.updated(bundled).updated(document(
+            """"whats_new_1_2_0":$current,"record_with_assistance":$earlier,"hardware_remote":null"""
+        ))
+        val all = catalog.library("1.2.0", assistedRecording = true)
+        assertEquals(listOf(Tutorial.WHATS_NEW, Tutorial.GESTURE, Tutorial.RECORD_WITH_ASSISTANCE), all.keys.toList())
+        assertEquals(TutorialStatus.CURRENT, all[Tutorial.WHATS_NEW]?.status)
+        val legacy = catalog.library("1.2.1", assistedRecording = false)
+        assertEquals(listOf(Tutorial.WHATS_NEW, Tutorial.GESTURE), legacy.keys.toList())
+        assertEquals(TutorialStatus.EARLIER, legacy[Tutorial.WHATS_NEW]?.status)
+    }
+
+    @Test fun publishedChangeRemovalAndRollbackReachTheLibraryOnOneInstall() {
+        val repo = repository()
+        fun refreshWith(entries: String): Map<Tutorial, TutorialVideo> {
+            now += 86_400_000L
+            reply = { document(entries) }
+            repo.refresh()
+            return repo.catalog.value.library("1.2.0", assistedRecording = true)
+        }
+        val original = refreshWith(""""gesture_recording":$earlier""")
+        val updated = refreshWith(""""gesture_recording":$current,"debugger":$earlier""")
+        assertEquals("New_1234567", updated[Tutorial.GESTURE]?.videoId)
+        assertEquals(TutorialStatus.EARLIER, updated[Tutorial.DEBUGGER]?.status)
+        val removed = refreshWith(""""gesture_recording":null,"debugger":null,"whats_new":null""")
+        assertTrue(removed.isEmpty())
+        val restored = refreshWith(""""gesture_recording":$earlier,"whats_new":$earlier""")
+        assertEquals(original, restored)
+        assertEquals(4, calls)
+    }
+
     @Test fun dailyLimitIncludesRestartsAndRecoversFromClockRollback() {
         val repo = repository()
         repo.refresh()

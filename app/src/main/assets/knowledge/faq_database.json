@@ -1897,6 +1897,39 @@
     ]
   },
   {
+    "question": "Where can I find video tutorials for Autonion?",
+    "answer": "Open Settings → Help & feedback → Video tutorials. Choose a feature to watch its demo on YouTube. You can browse the list offline without a model or a paired desktop. Watching a video requires internet access.",
+    "tags": [
+      "video tutorials",
+      "youtube",
+      "demos",
+      "settings",
+      "offline"
+    ]
+  },
+  {
+    "question": "Why does a tutorial look different from my screen?",
+    "answer": "Videos under Earlier version show older controls. If a demo mentions Semantic Automation, open Flow Builder and tap the Trace face above Run for Record with assistance on Android 14 or later. For the latest release notes, see Settings → What’s new.",
+    "tags": [
+      "tutorial",
+      "earlier version",
+      "semantic automation",
+      "trace",
+      "what’s new"
+    ]
+  },
+  {
+    "question": "How do video links update and what does GitHub receive?",
+    "answer": "When you open or return to Autonion online, it checks a public GitHub Pages file for video links, normally at most once every 24 hours. GitHub receives your IP address. The request includes no chat, clipboard, screen or automation content. Autonion keeps the last valid list and opens YouTube only when you choose a video.",
+    "tags": [
+      "tutorials",
+      "github pages",
+      "privacy",
+      "video links",
+      "refresh"
+    ]
+  },
+  {
     "question": "Can I replay a recorded flow without an AI model?",
     "answer": "Yes. Check the graph and choose Run. Flow Builder follows your configured steps, branches, limits and delays. Accessibility or Android screen sharing may still be necessary. Apps you open can need a connection. Use Stop to end the run.",
     "tags": [
