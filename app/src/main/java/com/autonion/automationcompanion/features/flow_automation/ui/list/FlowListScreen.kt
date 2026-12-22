@@ -9,6 +9,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.*
 import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.FlowPreview
@@ -117,7 +119,8 @@ fun FlowListScreen(
 
     AuroraBackground {
         Workspace(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) { size ->
-            val split = size.split && (flows.isNotEmpty() || size.first != null)
+            val emptyLibrary = flows.isEmpty() && drafts.isEmpty()
+            val split = !emptyLibrary && size.split && (flows.isNotEmpty() || size.first != null)
             val library: @Composable () -> Unit = {
                 Column(Modifier.fillMaxSize()) {
                     PanelHeader("Flow Builder", onBack) {
@@ -138,9 +141,10 @@ fun FlowListScreen(
                             com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.stop(context, running.flowId)
                         }) { Text("Stop running flow") }
                     }
-                    if (flows.isEmpty() && drafts.isEmpty() && !split) {
+                    if (emptyLibrary) {
                         FeatureStart(HomeGlyph.Flow, "Build your first flow",
-                            "Connect steps by hand or let Trace guide you through recording.",
+                            if (android.os.Build.VERSION.SDK_INT >= 34) "Connect steps by hand or let Trace guide you through recording."
+                            else "Add steps and connect them to create an automation.",
                             "New flow", { start(onCreateNew) }, { start(onRecord) })
                     } else {
                         LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(4.dp),
@@ -181,7 +185,7 @@ fun FlowListScreen(
                                     .semantics { contentDescription = "Record with assistance" }
                                     .heightIn(min = 52.dp).padding(8.dp), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     Alignment.CenterVertically) {
-                                    TraceOrb(Modifier.size(32.dp))
+                                    TraceOrb(Modifier.size(32.dp), compactIdle = true)
                                     Text(if (size.width < 360.dp) "Trace" else "Record with Trace", color = panels.ink,
                                         fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
                                 }
@@ -193,7 +197,17 @@ fun FlowListScreen(
             }
             if (!split) library() else size.Panes(size.width.times(.36f).coerceIn(330.dp, 438.dp), library) {
                 if (current == null) {
-                    Box(Modifier.fillMaxSize(), Alignment.Center) { FeatureArt(HomeGlyph.Flow) }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        FeatureArt(HomeGlyph.Flow, if (size.tabletop) 96.dp else 160.dp)
+                        if (flows.isEmpty()) {
+                            Text("Resume a draft", fontWeight = FontWeight.Bold, color = panels.ink)
+                            Text("Choose a draft to continue editing its steps.", color = panels.sub)
+                        } else {
+                            Text("No matching flows", color = panels.ink)
+                            TextButton({ query = "" }) { Text("Clear search", color = panels.soft) }
+                        }
+                    }
                 } else {
                     Column(Modifier.fillMaxSize().padding(vertical = 10.dp).workspaceSurface().padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

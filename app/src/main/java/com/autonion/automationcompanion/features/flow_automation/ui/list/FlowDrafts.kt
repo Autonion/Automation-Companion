@@ -87,7 +87,7 @@ internal fun FlowDrafts(
             ContourWave(Modifier.fillMaxWidth().height(76.dp))
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TraceOrb(Modifier.size(38.dp))
+                TraceOrb(Modifier.size(38.dp), compactIdle = true)
                 Column(Modifier.weight(1f)) {
                     Text(if (drafts.size == 1) "Continue draft" else "Drafts · ${drafts.size}",
                         color = panels.violet, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

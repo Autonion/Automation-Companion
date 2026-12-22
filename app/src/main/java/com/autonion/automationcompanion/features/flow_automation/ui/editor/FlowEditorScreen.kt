@@ -343,7 +343,7 @@ fun FlowEditorScreen(
                         else android.widget.Toast.makeText(context, "Assisted recording requires Android 14", android.widget.Toast.LENGTH_LONG).show()
                     }.semantics { contentDescription = "Record with assistance" }.padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TraceOrb(Modifier.size(34.dp))
+                        TraceOrb(Modifier.size(34.dp), compactIdle = true)
                         if (!tight) Text("Trace", color = panels.soft, fontWeight = FontWeight.SemiBold)
                     }
                 }

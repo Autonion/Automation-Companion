@@ -35,13 +35,15 @@ internal enum class TraceExpression(val left: FloatArray, val right: FloatArray,
 }
 
 @Composable
-internal fun TraceOrb(modifier: Modifier, expression: TraceExpression = TraceExpression.READY, circular: Boolean = false) {
-    AndroidView(modifier = modifier, factory = { TraceOrbView(it, circular).apply {
+internal fun TraceOrb(modifier: Modifier, expression: TraceExpression = TraceExpression.READY,
+                      circular: Boolean = false, compactIdle: Boolean = false) {
+    AndroidView(modifier = modifier, factory = { TraceOrbView(it, circular, compactIdle).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     } }, update = { it.show(expression) })
 }
 
-internal class TraceOrbView(context: Context, circular: Boolean = false) : View(context) {
+internal class TraceOrbView(context: Context, circular: Boolean = false,
+                            private val compactIdle: Boolean = false) : View(context) {
     private val shell = Path().apply {
         if (circular) {
             addCircle(64f, 64f, 63f, Path.Direction.CW)
@@ -82,11 +84,54 @@ internal class TraceOrbView(context: Context, circular: Boolean = false) : View(
     private var pendingSave = false
     private var glance = 0f
     private var direction = 1
+
+    // At 32–38 dp a glance travels less than two dp. Draw only the distinct
+    // poses, with no frame callbacks while the eyes are still. The active
+    // recorder keeps its full-speed expression, search and save animations.
+    private var pose = 0
+    private val idlePose = object : Runnable {
+        override fun run() {
+            if (!visible || !hasWindowFocus() || winking || expression != TraceExpression.READY) return
+            if (!motionEnabled) {
+                resetPose()
+                return
+            }
+            if (pose == 0) direction = -direction
+            val frame = idlePoses[pose]
+            glance = frame.gaze * direction
+            from = TraceExpression.READY
+            to = TraceExpression.BLINK
+            progress = frame.blink
+            invalidate()
+            pose = (pose + 1) % idlePoses.size
+            postDelayed(this, frame.holdMs)
+        }
+    }
+
+    private fun resetPose() {
+        removeCallbacks(idlePose)
+        pose = 0
+        glance = 0f
+        from = expression
+        to = expression
+        progress = 1f
+        invalidate()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!compactIdle || expression != TraceExpression.READY || winking) return
+        if (hasWindowFocus) scheduleBlink() else resetPose()
+    }
+
     private val gaze = ValueAnimator.ofFloat(0f, 1f, 1f, 0f).apply {
         duration = 1150
         addUpdateListener {
-            glance = (it.animatedValue as Float) * direction
-            invalidate()
+            val next = (it.animatedValue as Float) * direction
+            if (glance != next) {
+                glance = next
+                invalidate()
+            }
         }
     }
     private val look = Runnable {
@@ -97,6 +142,8 @@ internal class TraceOrbView(context: Context, circular: Boolean = false) : View(
     }
     private fun stopGaze() {
         removeCallbacks(look)
+        removeCallbacks(idlePose)
+        pose = 0
         gaze.cancel()
         glance = 0f
     }
@@ -121,7 +168,12 @@ internal class TraceOrbView(context: Context, circular: Boolean = false) : View(
     private fun scheduleBlink() {
         removeCallbacks(blink)
         removeCallbacks(look)
+        removeCallbacks(idlePose)
         if (!visible || winking || !motionEnabled) return
+        if (compactIdle && expression == TraceExpression.READY) {
+            if (hasWindowFocus()) postDelayed(idlePose, 1000L)
+            return
+        }
         // Brief glances between blinks avoid a continuous redraw while the orb is resting.
         postDelayed(look, if (expression == TraceExpression.SEARCHING) 420 else 850)
         postDelayed(blink, if (direction < 0) 3050 else 2550)
@@ -181,6 +233,17 @@ internal class TraceOrbView(context: Context, circular: Boolean = false) : View(
             progress = 1f
             invalidate()
         }
+    }
+
+    private data class Pose(val holdMs: Long, val gaze: Float = 0f, val blink: Float = 0f)
+
+    private companion object {
+        val idlePoses = listOf(
+            Pose(36, .10f), Pose(36, .35f), Pose(36, .65f), Pose(36, .90f), Pose(350, 1f),
+            Pose(36, .90f), Pose(36, .65f), Pose(36, .35f), Pose(36, .10f), Pose(1600),
+            Pose(32, blink = .18f), Pose(32, blink = .60f), Pose(32, blink = .88f), Pose(70, blink = 1f),
+            Pose(32, blink = .88f), Pose(32, blink = .60f), Pose(32, blink = .18f), Pose(3600)
+        )
     }
 
     private fun curve(canvas: Canvas, a: FloatArray, b: FloatArray) {

@@ -43,6 +43,40 @@ class OverlayDeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = inst.targetContext
 
+    @Test fun compactTraceStillGlancesAndBlinksBetweenRests() {
+        assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        ActivityScenario.launch(LocationSlotsActivity::class.java).use { scenario ->
+            lateinit var face: TraceOrbView
+            scenario.onActivity { activity ->
+                face = TraceOrbView(activity, compactIdle = true)
+                activity.setContentView(FrameLayout(activity).apply { addView(face, 128, 128) })
+            }
+            inst.waitForIdleSync()
+            // Inspect the blue eye in the view's own 128-unit coordinates. No screen capture.
+            var moved = false
+            var blinked = false
+            var reopened = false
+            val deadline = SystemClock.uptimeMillis() + 5500
+            while (SystemClock.uptimeMillis() < deadline && !(moved && reopened)) {
+                inst.runOnMainSync {
+                    if (!face.hasWindowFocus() || !face.isLaidOut) return@runOnMainSync
+                    val bitmap = face.drawToBitmap()
+                    try {
+                        fun eye(x: Int, y: Int) = Color.green(bitmap.getPixel(x, y)) > 140
+                        val row = (15..62).filter { eye(it, 52) }
+                        if (row.isNotEmpty() && row.size < 18 && kotlin.math.abs(row.average() - 39) > 3)
+                            moved = true
+                        if (row.size > 20 && !eye(39, 44)) blinked = true
+                        if (blinked && eye(39, 44)) reopened = true
+                    } finally { bitmap.recycle() }
+                }
+                SystemClock.sleep(25)
+            }
+            assertTrue("Missing lateral eye motion", moved)
+            assertTrue("Missing blink", blinked && reopened)
+        }
+    }
+
     private fun save(view: View, name: String) {
         val bitmap = view.drawToBitmap()
         try {
