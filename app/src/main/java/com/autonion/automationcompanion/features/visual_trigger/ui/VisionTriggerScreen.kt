@@ -6,6 +6,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.isSystemInDarkTheme
+import com.autonion.automationcompanion.ui.components.HomeGlyph
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -180,8 +181,6 @@ fun VisionTriggerScreen(
                             ) {
                                 VisionPresetCard(
                                     preset = preset,
-                                    isDark = isDark,
-                                    primary = primary,
                                     onClick = { detailPreset = preset },
                                     onRun = { onRunPreset(preset.id) },
                                     onDelete = { presetToDelete = preset },
@@ -212,8 +211,6 @@ fun VisionTriggerScreen(
                             ) {
                                 VisionPresetCard(
                                     preset = preset,
-                                    isDark = isDark,
-                                    primary = primary,
                                     onClick = { detailPreset = preset },
                                     onRun = { onRunPreset(preset.id) },
                                     onDelete = { presetToDelete = preset }
@@ -347,8 +344,6 @@ fun VisionTriggerScreen(
 @Composable
 fun VisionPresetCard(
     preset: VisionPreset,
-    isDark: Boolean,
-    primary: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
     onRun: () -> Unit,
     onDelete: () -> Unit,
@@ -358,8 +353,7 @@ fun VisionPresetCard(
         name = preset.name,
         summary = "${preset.regions.size} region${if (preset.regions.size != 1) "s" else ""} • ${preset.executionMode.displayLabel}",
         captureImagePath = preset.captureImagePath,
-        isDark = isDark,
-        primary = primary,
+        glyph = HomeGlyph.Visual,
         onClick = onClick,
         onRun = onRun,
         onDelete = onDelete,

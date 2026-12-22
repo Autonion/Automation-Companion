@@ -5,7 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.autonion.automationcompanion.ui.components.HomeGlyph
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -326,7 +326,7 @@ private fun AgentPresetItem(
         captureImagePath = remember(preset.steps) {
             preset.steps.sortedBy { it.orderIndex }.firstNotNullOfOrNull { it.captureImagePath }
         },
-        isDark = isSystemInDarkTheme(),
+        glyph = HomeGlyph.Recognition,
         onClick = onView,
         onRun = onPlay,
         onDelete = onDelete,
