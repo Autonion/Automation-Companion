@@ -76,7 +76,7 @@ import com.autonion.automationcompanion.features.semantic_automation.core.Semant
 import com.autonion.automationcompanion.features.semantic_automation.ui.CloudModelLookup
 import com.autonion.automationcompanion.features.semantic_automation.ui.CloudApiDisclaimerDialog
 import com.autonion.automationcompanion.ui.components.ChatHistoryPanel
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Date
@@ -1273,7 +1273,6 @@ private fun ChatWelcome(
     canAsk: Boolean, verified: Boolean, model: String, status: String?, compact: Boolean,
     onModels: () -> Unit, onBrowse: () -> Unit, onFlow: () -> Unit, suggest: (String) -> Unit
 ) {
-    val uri = LocalUriHandler.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val tight = maxHeight < 320.dp
         val paired = tight && maxWidth >= 380.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -1314,9 +1313,7 @@ private fun ChatWelcome(
                                 color = panels.ink, fontSize = 13.sp)
                             Icon(Icons.Default.ExpandMore, "Change assistant", tint = panels.soft)
                         }
-                        IconButton({ uri.openUri(YouTubeTutorials.OMNI_CHAT) }) {
-                            Icon(Icons.Default.PlayCircle, "Watch tutorial", tint = panels.soft)
-                        }
+                        TutorialIcon(Tutorial.OMNI_CHAT, panels.soft)
                     }
                 } else {
                     if (paired) {
@@ -1340,12 +1337,9 @@ private fun ChatWelcome(
 
 @Composable
 private fun AssistantPicker(canAsk: Boolean, onBack: () -> Unit, onChoose: (InferenceMode) -> Unit) {
-    val uri = LocalUriHandler.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         PanelHeader("Connect an assistant", onBack) {
-            IconButton({ uri.openUri(YouTubeTutorials.OMNI_CHAT) }) {
-                Icon(Icons.Default.PlayCircle, "Watch tutorial", tint = panels.soft)
-            }
+            TutorialIcon(Tutorial.OMNI_CHAT, panels.soft)
         }
         Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Choose where your messages are processed. You can change this anytime.", color = panels.sub, fontSize = 15.sp)

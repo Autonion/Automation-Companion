@@ -18,7 +18,6 @@ internal data class WhatsNewRelease(
     val releaseDate: String = "December 2026",
     val headline: String = "Record flows with Trace",
     val description: String = "Semantic Automation has moved to Flow Builder. Describe a task or show Trace what to look for, then approve each step before saving.",
-    val youtubeUrl: String = YouTubeTutorials.WHATS_NEW,
     val features: List<WhatsNewItem>
 )
 

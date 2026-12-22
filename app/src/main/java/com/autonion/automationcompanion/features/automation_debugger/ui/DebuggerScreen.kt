@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.automation_debugger.CategorySummary
 import com.autonion.automationcompanion.features.automation_debugger.DebuggerViewModel
 import com.autonion.automationcompanion.ui.components.*
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.ui.AdaptivePanels
 import com.autonion.automationcompanion.ui.HomePane
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
@@ -50,6 +51,7 @@ fun DebuggerScreen(
                 "Use **Clear All** to reset logs when troubleshooting"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Debugger,
+            tutorial = Tutorial.DEBUGGER,
             onDismiss = { onboardingPrefs.markTipSeen("debugger"); showTip = false }
         )
     }
@@ -83,6 +85,7 @@ fun DebuggerScreen(
         }
         val active = category.takeIf { pane == HomePane.First }
         PanelPage("Debugger", onBack, actions = {
+            TutorialIcon(Tutorial.DEBUGGER, panels.ink)
             IconButton({ startWalkthrough("debugger") }) { Icon(Icons.Outlined.Info, "Take a walkthrough", tint = panels.ink) }
             IconButton({ showClearDialog = true }, enabled = totalCount > 0) {
                 Icon(Icons.Default.DeleteOutline, "Clear all logs", tint = if (totalCount > 0) panels.ink else panels.muted)

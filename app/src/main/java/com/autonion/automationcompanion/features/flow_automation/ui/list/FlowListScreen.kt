@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import com.autonion.automationcompanion.ui.components.*
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,7 +66,6 @@ fun FlowListScreen(
     val flows by viewModel.flows.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val startWalkthrough = LocalStartWalkthrough.current
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
     var query by rememberSaveable { mutableStateOf("") }
     var byName by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -131,7 +130,10 @@ fun FlowListScreen(
                         Box {
                             IconButton({ more = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
                             DropdownMenu(more, { more = false }) {
-                                DropdownMenuItem({ Text("Watch video tutorial") }, { more = false; uri.openUri(YouTubeTutorials.FLOW_BUILDER) })
+                                TutorialMenuItem(Tutorial.FLOW_BUILDER) { more = false }
+                                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                    TutorialMenuItem(Tutorial.RECORD_WITH_ASSISTANCE) { more = false }
+                                }
                                 DropdownMenuItem({ Text("Take a walkthrough") }, { more = false; startWalkthrough("flow_builder") })
                             }
                         }

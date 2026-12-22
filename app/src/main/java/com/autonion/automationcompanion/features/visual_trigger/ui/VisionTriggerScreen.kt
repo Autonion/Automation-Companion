@@ -32,9 +32,7 @@ import com.autonion.automationcompanion.features.visual_trigger.service.VisionEx
 import com.autonion.automationcompanion.ui.components.PresetPreviewCard
 import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.ui.platform.LocalUriHandler
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.ui.isTablet
 import com.autonion.automationcompanion.ui.rememberWindowWidthSize
@@ -53,7 +51,6 @@ fun VisionTriggerScreen(
     val isDark = isSystemInDarkTheme()
     val primary = MaterialTheme.colorScheme.primary
     val startWalkthrough = LocalStartWalkthrough.current
-    val uriHandler = LocalUriHandler.current
     val tablet = isTablet()
     val windowWidthSize = rememberWindowWidthSize()
 
@@ -114,9 +111,7 @@ fun VisionTriggerScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { uriHandler.openUri(YouTubeTutorials.VISUAL_TRIGGER) }) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = "Watch Video Tutorial", tint = MaterialTheme.colorScheme.onSurface)
-                        }
+                        TutorialIcon(Tutorial.VISUAL_TRIGGERS, MaterialTheme.colorScheme.onSurface)
                         IconButton(onClick = { startWalkthrough("visual_trigger") }) {
                             Icon(Icons.Outlined.Info, contentDescription = "Take a Walkthrough", tint = MaterialTheme.colorScheme.onSurface)
                         }
@@ -148,7 +143,7 @@ fun VisionTriggerScreen(
                 ) {
                     FeatureStart(HomeGlyph.Visual, "Choose a visual target",
                         "Capture an image or part of the screen and choose what happens on a match.",
-                        "Add visual trigger", { showNameDialog = true }) { uriHandler.openUri(YouTubeTutorials.VISUAL_TRIGGER) }
+                        "Add visual trigger", { showNameDialog = true }, tutorial = Tutorial.VISUAL_TRIGGERS)
                 }
             } else {
                 val horizontalPad = when (windowWidthSize) {

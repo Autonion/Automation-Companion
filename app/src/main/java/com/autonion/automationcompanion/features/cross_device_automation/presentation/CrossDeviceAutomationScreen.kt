@@ -58,8 +58,7 @@ import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Close
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
-import androidx.compose.ui.platform.LocalUriHandler
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.ui.components.ChatHistoryPanel
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
@@ -88,7 +87,6 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
     var showPermissionDialog by remember { mutableStateOf(false) }
 
     val startWalkthrough = LocalStartWalkthrough.current
-    val uriHandler = LocalUriHandler.current
     var showHardwareRemoteSheet by rememberSaveable { mutableStateOf(false) }
     val isHardwareRemoteActive by HardwareButtonMapper.isActive.collectAsState()
 
@@ -105,7 +103,7 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                 "Turn on **Sync clipboard** to share copied text."
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Devices,
-            youtubeLink = YouTubeTutorials.CROSS_DEVICE,
+            tutorial = Tutorial.CROSS_DEVICE,
             onDismiss = { onboardingPrefs.markTipSeen("cross_device"); showTip = false },
             onShowWalkthrough = { showTip = false; startWalkthrough("cross_device") }
         )
@@ -191,7 +189,7 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Watch video tutorial") }, { menu = false; uriHandler.openUri(YouTubeTutorials.CROSS_DEVICE) })
+                            TutorialMenuItem(Tutorial.CROSS_DEVICE) { menu = false }
                             DropdownMenuItem({ Text("Take a walkthrough") }, { menu = false; startWalkthrough("cross_device") })
                         }
                     }

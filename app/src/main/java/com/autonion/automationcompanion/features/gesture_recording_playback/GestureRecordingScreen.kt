@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
@@ -45,7 +45,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
                 "Use the **play button** to replay a recorded gesture preset"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Gesture,
-            youtubeLink = YouTubeTutorials.GESTURE,
+            tutorial = Tutorial.GESTURE,
             onDismiss = { onboardingPrefs.markTipSeen("gesture_recording"); showTip = false }
         )
     }

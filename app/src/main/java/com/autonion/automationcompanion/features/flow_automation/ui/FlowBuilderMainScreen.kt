@@ -27,7 +27,7 @@ import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowE
 import com.autonion.automationcompanion.features.flow_automation.ui.list.FlowListScreen
 import com.autonion.automationcompanion.features.flow_automation.ui.list.FlowListViewModel
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 
 private const val INNER_NAV_ANIM_DURATION = 250
 
@@ -65,7 +65,7 @@ fun FlowBuilderMainScreen(
                 "**Long-press** a node for options like duplicate, delete, or configure"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Flow,
-            youtubeLink = YouTubeTutorials.FLOW_BUILDER,
+            tutorial = Tutorial.FLOW_BUILDER,
             onDismiss = { onboardingPrefs.markTipSeen("flow_builder"); showTip = false }
         )
     }

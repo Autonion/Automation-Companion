@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircle
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +44,7 @@ private val AccentBlue = Color(0xFF448AFF)
  * @param title         Feature name displayed at the top
  * @param tips          List of tip strings. Text wrapped in ** ** is rendered bold + accented.
  * @param icon          Feature icon
- * @param youtubeLink   Optional YouTube tutorial URL
+ * @param tutorial      Optional tutorial for this feature
  * @param onDismiss     Called when "Got it" is tapped — caller should mark tip as seen
  * @param onShowWalkthrough  Optional — if provided, shows a "Show me how" button
  */
@@ -54,11 +53,10 @@ internal fun FeatureTipSheet(
     title: String,
     tips: List<String>,
     icon: HomeGlyph,
-    youtubeLink: String? = null,
+    tutorial: Tutorial? = null,
     onDismiss: () -> Unit,
     onShowWalkthrough: (() -> Unit)? = null
 ) {
-    val uriHandler = LocalUriHandler.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val isDark = isSystemInDarkTheme()
@@ -203,28 +201,7 @@ internal fun FeatureTipSheet(
                 }
             }
 
-            // ── YouTube Tutorial Link ──
-            if (youtubeLink != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                TextButton(
-                    onClick = { uriHandler.openUri(youtubeLink) },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = secondaryTextColor
-                    )
-                ) {
-                    Icon(
-                        Icons.Default.PlayCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = secondaryTextColor
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "Watch Video Tutorial",
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            if (tutorial != null) TutorialTextButton(tutorial, secondaryTextColor)
         }
     }
     if (fold != null) {

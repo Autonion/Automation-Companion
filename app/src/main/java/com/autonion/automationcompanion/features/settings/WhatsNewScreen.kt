@@ -1,14 +1,12 @@
 package com.autonion.automationcompanion.features.settings
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,7 +23,6 @@ fun WhatsNewScreen(
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val release = remember(versionName) { WhatsNewRepository.getCurrentRelease(versionName) }
     LaunchedEffect(release.versionCode) {
         OnboardingPreferences.getInstance(context).markWhatsNewDismissed(release.versionCode)
@@ -33,9 +30,7 @@ fun WhatsNewScreen(
     AdaptivePanels { pane ->
         val detail = pane == HomePane.Second
         PanelPage(if (detail) "In this release" else "What’s new", onBack.takeUnless { detail }, actions = {
-            if (!detail && release.youtubeUrl.isNotBlank()) IconButton({ uriHandler.openUri(release.youtubeUrl) }) {
-                Icon(Icons.Default.PlayCircle, "Watch overview", tint = panels.soft)
-            }
+            if (!detail) TutorialIcon(Tutorial.WHATS_NEW, panels.soft, release.versionName)
         }) {
             if (!detail) AppPanel(tinted = true) {
                 Box {

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.autonion.automationcompanion.ui.components.*
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -78,6 +79,7 @@ fun HardwareRemoteSheet(
                 WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(28.dp))
                 Text("Hardware Remote", Modifier.weight(1f).padding(start = 10.dp), color = panels.ink,
                     fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                TutorialIcon(Tutorial.HARDWARE_REMOTE, panels.ink)
                 IconButton(onDismissRequest) { Icon(Icons.Default.Close, "Close", tint = panels.ink) }
             }
             val hasSingleTap = mappings.keys.any { it.second == GestureType.SINGLE_TAP }

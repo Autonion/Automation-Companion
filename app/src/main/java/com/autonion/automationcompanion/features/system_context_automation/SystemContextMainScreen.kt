@@ -21,7 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,7 +62,6 @@ internal enum class Trigger(val type: String, val label: String, val help: Strin
 fun SystemContextMainScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val startWalkthrough = LocalStartWalkthrough.current
-    val uriHandler = LocalUriHandler.current
 
     // ── First-visit Feature Tip ──
     val onboardingPrefs = remember { OnboardingPreferences.getInstance(context) }
@@ -77,7 +76,7 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                 "Check the **rule count** on each trigger to find saved automations"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.SignalHub,
-            youtubeLink = YouTubeTutorials.SYSTEM_CONTEXT,
+            tutorial = Tutorial.SYSTEM_CONTEXT,
             onDismiss = { onboardingPrefs.markTipSeen("system_context"); showTip = false },
             onShowWalkthrough = { showTip = false; startWalkthrough("system_context") }
         )
@@ -103,9 +102,7 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                     else -> 1
                 }
                 PanelPage("System Context", onBack, actions = {
-                    IconButton({ uriHandler.openUri(YouTubeTutorials.SYSTEM_CONTEXT) }) {
-                        Icon(Icons.Default.PlayCircle, "Watch video tutorial", tint = panels.sub)
-                    }
+                    TutorialIcon(Tutorial.SYSTEM_CONTEXT, panels.sub)
                     IconButton({ startWalkthrough("system_context") }) {
                         Icon(Icons.Outlined.Info, "Take a walkthrough", tint = panels.sub)
                     }

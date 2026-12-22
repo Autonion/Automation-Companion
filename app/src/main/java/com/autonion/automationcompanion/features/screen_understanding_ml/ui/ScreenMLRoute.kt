@@ -37,9 +37,7 @@ import com.autonion.automationcompanion.features.screen_understanding_ml.model.E
 import com.autonion.automationcompanion.ui.components.PresetPreviewCard
 import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.material.icons.outlined.Info
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.ui.platform.LocalUriHandler
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.ui.isTablet
 import com.autonion.automationcompanion.ui.rememberWindowWidthSize
@@ -80,7 +78,7 @@ fun ScreenMLRoute(onBack: () -> Unit) {
                 "Create **multi-step presets** that run automatic UI interactions"
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Recognition,
-            youtubeLink = YouTubeTutorials.SCREEN_ML,
+            tutorial = Tutorial.SCREEN_UNDERSTANDING,
             onDismiss = { onboardingPrefs.markTipSeen("screen_ml"); showTip = false }
         )
     }
@@ -181,7 +179,6 @@ private fun ScreenMLDashboardContent(
     onView: (AutomationPreset) -> Unit,
     onTest: (String) -> Unit = {}
 ) {
-    val uriHandler = LocalUriHandler.current
     val fabScale = remember { Animatable(0f) }
     val startWalkthrough = LocalStartWalkthrough.current
     val tablet = isTablet()
@@ -212,9 +209,7 @@ private fun ScreenMLDashboardContent(
                         navigationIconContentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     actions = {
-                        IconButton(onClick = { uriHandler.openUri(YouTubeTutorials.SCREEN_ML) }) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = "Watch Video Tutorial", tint = MaterialTheme.colorScheme.onSurface)
-                        }
+                        TutorialIcon(Tutorial.SCREEN_UNDERSTANDING, MaterialTheme.colorScheme.onSurface)
                         IconButton(onClick = { startWalkthrough("screen_ml") }) {
                             Icon(Icons.Outlined.Info, contentDescription = "Take a Walkthrough", tint = MaterialTheme.colorScheme.onSurface)
                         }
@@ -238,7 +233,7 @@ private fun ScreenMLDashboardContent(
                 if (presets.isEmpty()) {
                     FeatureStart(HomeGlyph.Recognition, "Find an element on screen",
                         "Choose text or a control, then decide what to do when it appears.",
-                        "Add automation", onAddClick) { uriHandler.openUri(YouTubeTutorials.SCREEN_ML) }
+                        "Add automation", onAddClick, tutorial = Tutorial.SCREEN_UNDERSTANDING)
                 } else if (tablet) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),

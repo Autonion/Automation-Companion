@@ -8,7 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.PlayCircle
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
@@ -210,7 +210,7 @@ internal fun PanelPage(
 @Composable
 internal fun FeatureStart(
     glyph: HomeGlyph, title: String, description: String, action: String,
-    onCreate: () -> Unit, onSecondary: () -> Unit
+    onCreate: () -> Unit, onRecord: (() -> Unit)? = null, tutorial: Tutorial? = null
 ) {
     val fold = separatingFold()
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -250,17 +250,13 @@ internal fun FeatureStart(
                 Spacer(Modifier.height(if (compact) 16.dp else 32.dp))
                 PanelButton(action, onCreate, Modifier.widthIn(min = 226.dp), Icons.Default.Add)
                 Spacer(Modifier.height(10.dp))
-                if (glyph == HomeGlyph.Flow) {
-                    if (!split || android.os.Build.VERSION.SDK_INT >= 34) OutlinedButton(onClick = onSecondary, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
+                if (onRecord != null) {
+                    if (!split || android.os.Build.VERSION.SDK_INT >= 34) OutlinedButton(onClick = onRecord, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
                         shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, panels.edge)) {
                         Text("Record with assistance", color = panels.soft)
                     }
-                } else {
-                    TextButton(onClick = onSecondary) {
-                        Icon(Icons.Default.PlayCircle, null, Modifier.size(20.dp), tint = panels.soft)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Watch tutorial", color = panels.soft)
-                    }
+                } else if (tutorial != null) {
+                    TutorialTextButton(tutorial, panels.soft)
                 }
             }
         }
