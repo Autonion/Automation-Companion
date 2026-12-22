@@ -58,7 +58,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import com.autonion.automationcompanion.features.screen_understanding_ml.model.CapturedTextNode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -765,8 +764,7 @@ class ScreenUnderstandingService : Service() {
 
         scope.launch {
             // 1. Capture interactive elements + text (while target app is in foreground)
-            val a11yElements = AccessibilityAugmenter.captureAllInteractiveElements()
-            val accTextNodes = captureAccessibilityTextNodes()
+            val (a11yElements, accTextNodes) = AccessibilityAugmenter.captureForEditor()
 
             if (a11yElements.isEmpty()) {
                 withContext(Dispatchers.Main) {
@@ -929,12 +927,7 @@ class ScreenUnderstandingService : Service() {
 
             // Pre-capture accessibility data WHILE the target app is still in the foreground.
             // Once the Editor opens, rootInActiveWindow will point to the Editor, not the target.
-            val accTextNodes = captureAccessibilityTextNodes()
-            Log.d(TAG, "Pre-captured ${accTextNodes.size} accessibility text nodes for editor")
-
-            // Pre-capture interactive accessibility elements for augmenting YOLO in the editor
-            val accInteractiveElements = AccessibilityAugmenter.captureAllInteractiveElements()
-            Log.d(TAG, "Pre-captured ${accInteractiveElements.size} interactive accessibility elements for editor")
+            val (accInteractiveElements, accTextNodes) = AccessibilityAugmenter.captureForEditor()
 
             val metadataPath = withContext(Dispatchers.IO) {
                 FileOutputStream(file).use { stream ->
@@ -966,18 +959,6 @@ class ScreenUnderstandingService : Service() {
             return false
         }
     }
-
-    /**
-     * Capture all text nodes from the accessibility tree while the target app is in the foreground.
-     * This must be called BEFORE opening the CaptureEditorActivity.
-     */
-    private fun captureAccessibilityTextNodes(): List<CapturedTextNode> {
-        val nodes = AccessibilityAugmenter.captureAllTextNodes()
-        Log.d(TAG, "Captured ${nodes.size} text nodes from accessibility tree")
-        return nodes
-    }
-
-
 
     private fun stopPlayback() {
         if (isPlaying) {
@@ -1173,6 +1154,14 @@ class ScreenUnderstandingService : Service() {
         }
 
         while (System.currentTimeMillis() - startTime < timeout && isPlaying) {
+            val live = AccessibilityAugmenter.liveMatches(step.anchor)
+            if (live.isNotEmpty()) {
+                // Never substitute an unrelated card or pick by the old position
+                // when more than one live control has the saved identity.
+                if (live.size == 1) return live.single()
+                delay(200)
+                continue
+            }
             val currentElements = latestElements
             val (curW, curH) = frameCache.size()
 

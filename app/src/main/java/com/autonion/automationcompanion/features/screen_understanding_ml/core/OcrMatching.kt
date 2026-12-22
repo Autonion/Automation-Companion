@@ -30,6 +30,19 @@ fun OcrResult.textElements(includeBlocks: Boolean = false): List<UIElement> = bl
 }
 
 object OcrMatching {
+    /** Some browser surfaces expose just a page-sized node plus the address bar.
+     * Offer uncovered lines as text targets, with the same live lookup as the Text tab. */
+    internal fun withUncoveredLines(controls: List<UIElement>, lines: List<UIElement>, height: Int): List<UIElement> {
+        val extra = lines.filter { line ->
+            val box = line.bounds
+            !box.isEmpty && !line.text.isNullOrBlank() && controls.none { control ->
+                val bounds = control.bounds
+                bounds.height() < height * .45f && bounds.contains(box.centerX(), box.centerY())
+            }
+        }
+        return controls + extra
+    }
+
     fun findBest(
         elements: List<UIElement>, step: AutomationStep, width: Float, height: Float
     ): UIElement? {
@@ -63,16 +76,19 @@ object OcrMatching {
      * Keep source order: existing presets joined accessibility nodes in traversal order
      * (and OCR lines in recognition order), which need not match top/left sorting.
      */
+    internal fun containedText(element: UIElement, textElements: List<UIElement>): List<String> =
+        textElements.mapNotNull { line ->
+            if (line.text.isNullOrBlank() || line.bounds.isEmpty) return@mapNotNull null
+            val intersection = RectF(line.bounds)
+            if (intersection.intersect(element.bounds) &&
+                intersection.width() * intersection.height() >= line.bounds.width() * line.bounds.height() * 0.5f
+            ) line.text else null
+        }
+
     fun enrichWithText(elements: List<UIElement>, textElements: List<UIElement>): List<UIElement> {
         return elements.map { element ->
             if (!element.text.isNullOrBlank()) return@map element
-            val text = textElements.filter { line ->
-                if (line.text.isNullOrBlank() || line.bounds.isEmpty) return@filter false
-                val intersection = RectF(line.bounds)
-                intersection.intersect(element.bounds) &&
-                    intersection.width() * intersection.height() /
-                    (line.bounds.width() * line.bounds.height()) >= 0.5f
-            }.joinToString(" ") { it.text.orEmpty() }
+            val text = containedText(element, textElements).joinToString(" ")
             if (text.isBlank()) element else element.copy(text = text)
         }
     }

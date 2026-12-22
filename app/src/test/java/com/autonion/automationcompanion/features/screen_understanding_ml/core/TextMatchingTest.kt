@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TextMatchingTest {
+    @Test fun onlyStandaloneArticleAgeCanChange() {
+        val headline = "Mountain trail 12 opens for the winter"
+        val target = TextMatching.normalize("$headline Daily Gazette 4h")
+        fun matches(vararg fields: String) = TextMatching.sameCardWithNewAge(target, fields.toList())
+        assertTrue(matches(headline, "Daily Gazette", "5 hours ago"))
+        assertFalse(matches(headline.replace("12", "13"), "Daily Gazette", "5h"))
+        assertFalse(matches(headline, "Daily Times", "5h"))
+        assertFalse(matches(headline, "Daily Gazette", "5 comments"))
+        assertFalse(matches(headline, "Daily Gazette 5h"))
+        assertFalse(matches(headline, "Daily Gazette", "5h", "Extra"))
+        assertFalse(TextMatching.sameCardWithNewAge("order 12 3h", listOf("order","12","4h")))
+        assertEquals(0f, TextMatching.score("Delivery in 2 hours", "Delivery in 3 hours"), 0f)
+    }
+
     @Test fun shortLabelsDoNotMatchInsideOtherWords() {
         for ((candidate, target) in listOf("Continue" to "on", "Payment" to "Pay",
             "A" to "B", "Allow" to "Allow all", "Don't allow" to "Allow", "Order 12" to "Order 13")) {

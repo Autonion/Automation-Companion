@@ -206,11 +206,16 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
                         } else {
                             val detector = PerceptionLayer(getApplication())
                             val visual = try { detector.detect(source) } finally { detector.close() }
-                            val combined = OcrMatching.enrichWithText(
-                                visual + AccessibilityAugmenter.filterUndetected(accessibility, visual),
-                                capturedText.map { it.textElement() }
-                            )
-                            if (combined.none { it.text.isNullOrBlank() }) combined else try { OcrMatching.enrich(combined, recognize()) }
+                            val combined = AccessibilityAugmenter.Snapshot(accessibility, capturedText).merge(visual)
+                            // A browser can expose only its toolbar and a single large page container.
+                            val sparse = combined.count { it.bounds.height() < source.height * .45f } < 8 ||
+                                combined.none { it.bounds.centerY() in source.height * .3f..source.height * .85f }
+                            if (!sparse && combined.none { it.text.isNullOrBlank() }) combined else try {
+                                val result = recognize()
+                                val enriched = OcrMatching.enrich(combined, result)
+                                if (sparse) OcrMatching.withUncoveredLines(enriched, result.textElements(), source.height)
+                                else enriched
+                            }
                             catch (failure: Exception) {
                                 if (failure is CancellationException) throw failure
                                 combined

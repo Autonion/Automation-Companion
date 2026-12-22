@@ -378,6 +378,12 @@ class ScreenMLNodeExecutor(
             val curW = bitmap.width.toFloat()
             val curH = bitmap.height.toFloat()
             val detections = try {
+                val live = AccessibilityAugmenter.liveMatches(step.anchor)
+                check(live.size <= 1) { "More than one matching control" }
+                if (live.isNotEmpty()) {
+                    check(provider.isActive()) { "Screen sharing stopped" }
+                    return live.single()
+                }
                 val detected = perceptionLayer.detectWithAccessibilityAugmentation(bitmap)
                 if (anchorText.isNullOrBlank()) detected else perceptionLayer.enrichWithOcr(detected, bitmap)
             } finally {

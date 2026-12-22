@@ -31,7 +31,8 @@ object AccessibilityAugmenter {
     private const val ACCESSIBILITY_CONFIDENCE = 0.85f
 
     /** Maximum tree traversal depth to avoid runaway recursion */
-    private const val MAX_DEPTH = 12
+    private const val MAX_DEPTH = 48
+    private const val MAX_NODES = 2048
 
     /** Minimum element dimension in pixels — filter out invisible/tiny nodes */
     private const val MIN_DIMENSION = 10
@@ -54,44 +55,84 @@ object AccessibilityAugmenter {
      *
      * @return List of interactive [UIElement]s with `source = "accessibility"`.
      */
-    fun captureAllInteractiveElements(): List<UIElement> {
-        val service = AccessibilityRouter.getService() ?: run {
-            Log.d(TAG, "Accessibility service not connected")
-            return emptyList()
+    fun captureAllInteractiveElements(): List<UIElement> = capture().elements
+
+    internal data class Snapshot(
+        val elements: List<UIElement> = emptyList(),
+        val text: List<CapturedTextNode> = emptyList(),
+        val waitingForWebContent: Boolean = false
+    ) {
+        /** Unlabelled article cards acquire their children's text in tree order.
+         * Use the same snapshot and containment rule in the editor and in replay. */
+        fun merge(visual: List<UIElement>): List<UIElement> = OcrMatching.enrichWithText(
+            visual + filterUndetected(elements, visual), text.map { it.textElement() }
+        )
+
+        fun matches(anchor: UIElement): List<UIElement> {
+            val target = TextMatching.normalize(anchor.text.orEmpty())
+            if (target.isBlank()) return emptyList()
+            val lines = text.map { it.textElement() }
+            val candidates = elements.filter { it.label.equals(anchor.label, ignoreCase = true) }
+            val named = OcrMatching.enrichWithText(candidates, lines)
+            val exact = named.filter { TextMatching.normalize(it.text.orEmpty()) == target }
+            if (exact.isNotEmpty()) return exact
+            // An age can change between recording and playback. Only a separate
+            // age node inside a composite card may vary, never numbers in its title.
+            return named.filterIndexed { index, el ->
+                candidates[index].text.isNullOrBlank() && !el.text.isNullOrBlank() &&
+                    TextMatching.sameCardWithNewAge(target, OcrMatching.containedText(el, lines))
+            }
         }
-        val elements = mutableListOf<UIElement>()
-        val root = try {
-            service.rootInActiveWindow
-        } catch (e: Exception) {
-            Log.d(TAG, "Failed to get rootInActiveWindow: ${e.message}")
-            null
+    }
+
+    internal fun detectWithText(visual: List<UIElement>): List<UIElement> = capture().merge(visual)
+
+    /** Match at current screen coordinates even if a detector overlaps the card or
+     * a scroll has moved it away from its recorded position. */
+    internal fun liveMatches(anchor: UIElement): List<UIElement> {
+        if (anchor.source != "accessibility" || anchor.text.isNullOrBlank()) return emptyList()
+        val generation = AccessibilityRouter.windowGeneration
+        val matches = capture(fresh = true).matches(anchor)
+        return if (generation == AccessibilityRouter.windowGeneration) matches else emptyList()
+    }
+
+    /** The tapped overlay may be active. Only inspect the focused application, never all windows. */
+    internal suspend fun captureForEditor(): Snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val generation = AccessibilityRouter.windowGeneration
+        var snapshot = capture(fresh = true)
+        // Chromium can publish the toolbar before its virtual page descendants.
+        for (wait in listOf(180L, 300L)) {
+            if (!snapshot.waitingForWebContent) break
+            kotlinx.coroutines.delay(wait)
+            if (generation != AccessibilityRouter.windowGeneration) return@withContext Snapshot()
+            snapshot = capture(fresh = true)
         }
-        if (root != null) {
+        if (generation == AccessibilityRouter.windowGeneration) snapshot else Snapshot()
+    }
+
+    private fun capture(fresh: Boolean = false): Snapshot {
+        val service = AccessibilityRouter.getService() ?: return Snapshot()
+        return try {
+            if (fresh && android.os.Build.VERSION.SDK_INT >= 33) service.clearCache()
+            val focused = service.windows.firstOrNull { it.isFocused }
+            val root = when {
+                focused == null -> service.rootInActiveWindow
+                focused.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> focused.root
+                else -> null
+            } ?: return Snapshot()
             try {
-                traverseForInteractive(root, elements, depth = 0)
+                if (fresh && android.os.Build.VERSION.SDK_INT < 33 && !root.refresh()) return Snapshot()
+                if (com.autonion.automationcompanion.core.settings.ExclusionManager
+                        .isExcluded(root.packageName?.toString().orEmpty())) Snapshot()
+                else snapshotFrom(root)
             } finally {
-                try { root.recycle() } catch (_: Exception) {}
+                @Suppress("DEPRECATION")
+                root.recycle()
             }
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "The foreground window changed during capture", failure)
+            Snapshot()
         }
-
-        // Fallback: if rootInActiveWindow was empty or null, try service.windows
-        if (elements.isEmpty()) {
-            try {
-                for (window in service.windows) {
-                    val windowRoot = window.root ?: continue
-                    try {
-                        traverseForInteractive(windowRoot, elements, depth = 0)
-                    } finally {
-                        try { windowRoot.recycle() } catch (_: Exception) {}
-                    }
-                }
-            } catch (e: Exception) {
-                Log.d(TAG, "Failed to traverse service.windows: ${e.message}")
-            }
-        }
-
-        Log.d(TAG, "Captured ${elements.size} interactive accessibility elements")
-        return elements
     }
 
     /**
@@ -119,44 +160,57 @@ object AccessibilityAugmenter {
     }
 
     /** All text used by the capture editor, including descriptions on non-interactive nodes. */
-    fun captureAllTextNodes(): List<CapturedTextNode> {
-        val service = AccessibilityRouter.getService() ?: return emptyList()
-        val root = try { service.rootInActiveWindow } catch (_: Exception) { null } ?: return emptyList()
-        return try {
-            textNodesFrom(root)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to capture accessibility text: ${e.message}")
-            emptyList()
-        } finally {
-            try { root.recycle() } catch (_: Exception) {}
-        }
-    }
+    fun captureAllTextNodes(): List<CapturedTextNode> = capture().text
 
-    // The caller owns root. Keep the editor's traversal depth, text preference and order
-    // so previously saved composite anchors can be reproduced during playback.
-    internal fun textNodesFrom(root: AccessibilityNodeInfo): List<CapturedTextNode> {
-        val nodes = mutableListOf<CapturedTextNode>()
-        collectTextNodes(root, nodes, 0)
-        return nodes
-    }
+    internal fun textNodesFrom(root: AccessibilityNodeInfo) = snapshotFrom(root).text
 
-    private fun collectTextNodes(node: AccessibilityNodeInfo, out: MutableList<CapturedTextNode>, depth: Int) {
-        if (depth > 15) return
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        val text = node.text?.toString() ?: node.contentDescription?.toString()
-        if (!text.isNullOrBlank() && bounds.width() > 0 && bounds.height() > 0) {
-            out.add(CapturedTextNode(text, bounds.left.toFloat(), bounds.top.toFloat(),
-                bounds.right.toFloat(), bounds.bottom.toFloat()))
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            try {
-                collectTextNodes(child, out, depth + 1)
-            } finally {
-                try { child.recycle() } catch (_: Exception) {}
+    /** Web content often sits below many virtual layout nodes. A clipped or zero-size
+     * parent can still expose visible children. Keep pre-order for saved text anchors. */
+    internal fun snapshotFrom(root: AccessibilityNodeInfo): Snapshot {
+        val elements = mutableListOf<UIElement>()
+        val texts = mutableListOf<CapturedTextNode>()
+        val window = Rect().also(root::getBoundsInScreen)
+        var remaining = MAX_NODES
+        var waitingForPage = false
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (node.isPassword) return
+            if (node.isVisibleToUser) {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (!bounds.isEmpty && (window.isEmpty || bounds.intersect(window))) {
+                    val text = node.text?.toString()?.takeIf { it.isNotBlank() } ?: node.contentDescription?.toString()
+                    val cn = node.className?.toString().orEmpty().lowercase()
+                    if (cn.contains("webview") && node.childCount == 0) waitingForPage = true
+                    val container = !node.isEditable && (node.isScrollable || cn.contains("webview") ||
+                        cn.contains("scrollview") || cn.contains("recyclerview") || cn.contains("viewpager"))
+                    if (!container && !text.isNullOrBlank()) {
+                        texts.add(CapturedTextNode(text, bounds.left.toFloat(), bounds.top.toFloat(),
+                            bounds.right.toFloat(), bounds.bottom.toFloat()))
+                    }
+                    if (!container && bounds.width() >= MIN_DIMENSION && bounds.height() >= MIN_DIMENSION) {
+                        val actionable = node.isClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                        if (actionable || node.isEditable || node.isCheckable || node.isFocusable || !text.isNullOrBlank()) {
+                            val label = mapToYoloLabel(cn, node) ?: if (actionable ||
+                                (node.childCount == 0 && !text.isNullOrBlank())) "button" else null
+                            if (label != null) elements.add(UIElement(
+                                id = "a11y_${UUID.randomUUID().toString().take(8)}", label = label,
+                                confidence = ACCESSIBILITY_CONFIDENCE, bounds = RectF(bounds), text = text,
+                                source = "accessibility"))
+                        }
+                    }
+                }
+            }
+            if (depth >= MAX_DEPTH) return
+            for (i in 0 until node.childCount) {
+                if (remaining-- <= 0) break
+                val child = node.getChild(i) ?: continue
+                try { visit(child, depth + 1) } finally {
+                    @Suppress("DEPRECATION")
+                    child.recycle()
+                }
             }
         }
+        visit(root, 0)
+        return Snapshot(elements, texts, waitingForPage)
     }
 
     /** Enrich YOLO bounds from the same full text snapshot and containment rule as the editor. */
@@ -168,72 +222,11 @@ object AccessibilityAugmenter {
         return OcrMatching.enrichWithText(yoloElements, textElements)
     }
 
-    // ── Tree Traversal ──────────────────────────────────────────
-
-    private fun traverseForInteractive(
-        node: AccessibilityNodeInfo,
-        out: MutableList<UIElement>,
-        depth: Int
-    ) {
-        if (depth > MAX_DEPTH) return
-        if (!node.isVisibleToUser) return
-
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-
-        // Skip zero-size or tiny nodes
-        if (bounds.width() < MIN_DIMENSION || bounds.height() < MIN_DIMENSION) {
-            // Still traverse children — a container might be tiny but children visible
-            traverseChildren(node, out, depth)
-            return
-        }
-
-        val hasText = !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank()
-        val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.isFocusable || hasText
-        val className = node.className?.toString() ?: ""
-        val label = mapToYoloLabel(className, node)
-
-        // Only include nodes we can map to one of the 7 YOLO classes
-        if (isInteractive && label != null) {
-            val boundsF = RectF(bounds)
-            val text = node.text?.toString() ?: node.contentDescription?.toString()
-
-            out.add(
-                UIElement(
-                    id = "a11y_${UUID.randomUUID().toString().take(8)}",
-                    label = label,
-                    confidence = ACCESSIBILITY_CONFIDENCE,
-                    bounds = boundsF,
-                    text = text,
-                    source = "accessibility"
-                )
-            )
-        }
-
-        traverseChildren(node, out, depth)
-    }
-
-    private fun traverseChildren(
-        node: AccessibilityNodeInfo,
-        out: MutableList<UIElement>,
-        depth: Int
-    ) {
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            try {
-                traverseForInteractive(child, out, depth + 1)
-            } finally {
-                try { child.recycle() } catch (_: Exception) {}
-            }
-        }
-    }
-
     /**
      * Maps an Android class name + node properties to one of the 7 YOLO labels.
      * Returns null if the node doesn't map to any detectable UI element type.
      */
-    private fun mapToYoloLabel(className: String, node: AccessibilityNodeInfo): String? {
-        val cn = className.lowercase()
+    private fun mapToYoloLabel(cn: String, node: AccessibilityNodeInfo): String? {
         return when {
             // Editable fields → input
             cn.contains("edittext") || node.isEditable -> "input"
