@@ -16,7 +16,13 @@ internal class RecorderLayout(val safe: Rect, val hinge: Rect, private val densi
         else -> listOf(safe)
     }.filter { it.width() >= dp(100) && it.height() >= dp(100) }.ifEmpty { listOf(safe) }
 
-    fun paneAt(x: Int, y: Int) = panes.firstOrNull { it.contains(x, y) } ?: panes.last()
+    // A drag can overshoot a display edge or enter the hinge. Pick the nearest
+    // pane along the fold axis before clamping the bar within that pane.
+    fun paneAt(x: Int, y: Int): Rect = when {
+        panes.size == 1 -> panes.first()
+        vertical -> if (x < hinge.centerX()) panes.first() else panes.last()
+        else -> if (y < hinge.centerY()) panes.first() else panes.last()
+    }
     fun dock(pane: Rect) = pane.width() > pane.height() * 1.08f || pane.height() < dp(350) && pane.width() > pane.height()
     fun anchor(relative: PointF?): Rect = relative?.let {
         paneAt((it.x * safe.width()).roundToInt() + safe.left, (it.y * safe.height()).roundToInt() + safe.top)

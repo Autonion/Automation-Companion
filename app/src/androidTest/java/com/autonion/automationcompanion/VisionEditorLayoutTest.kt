@@ -2,6 +2,7 @@ package com.autonion.automationcompanion
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -29,6 +30,7 @@ class VisionEditorLayoutTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
+        private var restoreRotation = false
         val source = File(context.cacheDir, "editor-ux-${UUID.randomUUID()}.png")
         val scenario: ActivityScenario<VisionEditorActivity>
         lateinit var model: VisionEditorViewModel
@@ -199,7 +201,30 @@ class VisionEditorLayoutTest {
             assertEquals("Outside-crop shade must preserve the capture’s opacity", android.graphics.Color.alpha(background), android.graphics.Color.alpha(pixel))
             bitmap.recycle()
         }
-        override fun close() { scenario.close(); source.delete() }
+        fun landscape() {
+            // Large displays ignore requestedOrientation for target 36+. Simulate
+            // a physical turn on the emulator, including landscape-natural tablets.
+            if (android.os.Build.HARDWARE in listOf("ranchu", "goldfish") &&
+                context.resources.configuration.smallestScreenWidthDp >= 600) {
+                if (context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE) {
+                    val display = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+                        .getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                    restoreRotation = true
+                    check(automation.setRotation((display.rotation + 1) % 4))
+                }
+            } else {
+                scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            }
+            await { context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+            settle()
+        }
+
+        override fun close() {
+            try { scenario.close() } finally {
+                if (restoreRotation) automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                source.delete()
+            }
+        }
     }
 
     @Test fun adaptiveCropAndSettings() = Fixture(lockPortrait = false).use { f ->
@@ -338,9 +363,7 @@ class VisionEditorLayoutTest {
         f.targets()
         f.tap(200f / 1080, 500f / 2340)
         f.main { f.model.updateRegionRotation(1, 15f) }
-        f.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-        f.await { f.context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE }
-        f.settle()
+        f.landscape()
         f.clearCanvasCheck()
         assertEquals(2, f.model.regions.value.size)
         assertEquals(15f, f.model.regions.value.first().rotationDegrees, 0.001f)
@@ -357,9 +380,7 @@ class VisionEditorLayoutTest {
     }
 
     @Test fun wideCaptureFitsLandscapeWithoutBlockingImageEdges() = Fixture(2340, 1080).use { f ->
-        f.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-        f.await { f.context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE }
-        f.settle()
+        f.landscape()
         f.drag(0.72f, 0.015f, 0.93f, 0.23f)
         assertEquals(1, f.model.regions.value.size)
         assertTrue(f.model.regions.value.single().rect.top < 70)
