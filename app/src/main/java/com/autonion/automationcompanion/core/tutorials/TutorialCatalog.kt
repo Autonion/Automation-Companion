@@ -1,0 +1,66 @@
+package com.autonion.automationcompanion.core.tutorials
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+internal enum class Tutorial(val key: String) {
+    GESTURE("gesture_recording"),
+    SCREEN_UNDERSTANDING("screen_understanding"),
+    VISUAL_TRIGGERS("visual_triggers"),
+    FLOW_BUILDER("flow_builder"),
+    RECORD_WITH_ASSISTANCE("record_with_assistance"),
+    SYSTEM_CONTEXT("system_context"),
+    CROSS_DEVICE("cross_device"),
+    HARDWARE_REMOTE("hardware_remote"),
+    OMNI_CHAT("omni_chat"),
+    DEBUGGER("debugger"),
+    WHATS_NEW("whats_new"),
+    WHATS_NEW_1_2_0("whats_new_1_2_0")
+}
+
+@Serializable
+internal enum class TutorialStatus {
+    @SerialName("earlier") EARLIER,
+    @SerialName("current") CURRENT
+}
+
+@Serializable
+internal data class TutorialVideo(val videoId: String, val status: TutorialStatus) {
+    init {
+        require(idPattern.matches(videoId))
+    }
+
+    val url: String get() = "https://www.youtube.com/watch?v=" + videoId
+
+    private companion object {
+        val idPattern = Regex("[A-Za-z0-9_-]{11}")
+    }
+}
+
+@Serializable
+private data class TutorialDocument(val schemaVersion: Int, val tutorials: Map<String, TutorialVideo?>)
+
+/** A missing key retains its previous value. Only an explicit null retires a video. */
+internal class TutorialCatalog private constructor(private val videos: Map<String, TutorialVideo?>) {
+    operator fun get(topic: Tutorial): TutorialVideo? = videos[topic.key]
+
+    fun overview(version: String): TutorialVideo? =
+        videos["whats_new_" + version.replace('.', '_')] ?: this[Tutorial.WHATS_NEW]
+
+    fun updated(body: String): TutorialCatalog {
+        val document = Json.decodeFromString<TutorialDocument>(body)
+        require(document.schemaVersion == 1)
+        val known = document.tutorials.filterKeys { it in keys }
+        require(known.isNotEmpty())
+        return TutorialCatalog(videos + known)
+    }
+
+    fun encode(): String = Json.encodeToString(TutorialDocument(1, videos))
+
+    companion object {
+        private val keys = Tutorial.entries.mapTo(mutableSetOf()) { it.key }
+        val empty = TutorialCatalog(emptyMap())
+    }
+}

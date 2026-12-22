@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "tutorials": {
+    "gesture_recording": {
+      "videoId": "9Oy_GG5JbKM",
+      "status": "earlier"
+    },
+    "screen_understanding": {
+      "videoId": "2dTMgr4hKRc",
+      "status": "earlier"
+    },
+    "visual_triggers": {
+      "videoId": "zRNgHQE_CGQ",
+      "status": "earlier"
+    },
+    "flow_builder": {
+      "videoId": "91rrlWK0Gyk",
+      "status": "earlier"
+    },
+    "record_with_assistance": {
+      "videoId": "JgEbAtQ4Mos",
+      "status": "earlier"
+    },
+    "system_context": {
+      "videoId": "-0E6HDqMrvQ",
+      "status": "earlier"
+    },
+    "cross_device": {
+      "videoId": "8lM1ibF_swM",
+      "status": "earlier"
+    },
+    "hardware_remote": null,
+    "omni_chat": {
+      "videoId": "EnItA5BEKrU",
+      "status": "earlier"
+    },
+    "debugger": null,
+    "whats_new": {
+      "videoId": "l80pbQT2vrI",
+      "status": "earlier"
+    },
+    "whats_new_1_2_0": null
+  }
+}
