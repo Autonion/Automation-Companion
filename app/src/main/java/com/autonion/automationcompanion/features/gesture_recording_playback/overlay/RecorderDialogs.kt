@@ -2,6 +2,7 @@ package com.autonion.automationcompanion.features.gesture_recording_playback.ove
 
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import com.autonion.automationcompanion.core.ui.PlaybackPreferences
 import android.graphics.Rect
 import android.text.InputFilter
 import android.text.InputType
@@ -74,7 +75,7 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
             put(row().apply {
                 minimumHeight = dp(48)
                 put(icon(glyph, if (id == R.id.btnClear) bad else blue, 19), dp(32), dp(36))
-                put(text(name, 14, color, id == R.id.btnClose), 0, WRAP, 1f)
+                put(text(name, 14, color, bold = false), 0, WRAP, 1f)
                 if (checked != null) put(toggle(checked), dp(42), dp(24))
                 action(id, name + when (checked) { true -> ", on"; false -> ", off"; null -> "" }, enabled) { select(id) }
             })
@@ -82,6 +83,8 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
         val switches = column().apply {
             item(R.id.btnToggleLayout, "Show labels", Glyph.Tag, labels)
             item(R.id.btnToggleGestures, "Show markers", Glyph.Eye, markers)
+            if (android.os.Build.VERSION.SDK_INT >= 36)
+                item(R.id.btnLivePlayback, "Live playback updates", Glyph.Play, PlaybackPreferences.enabled(context))
         }
         val edits = column().apply {
             item(R.id.btnUndoMarker, "Undo last", Glyph.Undo, enabled = hasActions)
@@ -98,8 +101,6 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
             put(View(context).apply { setBackgroundColor(line) }, FILL, dp(1))
             put(edits)
         }
-        put(View(context).apply { setBackgroundColor(line) }, FILL, dp(1))
-        item(R.id.btnClose, "Close recorder", Glyph.Close)
     }
 
     private fun buttons(no: String, yes: String, danger: Boolean = false) = row().apply {
@@ -137,8 +138,17 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
         when (sheet) {
             Sheet.CLEAR -> message(Glyph.Trash, "Clear all $markers?",
                 "This clears the current recording. Your saved ${if (preset == null) "flow" else "preset"} stays unchanged.", "Cancel", "Clear all")
-            Sheet.CLOSE -> message(Glyph.Save, "Save your changes?",
-                if (preset == null) "Save the changes to your flow step?" else "You have unsaved changes in “$preset”.", "Discard", "Save & close")
+            Sheet.CLOSE -> {
+                message(Glyph.Save, "Save your changes?",
+                    if (preset == null) "Save the changes to your flow step?" else "You have unsaved changes in “$preset”.",
+                    context.getString(R.string.keep_editing), "Save & close")
+                content.put(View(context), FILL, dp(6))
+                val discard = context.getString(R.string.discard_changes)
+                content.put(text(discard, 14, bad, center = true).apply {
+                    minimumHeight = dp(48)
+                    action(R.id.btnDiscardChanges, discard) { select(id) }
+                })
+            }
             Sheet.ERROR -> message(Glyph.Alert, if (preset == null) "Step didn’t save" else "Preset didn’t save",
                 "Check available storage and try again. Your edits are still here.", "Keep editing", "Retry")
             Sheet.REVIEW -> message(Glyph.Move, "Check marker positions",
@@ -157,13 +167,14 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
         addView(content, FILL, WRAP)
     }
 
-    fun present(host: FrameLayout, content: View, pane: Rect, width: Int, at: (Int, Int) -> android.graphics.Point) {
+    fun present(host: FrameLayout, content: View, pane: Rect, width: Int, at: (Int, Int) -> android.graphics.Point): Rect {
         val box = scroll(content)
         val w = minOf(width, pane.width() - dp(12))
         box.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(pane.height() - dp(12), View.MeasureSpec.AT_MOST))
         val pos = at(w, box.measuredHeight)
-        host.place(box, w, box.measuredHeight, pos.x, pos.y)
+        host.place(box, w, box.measuredHeight)
+        return Rect(pos.x, pos.y, pos.x + w, pos.y + box.measuredHeight)
     }
 
     private lateinit var errorLabel: android.widget.TextView
@@ -177,7 +188,7 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
 
     /** A small local number pad avoids resizing the display-coordinate canvas under an IME.
      * In short windows it goes alongside the fields. Hardware keyboards still use EditText. */
-    fun timing(host: FrameLayout, pane: Rect, draft: TimingDraft) {
+    fun timing(host: FrameLayout, pane: Rect, draft: TimingDraft, show: (Rect) -> Unit) {
         val short = pane.height() < dp(600)
         val content = column().apply {
             setPadding(dp(18), dp(if (short) 2 else 10), dp(18), dp(if (short) 8 else 16))
@@ -242,10 +253,15 @@ internal class RecorderDialogs(context: Context, private val select: (Int) -> Un
                     topMargin = top
                 }
             }
-            locate(box, w, h, if (side) x + padW + gap else x,
-                if (open && !side) padY - gap - h else pane.centerY() - h / 2)
+            val boxX = if (side) x + padW + gap else x
+            val boxY = if (open && !side) padY - gap - h else pane.centerY() - h / 2
+            val padX = if (side) x else pane.centerX() - padW / 2
+            val bounds = Rect(boxX, boxY, boxX + w, boxY + h)
+            if (open) bounds.union(padX, padY, padX + padW, padY + padH)
+            locate(box, w, h, boxX - bounds.left, boxY - bounds.top)
             pad.visibility = if (open) View.VISIBLE else View.GONE
-            locate(pad, padW, padH, if (side) x else pane.centerX() - padW / 2, padY)
+            locate(pad, padW, padH, padX - bounds.left, padY - bounds.top)
+            show(bounds)
             active?.let { input ->
                 input.post { input.requestRectangleOnScreen(Rect(0, -dp(25), input.width, input.height)) }
             }

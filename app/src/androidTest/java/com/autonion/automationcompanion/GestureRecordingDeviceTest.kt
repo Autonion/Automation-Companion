@@ -1,6 +1,14 @@
 package com.autonion.automationcompanion
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.autonion.automationcompanion.ui.components.HomeGlyph
+import com.autonion.automationcompanion.ui.components.PresetPreviewCard
 import android.app.UiAutomation
+import com.autonion.automationcompanion.core.ui.PlaybackPreferences
 import android.content.Intent
 import android.content.Context
 import android.content.res.Configuration
@@ -33,7 +41,9 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.mana
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.SettingsManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
 import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.OverlayService
+import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.RecorderToolbar
 import com.autonion.automationcompanion.features.gesture_recording_playback.views.ActionMarker
+import com.autonion.automationcompanion.features.gesture_recording_playback.views.MarkerLayer
 import com.autonion.automationcompanion.features.system_context_automation.location.LocationSlotsActivity
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import org.junit.Assert.*
@@ -155,8 +165,8 @@ class GestureRecordingDeviceTest {
                 val points = saved.flatMap { it.points }
                 assertEquals(10, points.size)
                 assertEquals(points.size, points.distinct().size)
-                clickControl(R.id.btnRecorderMore)
-                clickControl(R.id.btnClose)
+                tap(R.id.btnClose)
+                awaitRecorderClosed()
             }
         } finally {
             app.stopService(intent)
@@ -200,6 +210,7 @@ class GestureRecordingDeviceTest {
         // touch region, especially just after closing a full-screen editor.
         val frame = java.util.concurrent.CountDownLatch(1)
         control(id) { view ->
+            view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
             if (view.isHardwareAccelerated) {
                 view.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
                 view.invalidate()
@@ -259,6 +270,147 @@ class GestureRecordingDeviceTest {
             }
             restore.commit()
         }
+    }
+
+    private fun awaitRecorderClosed() = await("recorder to close") {
+        var closed = false
+        inst.runOnMainSync {
+            closed = WindowInspector.getGlobalWindowViews().none {
+                it.findViewById<View>(R.id.controlPanel) != null
+            }
+        }
+        closed
+    }
+
+    @Test fun exitControlsStayPinnedWhenGestureToolsScroll() {
+        inst.runOnMainSync {
+            val toolbar = RecorderToolbar(app) {}
+            val wrap = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            for (dock in listOf(false, true)) for (adding in listOf(false, true)) {
+                for (size in listOf(104, 190, 260, 360, 480, 840)) {
+                    val available = toolbar.dp(size)
+                    val panel = toolbar.tools(dock, available, 1, 1, adding, true, true, null, true, true) as ViewGroup
+                    panel.measure(wrap, wrap)
+                    panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+                    assertTrue((if (dock) panel.width else panel.height) <= available)
+                    val scroll = panel.findViewById<ViewGroup>(R.id.toolScroll)
+                    val first = (scroll.getChildAt(0) as ViewGroup).getChildAt(0)
+                    assertEquals(0, if (dock) scroll.width % first.width else scroll.height % first.height)
+                    fun bounds(id: Int): Rect {
+                        val button = panel.findViewById<View>(id)
+                        assertTrue(button.width >= toolbar.dp(48) && button.height >= toolbar.dp(48))
+                        val rect = Rect(0, 0, button.width, button.height)
+                        panel.offsetDescendantRectToMyCoords(button, rect)
+                        assertTrue(Rect(0, 0, panel.width, panel.height).contains(rect))
+                        return rect
+                    }
+                    val minimize = bounds(R.id.btnMinimizeOverlay)
+                    val close = bounds(R.id.btnClose)
+                    assertFalse(Rect.intersects(minimize, close))
+                    scroll.scrollTo(panel.width * 8, panel.height * 8)
+                    if (size <= 360) assertTrue(scroll.scrollX > 0 || scroll.scrollY > 0)
+                    assertEquals(minimize, bounds(R.id.btnMinimizeOverlay))
+                    assertEquals(close, bounds(R.id.btnClose))
+                }
+            }
+        }
+    }
+
+    @Test fun closeWhileAddingCanKeepEditingAndSaveWithoutLosingMarkers() = onFixture {
+        tap(R.id.btnAdd)
+        tap(R.id.btnAddClick)
+        val markers = ActionManager.getActions()
+        assertEquals(1, markers.size)
+        tap(R.id.btnMinimizeOverlay)
+        tap(R.id.btnMinimizedOverlay)
+        control(R.id.btnAddSwipe)
+        capture("exit-adding")
+        tap(R.id.btnClose)
+        control(R.id.btnCancel) { assertEquals("Keep editing", it.contentDescription) }
+        capture("exit-options")
+        tap(R.id.btnCancel)
+        control(R.id.btnAddSwipe)
+        assertEquals(markers, ActionManager.getActions())
+        assertTrue(PresetManager.loadPreset(app, "Test / overlay").isEmpty())
+        tap(R.id.btnAddSwipe)
+        tap(R.id.btnClose)
+        tap(R.id.btnConfirm)
+        awaitRecorderClosed()
+        assertEquals(listOf(ActionType.CLICK, ActionType.SWIPE),
+            PresetManager.loadPreset(app, "Test / overlay").map { it.type })
+    }
+
+    private fun assertMarkerWindow(visible: Boolean) {
+        inst.runOnMainSync {
+            val canvases = WindowInspector.getGlobalWindowViews().filterIsInstance<MarkerLayer>()
+            val count = if (visible) ActionManager.getActions().sumOf { it.points.size } else 0
+            assertEquals(count, canvases.size)
+            for (canvas in canvases) {
+                val params = canvas.layoutParams as android.view.WindowManager.LayoutParams
+                val limit = 59 * canvas.resources.displayMetrics.density
+                assertEquals(1, canvas.childCount)
+                assertTrue(params.width > 0 && params.width <= limit)
+                assertTrue(params.height > 0 && params.height <= limit)
+                assertEquals(1f, params.alpha, 0f)
+            }
+        }
+    }
+
+    @Test fun markerWindowOnlyExistsWhileEditing() = onFixture {
+        assertMarkerWindow(false)
+        tap(R.id.btnAdd)
+        control(R.id.btnAddClick)
+        assertMarkerWindow(false)
+        tap(R.id.btnAddClick)
+        control(R.id.btnUndoMarker)
+        assertMarkerWindow(true)
+        tap(R.id.btnBack)
+        control(R.id.btnToggleInput)
+        tap(R.id.btnToggleInput)
+        assertMarkerWindow(false)
+        tap(R.id.btnToggleInput)
+        assertMarkerWindow(true)
+        tap(R.id.btnMinimizeOverlay)
+        control(R.id.btnMinimizedOverlay)
+        assertMarkerWindow(false)
+        tap(R.id.btnMinimizedOverlay)
+        control(R.id.btnSave)
+        assertMarkerWindow(true)
+        tap(R.id.btnSave)
+        await("saved preset") { PresetManager.loadPreset(app, "Test / overlay").size == 1 }
+        app.startService(Intent(app, OverlayService::class.java).putExtra(OverlayService.EXTRA_PRESET_NAME, "Test / overlay"))
+        await("saved preset in interact mode") {
+            var attached = true
+            inst.runOnMainSync { attached = WindowInspector.getGlobalWindowViews().any { it is MarkerLayer } }
+            !attached
+        }
+        control(R.id.btnPlay)
+        assertMarkerWindow(false)
+    }
+
+    @Test fun swipeGuidesNeverCaptureTouchesAndDialogsStayBounded() = onFixture {
+        clickControl(R.id.btnAdd)
+        clickControl(R.id.btnAddSwipe)
+        clickControl(R.id.btnAddLongClick)
+        assertMarkerWindow(true)
+        fun windows(title: String) = WindowInspector.getGlobalWindowViews().mapNotNull {
+            it.layoutParams as? android.view.WindowManager.LayoutParams
+        }.filter { it.title == "Gesture recorder $title" }
+        inst.runOnMainSync {
+            val guide = windows("guide").single()
+            assertTrue(guide.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        }
+        clickControl(R.id.btnBack)
+        clickControl(R.id.layoutLoopCount)
+        control(R.id.etLoopCount)
+        assertMarkerWindow(false)
+        inst.runOnMainSync {
+            assertTrue(windows("guide").isEmpty())
+            val panel = windows("editor").single()
+            assertTrue(panel.width > 0 && panel.height > 0)
+        }
+        clickControl(R.id.btnCancel)
+        assertMarkerWindow(true)
     }
 
     @Test fun recorderOnCurrentDisplay() = onFixture {
@@ -329,17 +481,111 @@ class GestureRecordingDeviceTest {
         clickControl(R.id.btnClear)
         clickControl(R.id.btnConfirm)
         assertTrue(ActionManager.getActions().isEmpty())
-        clickControl(R.id.btnRecorderMore)
-        clickControl(R.id.btnClose)
-        control(R.id.btnCancel)
+        tap(R.id.btnClose)
+        control(R.id.btnDiscardChanges)
         capture("discard")
-        clickControl(R.id.btnCancel)
+        tap(R.id.btnDiscardChanges)
+        awaitRecorderClosed()
         assertEquals(3, PresetManager.loadPreset(app, "Test / overlay").size)
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 36)
+    fun playbackPreferenceInMoreIsSharedWithSettings() {
+        val previous = PlaybackPreferences.enabled(app)
+        try {
+            onFixture {
+                clickControl(R.id.btnRecorderMore)
+                clickControl(R.id.btnLivePlayback)
+                assertEquals(!previous, PlaybackPreferences.enabled(app))
+                control(R.id.btnLivePlayback) {
+                    assertTrue(it.contentDescription.endsWith(if (previous) "off" else "on"))
+                }
+                capture("more-live")
+                clickControl(R.id.btnLivePlayback)
+                assertEquals(previous, PlaybackPreferences.enabled(app))
+            }
+        } finally {
+            PlaybackPreferences.setEnabled(app, previous)
+        }
+    }
+
+    @Test fun presetCardsKeepRunAndDeleteReachable() {
+        val clicks = AtomicInteger()
+        ActivityScenario.launch(LocationSlotsActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                host.setContent {
+                    AppTheme {
+                        Column(Modifier.padding(16.dp, 52.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            listOf(HomeGlyph.Gesture, HomeGlyph.Recognition, HomeGlyph.Visual).forEachIndexed { index, glyph ->
+                                PresetPreviewCard(
+                                    listOf("Morning routine", "Find the next article", "Open when the image appears")[index],
+                                    listOf("3 gestures", "2 targets · Follow a sequence", "1 region · Detect only")[index],
+                                    null, glyph, { clicks.addAndGet(100) }, { clicks.incrementAndGet() }, { clicks.addAndGet(10) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            await("preset controls") { nodes().count { it.contentDescription == "Delete preset" } == 3 }
+            capture("preset-cards")
+            for (label in listOf("Play preset", "Delete preset")) {
+                await(label) {
+                    val node = nodes().firstOrNull { it.contentDescription == label } ?: return@await false
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+            }
+            await("independent actions") { clicks.get() == 11 }
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 36)
+    fun gestureLiveUpdateKeepsStopAndRespondsToOptOut() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fixturePlayback") == "true")
+        awaitRecorderTestService(ui)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        val previous = PlaybackPreferences.enabled(app)
+        try {
+            PlaybackPreferences.setEnabled(app, true)
+            onFixture {
+                clickControl(R.id.btnAdd)
+                clickControl(R.id.btnAddClick)
+                clickControl(R.id.btnBack)
+                // Use only a wait. The notification must stop the run without dispatching any taps.
+                inst.runOnMainSync {
+                    val action = ActionManager.getActions().single()
+                    ActionManager.loadActions(listOf(action.copy(type = ActionType.WAIT, duration = 20000)))
+                }
+                clickControl(R.id.btnPlay)
+                control(R.id.btnStop)
+                fun notification() = manager.activeNotifications.map { it.notification }.singleOrNull {
+                    it.extras.getString(android.app.Notification.EXTRA_TITLE) == "Gesture playback"
+                }
+                await("gesture notification") { notification() != null }
+                SystemClock.sleep(1100)
+                val posted = requireNotNull(notification())
+                val promoted = posted.flags and android.app.Notification.FLAG_PROMOTED_ONGOING != 0
+                android.util.Log.i("PlaybackTest", "Android promoted gesture = $promoted")
+                control(R.id.btnStop) { assertEquals(!promoted, visible(R.id.recorderLoop) != null) }
+                assertMarkerWindow(false)
+                capture("gesture-promoted")
+                PlaybackPreferences.setEnabled(app, false)
+                control(R.id.recorderLoop)
+                control(R.id.btnStop)
+                posted.actions.single { it.title == "Stop" }.actionIntent.send()
+                control(R.id.btnPlay)
+                await("gesture notification cleared") { notification() == null }
+            }
+        } finally {
+            PlaybackPreferences.setEnabled(app, previous)
+        }
     }
 
     @Test fun playOnSyntheticTargetAndStopInfiniteLoop() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fixturePlayback") == "true")
         val automation = ui
+        if (android.os.Build.MODEL.contains("sdk", ignoreCase = true)) awaitRecorderTestService(automation)
         if (android.os.Build.VERSION.SDK_INT >= 33) automation.clearCache()
         if (!AccessibilityRouter.isConnected.value &&
             InstrumentationRegistry.getArguments().getString("waitForService") == "true") {
@@ -366,10 +612,23 @@ class GestureRecordingDeviceTest {
             clickControl(R.id.btnConfirm)
             clickControl(R.id.btnPlay)
             await("two more real taps") { taps.get() >= 3 }
+            control(R.id.recorderLoop)
             tap(R.id.btnStop)
             control(R.id.btnPlay)
             val count = taps.get()
             SystemClock.sleep(950)
+            assertEquals(count, taps.get())
+
+            // A malformed duration is rejected by Android's builder. Never advance
+            // to the second tap or repeat the failed step in an infinite preset.
+            inst.runOnMainSync {
+                val action = ActionManager.getActions().single()
+                ActionManager.loadActions(listOf(action.copy(duration = 120000), action.copy(id = 2)))
+            }
+            clickControl(R.id.btnPlay)
+            control(R.id.btnStop)
+            control(R.id.btnPlay)
+            SystemClock.sleep(900)
             assertEquals(count, taps.get())
         }
     }
@@ -435,6 +694,8 @@ class GestureRecordingDeviceTest {
 
     @Test fun pacedMarkerAndToolbarDragKeepTheNewPositions() = checkDrag(35)
 
+    @Test fun toolbarCanDockWithCoalescedMoves() = checkDrag(0, releaseOnly = true)
+
     @Test fun markerReleasePreservesGrabOffsetAndIgnoresCancelCoordinates() {
         inst.runOnMainSync {
             val unit = app.resources.displayMetrics.density
@@ -473,10 +734,11 @@ class GestureRecordingDeviceTest {
         }
     }
 
-    private fun checkDrag(interval: Long) = onFixture {
-        fun drag(fromX: Float, fromY: Float, dx: Float, dy: Float) {
+    private fun checkDrag(interval: Long, releaseOnly: Boolean = false) = onFixture {
+        fun drag(fromX: Float, fromY: Float, dx: Float, dy: Float, releaseOnly: Boolean = false) {
             val time = SystemClock.uptimeMillis()
             for (i in 0..5) {
+                if (releaseOnly && i in 1..4) continue
                 if (interval > 0 && i > 0) SystemClock.sleep(interval)
                 val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 5 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
                 val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
@@ -519,7 +781,7 @@ class GestureRecordingDeviceTest {
         val w = app.resources.displayMetrics.widthPixels
         if (oldX > w / 2) {
             val unit = app.resources.displayMetrics.density
-            drag(oldX + 24 * unit, grip[1] + 17 * unit, -oldX.toFloat(), 0f)
+            drag(oldX + 24 * unit, grip[1] + 17 * unit, -oldX.toFloat(), 0f, releaseOnly = releaseOnly)
             await("docked left") {
                 inst.runOnMainSync { visible(R.id.ivDragHandle)?.getLocationOnScreen(grip) }
                 grip[0] < w / 2
@@ -553,6 +815,10 @@ class GestureRecordingDeviceTest {
                 clickControl(R.id.btnAdd)
                 clickControl(R.id.btnAddSwipe)
                 clickControl(R.id.btnAddClick)
+                clickControl(R.id.btnClose)
+                clickControl(R.id.btnCancel)
+                control(R.id.btnAddClick)
+                assertNull(received.get())
                 clickControl(R.id.btnBack)
                 clickControl(R.id.btnSave)
                 clickControl(R.id.btnCancel)

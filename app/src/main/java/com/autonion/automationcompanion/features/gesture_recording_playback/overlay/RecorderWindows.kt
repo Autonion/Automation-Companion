@@ -8,6 +8,8 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
@@ -28,7 +30,7 @@ import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.ActionManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
-import com.autonion.automationcompanion.features.gesture_recording_playback.views.MarkerLayer
+import com.autonion.automationcompanion.features.gesture_recording_playback.views.MarkerWindows
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -45,6 +47,7 @@ internal data class RecorderState(
     var loops: Int = 1,
     var sheet: Sheet? = null,
     var timing: TimingDraft? = null,
+    var compactPlayback: Boolean = false,
     var playing: Boolean = false,
     var loop: Int = 1,
     var step: Int = 1
@@ -52,8 +55,7 @@ internal data class RecorderState(
     val editing get() = !minimized && !playing && !interacting && (showMarkers || adding)
 }
 
-/** Keep the full display passive and fully transparent when the user interacts or replays.
- * Only the small toolbar window then takes touches, even on Android 12 and later. */
+/** Only visible editor controls own touch windows. Display measurements are independent. */
 internal class RecorderWindows(
     service: Context,
     edit: (Int) -> Unit,
@@ -68,9 +70,19 @@ internal class RecorderWindows(
     } else service
     private val wm = context.getSystemService(WindowManager::class.java)
     private val scope = CoroutineScope(Dispatchers.Main)
-    private val markers = MarkerLayer(context, edit)
+    private val main = Handler(Looper.getMainLooper())
     private val controls = FrameLayout(context)
     private val overlay = object : FrameLayout(context) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // Consume a modal outside tap so it never clicks through to the app.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                (event.x < 0 || event.x >= width || event.y < 0 || event.y >= height)) {
+                select(R.id.recorderCloseSheet)
+                return true
+            }
+            return super.dispatchTouchEvent(event)
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
@@ -94,9 +106,13 @@ internal class RecorderWindows(
             layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
     }
-    private val canvasParams = params("markers", passive).apply { alpha = 0f }
+    private val markers = MarkerWindows(context, edit, ::remove) { view, bounds, touchable ->
+        val lp = view.layoutParams as? LayoutParams ?: if (touchable) params("markers", floating)
+            else params("guide", passive).apply { alpha = .78f }
+        show(view, lp, Point(bounds.left, bounds.top), bounds.width(), bounds.height())
+    }
     private val toolbarParams = params("tools", floating)
-    private val dialogParams = params("editor", 0)
+    private val dialogParams = params("editor", LayoutParams.FLAG_DIM_BEHIND)
     private val noticeParams = params("hint", passive).apply { alpha = .78f }
     private var relative: PointF? = null
     private var toolbar = Rect()
@@ -113,16 +129,13 @@ internal class RecorderWindows(
     }
 
     fun welcome() {
-        markers.removeCallbacks(welcome)
-        markers.postDelayed(welcome, 180)
+        main.removeCallbacks(welcome)
+        main.postDelayed(welcome, 180)
     }
 
     fun attach() {
-        markers.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-            if (l != ol || t != ot || r != or || b != ob) refresh()
-        }
         var lastInsets: androidx.core.graphics.Insets? = null
-        ViewCompat.setOnApplyWindowInsetsListener(markers) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(controls) { _, insets ->
             val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             if (bars != lastInsets) {
                 lastInsets = bars
@@ -130,7 +143,6 @@ internal class RecorderWindows(
             }
             insets
         }
-        wm.addView(markers, canvasParams)
         if (Build.VERSION.SDK_INT >= 30) scope.launch {
             WindowInfoTracker.getOrCreate(context).windowLayoutInfo(context)
                 .catch { android.util.Log.w("Recorder", "No folding feature available", it) }
@@ -145,18 +157,18 @@ internal class RecorderWindows(
     }
 
     fun refresh() {
-        markers.removeCallbacks(refresh)
-        markers.post(refresh)
+        main.removeCallbacks(refresh)
+        if (!closed) main.post(refresh)
     }
 
     private fun remeasure() {
-        if (markers.width == 0 || markers.height == 0) return
         style = RecorderToolbar(context, select)
-        val offsets = IntArray(2)
-        markers.getLocationOnScreen(offsets)
-        val bounds = Rect(offsets[0], offsets[1], offsets[0] + markers.width, offsets[1] + markers.height)
+        val screen = GestureScreen.current(context)
+        val bounds = Rect(0, 0, screen.width, screen.height)
         val bars = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-        val insets = ViewCompat.getRootWindowInsets(markers)
+        val insets = if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsCompat.toWindowInsetsCompat(wm.maximumWindowMetrics.windowInsets)
+        } else ViewCompat.getRootWindowInsets(controls)
         insets?.getInsetsIgnoringVisibility(bars)?.let {
             bounds.left += it.left
             bounds.right -= it.right
@@ -172,7 +184,7 @@ internal class RecorderWindows(
         }
         if (bounds.width() < style.dp(120) || bounds.height() < style.dp(120)) return
         layout = RecorderLayout(bounds, gap, style.density)
-        resize(GestureScreen.current(context))
+        resize(screen)
     }
 
     private fun show(view: View, lp: LayoutParams, position: Point? = null, w: Int = FILL, h: Int = FILL) {
@@ -190,10 +202,9 @@ internal class RecorderWindows(
     fun close() {
         closed = true
         scope.cancel()
-        markers.removeCallbacks(refresh)
-        markers.removeCallbacks(hide)
-        markers.removeCallbacks(welcome)
-        listOf(notice, overlay, controls, markers).forEach(::remove)
+        main.removeCallbacksAndMessages(null)
+        markers.clear()
+        listOf(notice, overlay, controls).forEach(::remove)
     }
 
     fun add(type: ActionType) {
@@ -206,19 +217,19 @@ internal class RecorderWindows(
 
     fun render(state: RecorderState, preset: String?, canSave: Boolean) {
         if (closed || !::layout.isInitialized) return
-        markers.removeCallbacks(hide)
-        markers.removeCallbacks(welcome)
+        main.removeCallbacks(hide)
+        main.removeCallbacks(welcome)
         remove(notice)
+        // Losing focus can relayout a timing keypad. Retire its callback before detach.
+        dialogs = null
+        if (state.sheet == null) remove(overlay)
         val actions = ActionManager.getActions()
-        val editing = state.editing && actions.isNotEmpty()
-        val mode = if (editing) floating else passive
-        val alpha = if (editing) 1f else 0f
-        if (canvasParams.alpha != alpha) {
-            canvasParams.flags = mode or LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            canvasParams.alpha = alpha
-            wm.updateViewLayout(markers, canvasParams)
+        val editing = state.editing && state.sheet == null && actions.any { it.points.isNotEmpty() }
+        if (!editing) markers.clear()
+        else if (markers.render(layout.safe, layout.hinge, state.adding)) {
+            // Newly attached handles must stay below the toolbar in window order.
+            remove(controls)
         }
-        markers.render(layout.safe, layout.hinge, editing, state.adding, style.dark)
         val pane = layout.anchor(relative)
         val dock = layout.dock(pane)
         val key = dock to state.adding
@@ -226,7 +237,7 @@ internal class RecorderWindows(
         val offset = if (key == lastMode) previous?.let { if (dock) it.scrollX else it.scrollY } ?: 0 else 0
         lastMode = key
         val view = when {
-            state.playing -> style.progress()
+            state.playing -> style.progress(state.compactPlayback)
             state.minimized -> style.mini(actions.size)
             else -> style.tools(dock, (if (dock) pane.width() else pane.height()) - style.dp(16),
                 actions.size, state.loops, state.adding, state.labels, state.editing, actions.lastOrNull()?.type,
@@ -251,10 +262,6 @@ internal class RecorderWindows(
         if (state.playing) progress(state)
         controls.visibility = if (state.sheet == null || state.sheet == Sheet.MORE) View.VISIBLE else View.INVISIBLE
         if (state.sheet != null) showSheet(state, pane, preset)
-        else {
-            remove(overlay)
-            dialogs = null
-        }
     }
 
     fun progress(state: RecorderState) {
@@ -274,14 +281,19 @@ internal class RecorderWindows(
         overlay.removeAllViews()
         overlay.isFocusableInTouchMode = true
         overlay.requestFocus()
-        overlay.setBackgroundColor(when {
-            sheet == Sheet.MORE -> 0
-            style.dark -> 0x83060814.toInt()
-            else -> 0x430B1433
-        })
+        dialogParams.dimAmount = when {
+            sheet == Sheet.MORE -> 0f
+            style.dark -> .5f
+            else -> .26f
+        }
         overlay.setOnClickListener { select(R.id.recorderCloseSheet) }
         val count = ActionManager.getActions().size
-        when (sheet) {
+        fun showPanel(bounds: Rect) {
+            if (!closed && dialogs === ui) {
+                show(overlay, dialogParams, Point(bounds.left, bounds.top), bounds.width(), bounds.height())
+            }
+        }
+        val bounds = when (sheet) {
             Sheet.MORE -> {
                 val room = if (layout.dock(pane)) pane.width() else pane.width() - toolbar.width() - style.dp(32)
                 val wide = pane.height() < style.dp(328) && pane.width() >= style.dp(480)
@@ -294,19 +306,19 @@ internal class RecorderWindows(
                     } else pos
                 }
             }
-            Sheet.TIMING -> ui.timing(overlay, pane, checkNotNull(state.timing))
+            Sheet.TIMING -> return ui.timing(overlay, pane, checkNotNull(state.timing), ::showPanel)
             else -> ui.present(overlay, ui.decision(sheet, count, preset), pane, style.dp(356)) { w, h ->
                 Point(pane.centerX() - w / 2, pane.centerY() - h / 2)
             }
         }
-        show(overlay, dialogParams)
+        showPanel(bounds)
     }
 
     fun error(message: String) = dialogs?.showError(message)
 
     fun hint(title: String, detail: String? = null, symbol: Glyph = Glyph.Check, onClick: (() -> Unit)? = null) {
         if (closed || !::layout.isInitialized || overlay.parent != null) return
-        markers.removeCallbacks(hide)
+        main.removeCallbacks(hide)
         val pane = layout.anchor(relative)
         val horizontalSpace = maxOf(toolbar.left - pane.left, pane.right - toolbar.right) - style.dp(12)
         val verticalSpace = maxOf(toolbar.top - pane.top, pane.bottom - toolbar.bottom)
@@ -334,7 +346,7 @@ internal class RecorderWindows(
         noticeParams.flags = (if (onClick == null) passive else floating) or LayoutParams.FLAG_LAYOUT_IN_SCREEN
         if (onClick != null) view.setOnClickListener { onClick() }
         show(notice, noticeParams, pos, width, height)
-        markers.postDelayed(hide, if (detail == null) 1900L else 3600L)
+        main.postDelayed(hide, if (detail == null) 1900L else 3600L)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -343,6 +355,18 @@ internal class RecorderWindows(
         val start = PointF()
         val down = PointF()
         var moving = false
+        fun move(event: MotionEvent) {
+            val dx = event.rawX - down.x
+            val dy = event.rawY - down.y
+            if (!moving && hypot(dx, dy) < slop) return
+            if (!moving && !state.playing) hint("Drag to either edge", symbol = Glyph.Move)
+            moving = true
+            val target = layout.paneAt(event.rawX.toInt(), event.rawY.toInt())
+            val bounds = if (target.width() >= toolbar.width() && target.height() >= toolbar.height()) target else pane
+            val pos = layout.clamp(bounds, toolbar.width(), toolbar.height(), (start.x + dx).toInt(), (start.y + dy).toInt())
+            toolbar.offsetTo(pos.x, pos.y)
+            show(controls, toolbarParams, pos, toolbar.width(), toolbar.height())
+        }
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -350,19 +374,10 @@ internal class RecorderWindows(
                     start.set(toolbar.left.toFloat(), toolbar.top.toFloat())
                     moving = false
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - down.x
-                    val dy = event.rawY - down.y
-                    if (!moving && hypot(dx, dy) < slop) return@setOnTouchListener true
-                    if (!moving && !state.playing) hint("Drag to either edge", symbol = Glyph.Move)
-                    moving = true
-                    val target = layout.paneAt(event.rawX.toInt(), event.rawY.toInt())
-                    val bounds = if (target.width() >= toolbar.width() && target.height() >= toolbar.height()) target else pane
-                    val pos = layout.clamp(bounds, toolbar.width(), toolbar.height(), (start.x + dx).toInt(), (start.y + dy).toInt())
-                    toolbar.offsetTo(pos.x, pos.y)
-                    show(controls, toolbarParams, pos, toolbar.width(), toolbar.height())
-                }
+                MotionEvent.ACTION_MOVE -> move(event)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // A fast drag can have its last MOVE coalesced. Dock at release.
+                    if (event.actionMasked == MotionEvent.ACTION_UP) move(event)
                     if (moving && !state.playing) {
                         relative = layout.relative(toolbar.centerX(), toolbar.centerY())
                         refresh()

@@ -23,7 +23,6 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
         dock: Boolean, available: Int, count: Int, loops: Int, adding: Boolean,
         labels: Boolean, editing: Boolean, last: ActionType?, canSave: Boolean, canPlay: Boolean
     ): View {
-        val showText = labels || adding
         val items = if (adding) listOf(
             Tool(R.id.btnAddClick, "Tap", Glyph.Tap, accent, selected = last == ActionType.CLICK),
             Tool(R.id.btnAddLongClick, "Long tap", Glyph.Hold, mint, selected = last == ActionType.LONG_CLICK),
@@ -39,17 +38,29 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
             Tool(R.id.btnSave, "Save", Glyph.Save, blue, canSave),
             Tool(R.id.btnRecorderMore, "More", Glyph.More, ink)
         )
-        val tools = items + Tool(R.id.btnMinimizeOverlay, "Minimize", Glyph.Min, ink)
+        val pinned = listOf(
+            Tool(R.id.btnMinimizeOverlay, "Minimize", Glyph.Min, ink),
+            Tool(R.id.btnClose, context.getString(R.string.close), Glyph.Close, bad)
+        )
+        // Reserve the exit controls before measuring the scrollable gesture tools.
+        // In a very small pane, use a second row/column instead of shrinking touch targets.
+        val touch = dp(48)
+        val minSlots = pinned.size + 1
+        val stacked = available < dp(38) + dp(8) + minSlots * touch
+        val gripSize = dp(if (stacked) 40 else 38)
+        val space = available - gripSize - dp(8)
+        val labelMin = dp(if (dock) 68 else 52)
+        val showText = (labels || adding) && space >= minSlots * labelMin
         val extra = ((scale - 1).coerceIn(0f, 1f) * 30).toInt()
-        val across = dp(if (!showText) 64 else if (dock) 78 + extra / 2 else 84 + extra)
-        val gripSize = dp(38)
-        val space = (available - gripSize - dp(8)).coerceAtLeast(dp(48))
+        val across = dp(if (stacked) 48 else if (!showText) 64 else if (dock) 78 + extra / 2 else 84 + extra)
         val ideal = if (showText) { if (dock) 81 + extra else 62 + extra / 2 } else if (dock) 54 else 48
-        val slot = minOf(dp(ideal), maxOf(dp(if (showText && dock) 72 else if (showText) 56 else 48), space / tools.size))
-        val strip = if (dock) row() else column()
+        // Fit whole tools between the grip and divider, even on a short cover display.
+        val minSlot = if (showText) labelMin else touch
+        val visibleItems = if (stacked) 1 else minOf(items.size, space / minSlot - pinned.size)
+        val slot = if (stacked) touch else minOf(dp(ideal), space / (visibleItems + pinned.size))
         val width = if (dock) slot else across
         val height = if (dock) across else slot
-        tools.forEach { tool ->
+        fun button(tool: Tool): View {
             val button = FrameLayout(context)
             val main = tool.glyph == Glyph.Add || tool.glyph == Glyph.Check
             val shape = when {
@@ -64,7 +75,7 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
                     if (circle) dp(40) else width - dp(if (dock) 10 else 14),
                     if (circle) dp(40) else height - dp(if (dock) 14 else 6), gravity = Gravity.CENTER)
             }
-            if (tool.glyph == Glyph.Min) {
+            if (tool.glyph == Glyph.Min && !stacked) {
                 button.place(View(context).apply { setBackgroundColor(line) },
                     if (dock) dp(1) else width - dp(28), if (dock) height - dp(28) else dp(1),
                     if (dock) 0 else dp(14), if (dock) dp(14) else 0)
@@ -73,7 +84,8 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
             button.place(icon(tool.glyph, tool.color, if (main) 24 else 22), dp(24), dp(24),
                 width / 2 - dp(12), cy - dp(12))
             if (showText) {
-                button.place(text(tool.name, 12, if (main) onPrimary else ink, center = true).apply {
+                val labelColor = if (main || tool.glyph == Glyph.Close) tool.color else ink
+                button.place(text(tool.name, 12, labelColor, center = true).apply {
                     maxLines = 1
                     if (Build.VERSION.SDK_INT >= 26) setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 }, width - dp(8), height - cy - dp(12), dp(4), cy + dp(11))
@@ -91,26 +103,27 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
                 R.id.btnAdd -> "Add gesture, $count recorded"
                 R.id.btnToggleInput -> if (editing) "Use the app" else "Edit markers"
                 R.id.btnBack -> context.getString(R.string.done_adding_markers)
+                R.id.btnClose -> context.getString(R.string.close_recorder)
                 R.id.layoutLoopCount -> if (loops == 0) "Repeat until stopped" else "Repeat gestures, ${tool.name}"
                 else -> tool.name
             }
             button.action(tool.id, description, tool.enabled) { select(tool.id) }
             button.isSelected = tool.selected
             if (!showText) TooltipCompat.setTooltipText(button, description)
-            strip.put(button, width, height)
+            return button
         }
+        val strip = if (dock) row() else column()
+        items.forEach { strip.put(button(it), width, height) }
         val viewport: FrameLayout = if (dock) HorizontalScrollView(context) else ScrollView(context)
         viewport.id = R.id.toolScroll
+        if (visibleItems < items.size) viewport.isScrollbarFadingEnabled = false
         viewport.addView(strip, WRAP, WRAP)
-        return (if (dock) row() else column()).apply {
-            id = R.id.controlPanel
-            background = panel()
-            clipToOutline = true
+        val track = (if (dock) row() else column()).apply {
             val grip = grip(dock).apply {
                 id = R.id.ivDragHandle
                 contentDescription = "Move toolbar"
             }
-            val length = minOf(slot * tools.size, space)
+            val length = slot * visibleItems
             if (dock) {
                 put(grip, gripSize, across)
                 put(viewport, length, across)
@@ -121,6 +134,19 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
                 setPadding(0, 0, 0, dp(8))
             }
         }
+        val end = if (!stacked) track else if (dock) row() else column()
+        pinned.forEach { end.put(button(it), width, height) }
+        val toolbar = if (!stacked) track else {
+            (if (dock) column() else row()).apply {
+                put(track, WRAP, WRAP)
+                put(end, WRAP, WRAP)
+            }
+        }
+        return toolbar.apply {
+            id = R.id.controlPanel
+            background = panel()
+            clipToOutline = true
+        }
     }
 
     fun mini(count: Int) = FrameLayout(context).apply {
@@ -130,10 +156,10 @@ internal class RecorderToolbar(context: Context, private val select: (Int) -> Un
         action(R.id.btnMinimizedOverlay, "Restore recorder, $count gestures") { select(id) }
     }
 
-    fun progress() = row().apply {
+    fun progress(compact: Boolean) = row().apply {
         background = panel(25)
         put(grip(true, false).apply { id = R.id.ivDragHandle; contentDescription = "Move playback controls" }, dp(36), dp(64))
-        put(column().apply {
+        if (!compact) put(column().apply {
             put(text("", 15).apply { id = R.id.recorderLoop; maxLines = 1 })
             put(row().apply {
                 put(text("", 12, sub, false).apply { id = R.id.recorderStep; maxLines = 1 }, WRAP)

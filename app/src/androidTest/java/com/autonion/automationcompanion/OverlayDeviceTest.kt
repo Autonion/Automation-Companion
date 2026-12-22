@@ -99,7 +99,9 @@ class OverlayDeviceTest {
             scenario.onActivity {
                 host.removeAllViews()
                 RecorderDialogs(it) { id -> pressed.add(id) }.timing(host,
-                    android.graphics.Rect(0, 0, host.width, host.height), repeat)
+                    android.graphics.Rect(0, 0, host.width, host.height), repeat) { bounds ->
+                    assertTrue(bounds.width() in 1..host.width && bounds.height() in 1..host.height)
+                }
             }
             inst.waitForIdleSync()
             scenario.onActivity {

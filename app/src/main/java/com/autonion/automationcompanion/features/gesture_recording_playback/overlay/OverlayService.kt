@@ -4,6 +4,9 @@ import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.app.PendingIntent
+import com.autonion.automationcompanion.core.ui.PlaybackLiveUpdates
+import com.autonion.automationcompanion.core.ui.PlaybackPreferences
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -25,17 +28,33 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.mana
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.Action
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 
 class OverlayService : Service() {
     private val bus by lazy { LocalBroadcastManager.getInstance(this) }
+    private val scope = CoroutineScope(Dispatchers.Main.immediate)
     private lateinit var windows: RecorderWindows
     private var state = RecorderState()
     private var preset: String? = null
     private var nodeId: String? = null
     private var returnTask: Int? = null
     private var saved: List<Action> = emptyList()
+    private var playbackId: android.net.Uri? = null
+    private var stepCount = 0
+    private val live by lazy {
+        PlaybackLiveUpdates(this, NOTIFICATION_ID, NOTIFICATION_CHANNEL_ID, "Gesture playback") { compact ->
+            if (state.playing) {
+                state.compactPlayback = compact
+                render()
+            }
+        }
+    }
     private var retryClose = false
     private var review = false
     private var welcome = false
@@ -61,11 +80,22 @@ class OverlayService : Service() {
                     state.loop = intent.getIntExtra(EXTRA_CURRENT_LOOP, 1)
                     state.step = intent.getIntExtra(EXTRA_CURRENT_STEP, 1)
                     windows.progress(state)
+                    live.update(playbackText(), playbackChip())
                 }
-                ACTION_STOP, "PLAYBACK_STOPPED" -> finishPlayback(intent.getBooleanExtra(EXTRA_FINISHED, false))
+                ACTION_STOP, "PLAYBACK_STOPPED" -> finishPlayback(
+                    intent.getBooleanExtra(EXTRA_FINISHED, false), intent.getStringExtra(EXTRA_STOP_REASON))
             }
         }
     }
+
+    private fun recorderNotification() = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+        .setContentTitle("Autonion")
+        .setContentText("Gesture recorder is open")
+        .setSmallIcon(R.drawable.ic_notification)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setOnlyAlertOnce(true)
+        .setOngoing(true)
+        .build()
 
     override fun onCreate() {
         super.onCreate()
@@ -79,24 +109,38 @@ class OverlayService : Service() {
                 NotificationChannel(NOTIFICATION_CHANNEL_ID, "Overlay Service", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        startForeground(NOTIFICATION_ID, NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("Autonion")
-            .setContentText("Gesture recorder is open")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(true)
-            .build())
+        startForeground(NOTIFICATION_ID, recorderNotification())
         windows = RecorderWindows(this, ::edit, ::select, ::resize)
         windows.attach()
         bus.registerReceiver(playbackReceiver, IntentFilter(ACTION_STOP).apply {
             addAction("PLAYBACK_STOPPED")
             addAction(ACTION_PROGRESS)
         })
+        scope.launch {
+            AccessibilityRouter.isConnected.dropWhile { !it }.collect { connected ->
+                if (!connected && loaded) {
+                    if (state.playing) {
+                        broadcast(ACTION_STOP)
+                        endUpdates()
+                        render()
+                    }
+                    // Editing and saving remain available. Never resume playback on reconnect.
+                    val message = "Accessibility disconnected. You can save your edits. Playback needs Accessibility."
+                    if (state.sheet != null) toast(message)
+                    else windows.hint("Accessibility disconnected", "Save your edits before reconnecting.", Glyph.Alert)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || !::windows.isInitialized) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent.action == STOP_FROM_NOTIFICATION) {
+            if (state.playing && playbackId != null && intent.data == playbackId) select(R.id.btnStop)
+            if (!loaded) stopSelf()
             return START_NOT_STICKY
         }
         val flow = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
@@ -150,7 +194,7 @@ class OverlayService : Service() {
         if (ActionManager.fit(screen)) {
             review = true
             if (state.playing) {
-                state.playing = false
+                endUpdates()
                 broadcast(ACTION_STOP)
             }
             if (state.sheet == Sheet.MORE) state.sheet = null
@@ -206,6 +250,10 @@ class OverlayService : Service() {
             R.id.layoutLoopCount -> edit(null)
             R.id.btnSave -> if (nodeId != null) sheet(Sheet.FLOW) else save(false)
             R.id.btnRecorderMore -> sheet(Sheet.MORE)
+            R.id.btnLivePlayback -> {
+                PlaybackPreferences.setEnabled(this, !PlaybackPreferences.enabled(this))
+                render()
+            }
             R.id.btnToggleLayout -> {
                 labels(!state.labels)
                 sheet(null)
@@ -231,8 +279,8 @@ class OverlayService : Service() {
                 render()
             }
             R.id.btnConfirm -> confirm()
+            R.id.btnDiscardChanges -> if (state.sheet == Sheet.CLOSE) stopSelf()
             R.id.btnCancel -> when (state.sheet) {
-                Sheet.CLOSE -> stopSelf()
                 Sheet.REVIEW -> {
                     state.minimized = true
                     sheet(null)
@@ -320,15 +368,38 @@ class OverlayService : Service() {
         state.playing = true
         state.loop = 1
         state.step = 1
+        stepCount = ActionManager.getActions().count { it.isEnabled }
         render()
+        playbackId = android.net.Uri.fromParts("gesture-stop", java.util.UUID.randomUUID().toString(), null)
+        val stop = PendingIntent.getService(this, 0, Intent(this, OverlayService::class.java).apply {
+            action = STOP_FROM_NOTIFICATION
+            data = playbackId
+        }, PendingIntent.FLAG_IMMUTABLE)
+        live.begin(stop, state.loops > 0, playbackText(), playbackChip())
         bus.sendBroadcast(Intent(ACTION_LOOP_COUNT_CHANGED).putExtra(EXTRA_LOOP_COUNT, state.loops))
         if (!bus.sendBroadcast(Intent(ACTION_PLAY))) finishPlayback(false)
     }
 
-    private fun finishPlayback(completed: Boolean) {
+    private fun playbackChip() = if (state.loops == 1) "${state.step}/$stepCount" else "${state.loop}/${state.loops}"
+
+    private fun playbackText(): String {
+        val loop = if (state.loops > 0) "${state.loop} of ${state.loops}" else "${state.loop}"
+        return "Loop $loop  ·  Step ${state.step} of $stepCount"
+    }
+
+    private fun endUpdates() {
+        live.end()
+        playbackId = null
         state.playing = false
+        state.compactPlayback = false
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, recorderNotification())
+    }
+
+    private fun finishPlayback(completed: Boolean, reason: String? = null) {
+        endUpdates()
         render()
-        if (completed) windows.hint(if (state.loops == 1) "Finished 1 loop" else "Finished ${state.loops} loops")
+        if (reason != null) windows.hint("Playback stopped", reason, Glyph.Alert)
+        else if (completed) windows.hint(if (state.loops == 1) "Finished 1 loop" else "Finished ${state.loops} loops")
         else windows.hint("Stopped on loop ${state.loop}", symbol = Glyph.Stop)
     }
 
@@ -378,9 +449,13 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        scope.cancel()
         flowOverlay.detach()
         bus.unregisterReceiver(playbackReceiver)
-        if (state.playing) broadcast(ACTION_STOP)
+        if (state.playing) {
+            live.end()
+            broadcast(ACTION_STOP)
+        }
         if (::windows.isInitialized) windows.close()
         ActionManager.loadActions(emptyList())
         super.onDestroy()
@@ -396,6 +471,8 @@ class OverlayService : Service() {
         const val ACTION_CLICK_ADDED = "CLICK_ADDED"
         const val ACTION_SWIPE_ADDED = "SWIPE_ADDED"
         const val ACTION_LONG_CLICK_ADDED = "LONG_CLICK_ADDED"
+        private const val STOP_FROM_NOTIFICATION = "gesture.playback.stop"
+        internal const val EXTRA_STOP_REASON = "gesture.playback.reason"
         internal const val ACTION_PROGRESS = "gesture.playback.progress"
         internal const val EXTRA_CURRENT_LOOP = "current_loop"
         internal const val EXTRA_CURRENT_STEP = "current_step"

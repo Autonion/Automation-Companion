@@ -82,7 +82,9 @@ internal class ActionMarker(
             MotionEvent.ACTION_DOWN -> {
                 if (hypot(event.x - width / 2f, event.y - height / 2f) > 24 * density) return false
                 down.set(event.rawX, event.rawY)
-                start.set(x, y)
+                // The marker's own window moves while dragging. Derive its original
+                // screen position once, including the user's off-centre grab.
+                start.set(event.rawX - event.x, event.rawY - event.y)
                 dragged = false
                 held = false
                 isPressed = true

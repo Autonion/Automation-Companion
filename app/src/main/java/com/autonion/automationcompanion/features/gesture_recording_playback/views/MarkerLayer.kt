@@ -6,51 +6,90 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.FrameLayout
+import android.widget.TextView
 import com.autonion.automationcompanion.features.gesture_recording_playback.managers.ActionManager
 import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** Draw every swipe in one pass behind the markers. Only the toolbar owns a second touch window. */
-internal class MarkerLayer(context: Context, private val edit: (Int) -> Unit) : FrameLayout(context) {
-    private val density get() = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
-    private val origin = IntArray(2)
-    private var dragging: PointF? = null
+/** Each touch window contains one visible handle. Taps elsewhere still reach the app. */
+internal class MarkerLayer(context: Context) : FrameLayout(context) {
+    init { layoutDirection = LAYOUT_DIRECTION_LTR }
+}
+
+internal class MarkerWindows(
+    private val context: Context,
+    private val edit: (Int) -> Unit,
+    private val remove: (View) -> Unit,
+    private val place: (View, Rect, Boolean) -> Unit
+) {
+    private val density get() = context.resources.displayMetrics.density
     private val safe = Rect()
     private val hinge = Rect()
-
-    init {
-        setWillNotDraw(false)
-        layoutDirection = LAYOUT_DIRECTION_LTR
+    private val handles = mutableListOf<MarkerLayer>()
+    private val guides = mutableMapOf<Int, SwipeGuide>()
+    private val coordinates = TextView(context).apply {
+        setTextColor(-1)
+        textSize = 12f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+            setColor(0xFF111526.toInt())
+            cornerRadius = 14 * density
+        }
     }
 
-    fun render(area: Rect, gap: Rect, visible: Boolean, active: Boolean, dark: Boolean) {
-        removeAllViews()
-        dragging = null
+    fun clear() {
+        remove(coordinates)
+        handles.forEach(remove)
+        guides.values.forEach(remove)
+        handles.clear()
+        guides.clear()
+    }
+
+    /** Reuse existing windows when adding or undoing actions. */
+    fun render(area: Rect, gap: Rect, active: Boolean): Boolean {
+        remove(coordinates)
         safe.set(area)
         hinge.set(gap)
-        getLocationOnScreen(origin)
-        setBackgroundColor(if (!visible) 0 else if (dark) 0x20090C18 else 0x141A1531)
-        if (!visible) return
         val actions = ActionManager.getActions()
         val size = (58 * density).roundToInt()
+        var added = false
+        var used = 0
+        guides.keys.toList().forEach { i ->
+            val action = actions.getOrNull(i)
+            if (action?.type != ActionType.SWIPE || action.points.size < 2) guides.remove(i)?.let(remove)
+        }
         actions.forEachIndexed { index, action ->
+            val guide = if (action.type == ActionType.SWIPE && action.points.size >= 2) {
+                guides.getOrPut(index) { added = true; SwipeGuide(context) }.also {
+                    place(it, it.update(action.points[0], action.points[1], safe), false)
+                }
+            } else null
             action.points.forEachIndexed { pointIndex, position ->
+                val layer = handles.getOrNull(used++) ?: MarkerLayer(context).also {
+                    handles.add(it)
+                    added = true
+                }
+                layer.removeAllViews()
                 val end = pointIndex > 0
-                lateinit var marker: ActionMarker
-                marker = ActionMarker(context, action.type, index + 1, end, active && index == actions.lastIndex) { local ->
-                    dragging = local?.let {
-                        val pt = constrain(it.x + origin[0], it.y + origin[1])
-                        marker.x = pt.x - origin[0] - size / 2f
-                        marker.y = pt.y - origin[1] - size / 2f
+                val marker = ActionMarker(context, action.type, index + 1, end, active && index == actions.lastIndex) { target ->
+                    if (target == null) remove(coordinates)
+                    else {
+                        val pt = constrain(target.x, target.y)
                         ActionManager.move(index, pointIndex, pt)
-                        pt
+                        positionHandle(layer, pt, size)
+                        if (guide != null) {
+                            val points = ActionManager.getActions()[index].points
+                            place(guide, guide.update(points[0], points[1], safe), false)
+                        }
+                        showCoordinates(pt)
                     }
-                    invalidate()
                 }
                 marker.contentDescription = when (action.type) {
                     ActionType.CLICK -> "Tap"
@@ -60,12 +99,37 @@ internal class MarkerLayer(context: Context, private val edit: (Int) -> Unit) : 
                 } + " ${index + 1}"
                 marker.setOnClickListener { edit(index) }
                 marker.setOnLongClickListener { edit(index); true }
-                addView(marker, LayoutParams(size, size, Gravity.TOP or Gravity.LEFT))
-                marker.x = position.x - origin[0] - size / 2f
-                marker.y = position.y - origin[1] - size / 2f
+                layer.addView(marker, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT))
+                positionHandle(layer, position, size)
             }
         }
-        invalidate()
+        while (handles.size > used) remove(handles.removeAt(handles.lastIndex))
+        return added
+    }
+
+    private fun positionHandle(layer: MarkerLayer, point: PointF, size: Int) {
+        // Clip at the display edge without shifting the saved centre or the grab point.
+        val x = (point.x - size / 2f).roundToInt()
+        val y = (point.y - size / 2f).roundToInt()
+        val bounds = Rect(x, y, x + size, y + size)
+        if (!bounds.intersect(safe)) {
+            remove(layer)
+            return
+        }
+        val handle = layer.getChildAt(0)
+        handle.translationX = point.x - size / 2f - bounds.left
+        handle.translationY = point.y - size / 2f - bounds.top
+        place(layer, bounds, true)
+    }
+
+    private fun showCoordinates(pt: PointF) {
+        coordinates.text = "X ${pt.x.roundToInt()}   Y ${pt.y.roundToInt()}"
+        val w = minOf(safe.width(), (coordinates.paint.measureText(coordinates.text.toString()) + 24 * density).roundToInt())
+        val h = (34 * density).roundToInt()
+        val x = (pt.x - w / 2).roundToInt().coerceIn(safe.left, safe.right - w)
+        val offset = if (pt.y < safe.top + 68 * density) 48 else -48
+        val y = (pt.y + offset * density - h / 2).roundToInt().coerceIn(safe.top, safe.bottom - h)
+        place(coordinates, Rect(x, y, x + w, y + h), false)
     }
 
     private fun constrain(x: Float, y: Float): PointF {
@@ -116,47 +180,45 @@ internal class MarkerLayer(context: Context, private val edit: (Int) -> Unit) : 
         }
         return best
     }
+}
 
-    override fun onDraw(canvas: Canvas) {
-        if (childCount == 0) return
-        for (action in ActionManager.getActions()) {
-            if (action.type != ActionType.SWIPE || action.points.size < 2) continue
-            val (start, end) = action.points
-            val dx = end.x - start.x
-            val dy = end.y - start.y
-            val length = hypot(dx, dy) / density
-            canvas.save()
-            canvas.translate(start.x - origin[0], start.y - origin[1])
-            canvas.rotate(Math.toDegrees(atan2(dy, dx).toDouble()).toFloat())
-            canvas.scale(density, density)
-            paint.strokeWidth = 6f
-            paint.color = 0xCC101226.toInt()
-            canvas.drawLine(0f, 0f, length, 0f, paint)
-            paint.strokeWidth = 3f
-            paint.color = 0xFFA4E6FF.toInt()
-            canvas.drawLine(0f, 0f, length, 0f, paint)
-            if (length > 42) repeat(if (length > 57) 2 else 1) {
-                val x = length - 16 - 12 * it
-                canvas.drawLine(x - 6, -6f, x, 0f, paint)
-                canvas.drawLine(x - 6, 6f, x, 0f, paint)
-            }
-            canvas.restore()
-        }
+/** Only the swipe segment and its arrow are drawn here. This window never takes input. */
+private class SwipeGuide(context: Context) : View(context) {
+    private val density get() = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val start = PointF()
+    private val end = PointF()
+
+    fun update(a: PointF, b: PointF, safe: Rect): Rect {
+        val pad = (8 * density).roundToInt()
+        val bounds = Rect(minOf(a.x, b.x).roundToInt() - pad, minOf(a.y, b.y).roundToInt() - pad,
+            maxOf(a.x, b.x).roundToInt() + pad, maxOf(a.y, b.y).roundToInt() + pad)
+        if (!bounds.intersect(safe)) bounds.set(safe.left, safe.top, safe.left + 1, safe.top + 1)
+        start.set(a.x - bounds.left, a.y - bounds.top)
+        end.set(b.x - bounds.left, b.y - bounds.top)
+        invalidate()
+        return bounds
     }
 
-    override fun dispatchDraw(canvas: Canvas) {
-        super.dispatchDraw(canvas)
-        val pt = dragging ?: return
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = 12 * density
-        paint.textAlign = Paint.Align.CENTER
-        val text = "X ${pt.x.roundToInt()}   Y ${pt.y.roundToInt()}"
-        val half = paint.measureText(text) / 2 + 12 * density
-        val x = (pt.x - origin[0]).coerceIn(half, maxOf(half, width - half))
-        val y = pt.y - origin[1] + (if (pt.y < safe.top + 68 * density) 48 else -48) * density
-        paint.color = 0xEE111526.toInt()
-        canvas.drawRoundRect(x - half, y - 17*density, x + half, y + 17*density, 14*density, 14*density, paint)
-        paint.color = -1
-        canvas.drawText(text, x, y + 4*density, paint)
+    override fun onDraw(canvas: Canvas) {
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val length = hypot(dx, dy) / density
+        canvas.save()
+        canvas.translate(start.x, start.y)
+        canvas.rotate(Math.toDegrees(atan2(dy, dx).toDouble()).toFloat())
+        canvas.scale(density, density)
+        paint.strokeWidth = 6f
+        paint.color = 0xCC101226.toInt()
+        canvas.drawLine(0f, 0f, length, 0f, paint)
+        paint.strokeWidth = 3f
+        paint.color = 0xFFA4E6FF.toInt()
+        canvas.drawLine(0f, 0f, length, 0f, paint)
+        if (length > 42) repeat(if (length > 57) 2 else 1) {
+            val x = length - 16 - 12 * it
+            canvas.drawLine(x - 6, -6f, x, 0f, paint)
+            canvas.drawLine(x - 6, 6f, x, 0f, paint)
+        }
+        canvas.restore()
     }
 }

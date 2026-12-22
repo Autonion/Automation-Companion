@@ -5,7 +5,7 @@ import android.graphics.PointF
 import android.graphics.Rect
 import kotlin.math.roundToInt
 
-/** Absolute display coordinates. The marker canvas spans both panes, but controls never straddle a fold. */
+/** Absolute display coordinates. Markers can occupy either pane, but controls never straddle a fold. */
 internal class RecorderLayout(val safe: Rect, val hinge: Rect, private val density: Float) {
     private fun dp(n: Int) = (n * density).roundToInt()
     private val split = !hinge.isEmpty && Rect.intersects(safe, hinge)

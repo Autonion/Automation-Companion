@@ -7,6 +7,7 @@
     <item type="id" name="btnPlay" />
     <item type="id" name="btnStop" />
     <item type="id" name="btnAdd" />
+    <item type="id" name="btnLivePlayback" />
     <item type="id" name="btnToggleLayout" />
     <item type="id" name="btnToggleGestures" />
     <item type="id" name="btnToggleInput" />
@@ -18,6 +19,7 @@
     <item type="id" name="layoutLoopCount" />
     <item type="id" name="btnSave" />
     <item type="id" name="btnClose" />
+    <item type="id" name="btnDiscardChanges" />
     <item type="id" name="btnMinimizedOverlay" />
     <item type="id" name="btnUndoMarker" />
     <item type="id" name="btnRecorderMore" />

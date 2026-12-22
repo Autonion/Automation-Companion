@@ -18,6 +18,9 @@
     <string name="gesture_done">Done</string>
     <string name="clear_all">Clear All</string>
     <string name="close">Close</string>
+    <string name="close_recorder">Close recorder</string>
+    <string name="keep_editing">Keep editing</string>
+    <string name="discard_changes">Discard changes</string>
     <string name="save_preset">Save Preset</string>
     <string name="loop_count">Loop: %d</string>
     <string name="action_count">Actions: %d</string>

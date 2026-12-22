@@ -34,7 +34,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import com.autonion.automationcompanion.core.settings.ExclusionManager
 
 class AutomationService : AccessibilityService() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -132,6 +135,7 @@ class AutomationService : AccessibilityService() {
         val restrictedFlags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         
         if (isExcluded) {
+            stopPlayback(reason = "This app is excluded from automation.")
             if (isStrictMode) {
                 Log.w("AutomationService", "Strict Mode: Disabling service due to excluded app $packageName")
                 // Notify user
@@ -200,6 +204,7 @@ class AutomationService : AccessibilityService() {
             addAction(OverlayService.ACTION_LOOP_COUNT_CHANGED)
         }
 
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(playbackReceiver)
         LocalBroadcastManager.getInstance(this).registerReceiver(
             playbackReceiver,
             intentFilter
@@ -228,9 +233,6 @@ class AutomationService : AccessibilityService() {
                 currentLoop++
                 if (!infiniteLoop && currentLoop >= loopCount) {
                     stopPlayback(completed = true)
-                    // Send Intent to OverlayService to update UI
-                    val intent = Intent(OverlayService.ACTION_STOP)
-                    LocalBroadcastManager.getInstance(this@AutomationService).sendBroadcast(intent)
                     break
                 }
                 delay(100) // Small delay between loops
@@ -239,7 +241,7 @@ class AutomationService : AccessibilityService() {
         broadcastPlaybackState(true)
     }
 
-    private fun stopPlayback(completed: Boolean = false) {
+    private fun stopPlayback(completed: Boolean = false, reason: String? = null) {
         // Service interrupts, teardown and the overlay's echoed Stop can all arrive while idle.
         val job = playbackJob ?: return
         playbackJob = null
@@ -251,7 +253,9 @@ class AutomationService : AccessibilityService() {
             "Completed $currentLoop loop(s)",
             "AutomationService"
         )
-        broadcastPlaybackState(false, completed)
+        if (reason != null) DebugLogger.warning(this, LogCategory.GESTURE_RECORDING,
+            "Playback stopped", reason, "AutomationService")
+        broadcastPlaybackState(false, completed, reason)
     }
 
     private suspend fun executeActions() {
@@ -277,12 +281,25 @@ class AutomationService : AccessibilityService() {
             if (action.delayBefore > 0) delay(action.delayBefore)
             // A fold can happen during the delay, before the overlay has received its new layout.
             if (action.screen != null && action.screen != GestureScreen.current(this)) {
-                stopPlayback()
-                LocalBroadcastManager.getInstance(this).sendBroadcast(Intent(OverlayService.ACTION_STOP))
+                stopPlayback(reason = "Review the markers after the screen size changed.")
                 return
             }
             Log.d("AutomationService", "Executing action: ${action.type}")
-            executeAction(action)
+            if (action.type != ActionType.WAIT && !canPlayHere()) {
+                stopPlayback(reason = "Open an unlocked app outside Settings and permission screens.")
+                return
+            }
+            val completed = try {
+                executeAction(action)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!completed) {
+                stopPlayback(reason = "Android blocked or interrupted the gesture. Check the screen before retrying.")
+                return
+            }
 
             // Respect user-configured delay; only add a minimal settling time if
             // the user explicitly set 0ms to allow near-simultaneous dispatch.
@@ -290,30 +307,36 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    private suspend fun executeAction(action: Action) {
-        when (action.type) {
-            ActionType.CLICK -> {
-                if (action.points.isNotEmpty()) {
-                    performClick(action.points[0], action.duration)
-                }
-            }
-            ActionType.SWIPE -> {
-                if (action.points.size >= 2) {
-                    performSwipe(action.points[0], action.points[1], action.duration)
-                }
-            }
-            ActionType.LONG_CLICK -> {
-                if (action.points.isNotEmpty()) {
-                    performLongClick(action.points[0], action.duration)
-                }
-            }
-            ActionType.WAIT -> {
-                delay(action.duration)
-            }
+    // Check again after every requested delay. A permission dialog or lock screen can
+    // appear after Play and must never receive the next point in a repeating preset.
+    private fun canPlayHere(): Boolean = runCatching {
+        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !getSystemService(android.os.PowerManager::class.java).isInteractive) return false
+        val focused = windows.firstOrNull { it.isFocused } ?: return false
+        if (focused.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) return false
+        val root = focused.root ?: return false
+        val pkg = try { root.packageName?.toString() } finally {
+            @Suppress("DEPRECATION")
+            root.recycle()
+        }
+        pkg != null && pkg.isNotBlank() && !ExclusionManager.isExcluded(pkg) &&
+            pkg !in setOf("android", "com.android.systemui", "com.android.settings",
+                "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+                "com.android.packageinstaller", "com.google.android.packageinstaller",
+                "com.coloros.safecenter", "com.oplus.safecenter", "com.oplus.securitypermission")
+    }.getOrDefault(false)
+
+    private suspend fun executeAction(action: Action): Boolean = when (action.type) {
+        ActionType.CLICK -> action.points.isNotEmpty() && performClick(action.points[0], action.duration)
+        ActionType.SWIPE -> action.points.size >= 2 && performSwipe(action.points[0], action.points[1], action.duration)
+        ActionType.LONG_CLICK -> action.points.isNotEmpty() && performLongClick(action.points[0], action.duration)
+        ActionType.WAIT -> {
+            delay(action.duration)
+            true
         }
     }
 
-    private suspend fun performClick(point: PointF, duration: Long) {
+    private suspend fun performClick(point: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Click at ${point.x}, ${point.y} with duration $duration")
         val clickPath = Path().apply {
             moveTo(point.x, point.y)
@@ -326,10 +349,10 @@ class AutomationService : AccessibilityService() {
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(clickPath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
-    private suspend fun performSwipe(start: PointF, end: PointF, duration: Long) {
+    private suspend fun performSwipe(start: PointF, end: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Swipe from ${start.x},${start.y} to ${end.x},${end.y} with duration $duration")
 
         // Straight line from start to end — exactly follows the user's set path
@@ -344,10 +367,10 @@ class AutomationService : AccessibilityService() {
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(swipePath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
-    private suspend fun performLongClick(point: PointF, duration: Long) {
+    private suspend fun performLongClick(point: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Long Click at ${point.x}, ${point.y} with duration $duration")
         val clickPath = Path().apply {
             moveTo(point.x, point.y)
@@ -360,21 +383,21 @@ class AutomationService : AccessibilityService() {
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(clickPath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
     private suspend fun dispatchGestureSuspending(gesture: GestureDescription): Boolean {
-        return suspendCoroutine { continuation ->
+        return suspendCancellableCoroutine { continuation ->
             try {
                 val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         Log.d("AutomationService", "Gesture completed")
-                        continuation.resume(true)
+                        if (continuation.isActive) continuation.resume(true)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         Log.d("AutomationService", "Gesture cancelled")
-                        continuation.resume(false)
+                        if (continuation.isActive) continuation.resume(false)
                     }
                 }, null)
 
@@ -386,7 +409,7 @@ class AutomationService : AccessibilityService() {
                         "Gesture could not be dispatched to accessibility service",
                         "AutomationService"
                     )
-                    continuation.resume(false)
+                    if (continuation.isActive) continuation.resume(false)
                 }
             } catch (e: Exception) {
                 Log.e("AutomationService", "Error dispatching gesture", e)
@@ -396,16 +419,17 @@ class AutomationService : AccessibilityService() {
                     "Exception: ${e.message}",
                     "AutomationService"
                 )
-                continuation.resume(false)
+                if (continuation.isActive) continuation.resume(false)
             }
         }
     }
 
-    private fun broadcastPlaybackState(isPlaying: Boolean, completed: Boolean = false) {
+    private fun broadcastPlaybackState(isPlaying: Boolean, completed: Boolean = false, reason: String? = null) {
         val intent = Intent(
             if (isPlaying) "PLAYBACK_STARTED" else "PLAYBACK_STOPPED"
         )
         intent.putExtra(OverlayService.EXTRA_FINISHED, completed)
+        if (reason != null) intent.putExtra(OverlayService.EXTRA_STOP_REASON, reason)
         LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
     }
 
