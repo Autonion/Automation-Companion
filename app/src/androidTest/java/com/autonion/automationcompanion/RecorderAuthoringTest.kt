@@ -1399,6 +1399,11 @@ class RecorderAuthoringTest {
     @Test fun demonstrateImageFromEmptyPrompt() = demonstrate(true)
     @Test fun replayDemonstratedImage() = demonstrate(true, replay = true)
 
+    @Test fun replaySixImageAppearances() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("repeatImages") == "true")
+        demonstrate(true, replay = true, replayCount = 6)
+    }
+
     /** Only on a disposable Pixel Fold AVD. Exercise Android's actual capture and replay grants. */
     @Test fun replayImageAcrossFold() = replayBetweenDisplays(startClosed = true)
     @Test fun replayImageAcrossRefold() = replayBetweenDisplays(startClosed = false)
@@ -1536,7 +1541,8 @@ class RecorderAuthoringTest {
         await("First image tap", 15000) { nodes().any { it.text?.toString() == "Taps 1" } }
     }
 
-    private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false, replayPosture: Int? = null) {
+    private fun demonstrate(image: Boolean, replay: Boolean = false, continueWatch: Boolean = false,
+                            replayPosture: Int? = null, replayCount: Int = 2) {
         val folding = replayPosture != null
         prepareDemo()
         demoEditor { _, id ->
@@ -1555,8 +1561,10 @@ class RecorderAuthoringTest {
             if (image) demoConsent(false)
             if (replay) {
                 await("Missing image review") { nodes().any { it.text?.toString() == "Review start" } }
-                replyToRecorder("two times")
-                await("Did not keep the image when correcting the count") { nodes().any { it.text?.contains("2 taps total") == true } }
+                replyToRecorder(if (replayCount == 2) "two times" else "$replayCount times")
+                await("Did not keep the image when correcting the count") {
+                    nodes().any { it.text?.contains("$replayCount taps total") == true }
+                }
             }
             press("Review start")
             press("I’ll open it · Save step")
@@ -1659,6 +1667,20 @@ class RecorderAuthoringTest {
                         press("Show cover", targetPackage = inst.context.packageName)
                     }
                     await("Second image tap", 15000) { nodes().any { it.text?.toString() == "Taps 2" } }
+                    for (count in 3..replayCount) {
+                        val pkg = inst.context.packageName
+                        fun taps(n: Int) = nodes().any { it.packageName == pkg && it.text?.toString() == "Taps $n" }
+                        // Vary the phase of the hide relative to the watch's polling cycle.
+                        SystemClock.sleep(1700L + count * 180L)
+                        assertTrue("Duplicate tap while still visible", taps(count - 1))
+                        press("Hide cover", targetPackage = pkg)
+                        SystemClock.sleep(4000)
+                        assertTrue("Tap while the cover was hidden", taps(count - 1))
+                        val shown = SystemClock.elapsedRealtime()
+                        press("Show cover", targetPackage = pkg)
+                        await("Missing image tap $count", 15000) { taps(count) }
+                        evidence("Image appearance $count tapped after ${SystemClock.elapsedRealtime() - shown} ms")
+                    }
                     if (folding) evidence("Two verified fixture taps")
                     await("Did not stop at the chosen limit") {
                         com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService.activeRun.value == null

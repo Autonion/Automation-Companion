@@ -69,6 +69,7 @@ internal suspend fun runScreenWatch(
             continue
         }
         // A protected, missing or different window can never prove that a target disappeared.
+        val pollStarted = SystemClock.elapsedRealtime()
         val scan = try {
             withTimeoutOrNull(5000) { RecorderWindow.scan(pkg) }
         } catch (e: CancellationException) { throw e }
@@ -87,8 +88,9 @@ internal suspend fun runScreenWatch(
         if (previous != scan.stamp) gate.interrupted()
         previous = scan.stamp
         var dispatching = false
+        var waitMs = 550L
         try {
-            val tap = gate.mayTap(SystemClock.elapsedRealtime())
+            val check = gate.nextCheck(SystemClock.elapsedRealtime())
             val visible = withTimeout(6000) {
                 fun beforeDispatch() {
                     coroutineContext.ensureActive()
@@ -97,16 +99,16 @@ internal suspend fun runScreenWatch(
                     dispatching = true
                 }
                 if (image != null) {
-                    requireNotNull(vision).observeImage(image, scan.stamp, tap, ::beforeDispatch)
+                    requireNotNull(vision).observeImage(image, scan.stamp, check, ::beforeDispatch)
                 } else {
                     val target = requireNotNull(selector)
                     val hits = scan.matchingControls(target)
                     check(hits.size <= 1) { "More than one control matches the watched target." }
-                    if (hits.isNotEmpty() && (tap || node.targetWatch?.mode == TargetWatch.Mode.DISAPPEAR)) {
+                    if (hits.isNotEmpty() && check != WatchCheck.PRESENCE) {
                         delay(150)
                         val fresh = RecorderWindow.scan(pkg, scan.stamp).matchingControls(target).singleOrNull()
                         if (fresh == null || fresh.bounds != hits.single().bounds) throw RecorderWindowChanged()
-                        if (tap) {
+                        if (check == WatchCheck.TAP) {
                             beforeDispatch()
                             check(fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The control declined the tap." }
                         }
@@ -115,7 +117,14 @@ internal suspend fun runScreenWatch(
                 }
             }
             if (dispatching) gate.tapped(SystemClock.elapsedRealtime())
-            else if (paused()) gate.interrupted() else gate.observe(visible)
+            else if (paused()) gate.interrupted() else {
+                gate.observe(visible)
+                // Count capture time toward the poll period while waiting for
+                // disappearance. Keep the full gap between two verified misses.
+                if (image != null && check == WatchCheck.PRESENCE && visible) {
+                    waitMs = (waitMs - (SystemClock.elapsedRealtime() - pollStarted)).coerceAtLeast(100L)
+                }
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             check(!dispatching) { "Tap completion is uncertain. Check the app before restarting." }
@@ -132,7 +141,7 @@ internal suspend fun runScreenWatch(
             previous = null
             gate.interrupted()
         }
-        if (!gate.complete) delay(550)
+        if (!gate.complete) delay(waitMs)
     }
     return NodeResult.Success
 }

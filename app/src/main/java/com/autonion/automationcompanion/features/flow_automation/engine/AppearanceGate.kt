@@ -2,6 +2,8 @@ package com.autonion.automationcompanion.features.flow_automation.engine
 
 import com.autonion.automationcompanion.features.flow_automation.model.TargetWatch
 
+internal enum class WatchCheck { TAP, CONFIRM, PRESENCE }
+
 /** One instance per visit to a watch node. Only verified misses count towards rearming. */
 internal class AppearanceGate(private val rule: TargetWatch) {
     init {
@@ -22,6 +24,14 @@ internal class AppearanceGate(private val rule: TargetWatch) {
         TargetWatch.Mode.DISAPPEAR -> false
         TargetWatch.Mode.WHILE_VISIBLE -> now >= nextTap
         else -> !seen
+    }
+
+    /** Once a target is established, a visible frame only cancels a pending
+     * disappearance. There is no point to settle or tap until the gate rearms. */
+    fun nextCheck(now: Long): WatchCheck = when {
+        mayTap(now) -> WatchCheck.TAP
+        rule.mode == TargetWatch.Mode.DISAPPEAR && !seen -> WatchCheck.CONFIRM
+        else -> WatchCheck.PRESENCE
     }
 
     fun observe(visible: Boolean) {

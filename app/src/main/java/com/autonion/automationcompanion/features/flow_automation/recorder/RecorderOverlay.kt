@@ -29,6 +29,7 @@ import com.autonion.automationcompanion.AccessibilityFeature
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.ScreenCaptureProvider
+import com.autonion.automationcompanion.features.flow_automation.engine.WatchCheck
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity
 import kotlinx.coroutines.*
@@ -1448,7 +1449,7 @@ internal class RecorderOverlay(
         val fresh = chosen.revalidate(request, returning)
         if (fresh.image != null) {
             val executor = VisualTriggerNodeExecutor(checkNotNull(capture) { "Share the screen and select the image again." })
-            check(executor.observeImage(fresh.image, fresh.stamp, false) { error("Unexpected dispatch") }) {
+            check(executor.observeImage(fresh.image, fresh.stamp, WatchCheck.CONFIRM) { error("Unexpected dispatch") }) {
                 "The selected image isn’t visible. Show it again or choose a different crop."
             }
         }

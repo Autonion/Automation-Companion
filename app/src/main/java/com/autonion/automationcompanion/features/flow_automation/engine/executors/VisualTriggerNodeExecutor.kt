@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.engine.executors
 
 import com.autonion.automationcompanion.features.flow_automation.engine.PlaybackBar
+import com.autonion.automationcompanion.features.flow_automation.engine.WatchCheck
 import com.autonion.automationcompanion.features.flow_automation.engine.playbackBar
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -263,7 +264,7 @@ class VisualTriggerNodeExecutor(
     })
 
     /** One fresh observation. Never dispatch while checking for disappearance. */
-    internal suspend fun observeImage(node: VisualTriggerNode, stamp: WindowStamp, tap: Boolean,
+    internal suspend fun observeImage(node: VisualTriggerNode, stamp: WindowStamp, check: WatchCheck,
                                       beforeDispatch: () -> Unit): Boolean {
         val provider = checkNotNull(screenCaptureProvider)
         val preset = kotlinx.serialization.json.Json.decodeFromString<VisionPreset>(node.visionPresetJson)
@@ -283,9 +284,12 @@ class VisualTriggerNodeExecutor(
             app.bounds()
             check(matches.any { it.id == region.id }) { "Could not check the image." }
             val hit = matches.regionHit(region.id, true) ?: return false
+            // Settling can keep sampling for two seconds if the target vanishes
+            // mid-check. Once tapped, return this observation to the gate now.
+            if (check == WatchCheck.PRESENCE) return true
             val initial = PointF(hit.x + hit.width / 2f, hit.y + hit.height / 2f)
             val point = settledPoints(provider, app, listOf(region to initial))?.single() ?: throw RecorderWindowChanged()
-            if (tap) {
+            if (check == WatchCheck.TAP) {
                 val bounds = app.verify(point)
                 beforeDispatch()
                 check(withContext(AwaitGestureCompletion) { VisionActionExecutor.execute(VisionAction.Click, point, bounds) }) {

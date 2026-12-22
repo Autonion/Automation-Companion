@@ -3,6 +3,7 @@ package com.autonion.automationcompanion
 import android.app.UiAutomation
 import android.content.Intent
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
+import com.autonion.automationcompanion.features.flow_automation.engine.WatchCheck
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.VisualTriggerNodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.imageWaitFor
 import com.autonion.automationcompanion.features.visual_trigger.core.VisionFrame
@@ -229,6 +230,14 @@ class RecordedTapDeviceTest {
             val preset = VisionPreset(name = "Result", regions = listOf(region))
             val node = VisualTriggerNode(assistedPackage = pkg, visionPresetJson = kotlinx.serialization.json.Json.encodeToString(preset))
             val executor = VisualTriggerNodeExecutor(frames)
+            // Between appearances one verified frame must return immediately,
+            // even if the next frame would change under us during settling.
+            assertTrue(executor.observeImage(node, scan.stamp, WatchCheck.PRESENCE) {
+                error("Presence checks must never send gestures")
+            })
+            assertEquals(1, observations)
+            assertTrue(taps(0))
+            observations = 0
             val result = executor.execute(node, FlowContext())
             assertEquals(result.toString(), NodeResult.Success, result)
             assertTrue(transitioned)

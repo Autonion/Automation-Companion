@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import com.autonion.automationcompanion.features.flow_automation.engine.AppearanceGate
+import com.autonion.automationcompanion.features.flow_automation.engine.WatchCheck
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.model.TargetWatch.Mode
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
@@ -69,6 +70,41 @@ class ScreenLessonTest {
         assertFalse(gone.complete)
         gone.observe(false)
         assertTrue(gone.complete)
+    }
+
+    @Test fun presenceChecksRequireTwoSeparateMissesBeforeAnotherConfirmedTap() {
+        val gate = AppearanceGate(TargetWatch(Mode.EACH, limit = 2))
+        assertEquals(WatchCheck.TAP, gate.nextCheck(0))
+        gate.tapped(0)
+        assertEquals(WatchCheck.PRESENCE, gate.nextCheck(1000))
+        gate.observe(false)
+        gate.interrupted()
+        gate.observe(false)
+        assertEquals(WatchCheck.PRESENCE, gate.nextCheck(3000))
+        gate.observe(true)
+        gate.observe(false)
+        assertEquals(WatchCheck.PRESENCE, gate.nextCheck(4000))
+        gate.observe(false)
+        assertEquals(WatchCheck.TAP, gate.nextCheck(5000))
+        gate.tapped(5000)
+        assertTrue(gate.complete)
+        assertFalse(gate.mayTap(9000))
+    }
+
+    @Test fun disappearanceConfirmsTheFirstHitAndTimedTapsStillRequireTheirInterval() {
+        val gone = AppearanceGate(TargetWatch(Mode.DISAPPEAR))
+        gone.observe(false)
+        assertEquals(WatchCheck.CONFIRM, gone.nextCheck(0))
+        gone.observe(true)
+        assertEquals(WatchCheck.PRESENCE, gone.nextCheck(900))
+        gone.observe(false)
+        gone.observe(false)
+        assertTrue(gone.complete)
+        val timed = AppearanceGate(TargetWatch(Mode.WHILE_VISIBLE, intervalSeconds = 3))
+        timed.tapped(0)
+        repeat(2) { timed.observe(false) }
+        assertEquals(WatchCheck.PRESENCE, timed.nextCheck(2999))
+        assertEquals(WatchCheck.TAP, timed.nextCheck(3000))
     }
 
     @Test fun firstApprovalBindsStartAndAppSwitchIsConnected() {
