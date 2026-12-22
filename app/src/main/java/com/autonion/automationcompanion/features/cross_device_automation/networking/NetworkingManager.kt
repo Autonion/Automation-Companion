@@ -82,6 +82,14 @@ class NetworkingManager(
 
     private fun post(event: suspend () -> Unit) { events.trySend(event) }
     fun hasActiveConnections(): Boolean = enabled && activeConnections.isNotEmpty()
+    internal fun hasClipboardPeer(): Boolean = enabled && activeConnections.values.any { !it.serviceOnly }
+
+    // The pre-login helper is a distinct connection, never a clipboard recipient.
+    internal fun broadcastClipboard(event: Any) {
+        activeConnections.forEach { (id, peer) ->
+            if (enabled && !peer.serviceOnly && activeConnections[id] === peer) send(id, peer.socket, event)
+        }
+    }
     fun connectedDeviceIds(): Set<String> = if (enabled) activeConnections.keys.toSet() else emptySet()
 
     @Synchronized fun start(onRestored: (() -> Unit)? = null) {
@@ -506,6 +514,7 @@ class NetworkingManager(
                 return
             }
             if (!attempt.authenticated) return
+            if (type.startsWith("clipboard.") && device.isServiceOnly) return
             if (type == "ollama_access") {
                 // A grant received just before Stop must not restore access after clear().
                 publishOllamaAccess(attempt, jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString)
@@ -588,7 +597,7 @@ class NetworkingManager(
     private fun parseRawEventSafely(jsonObject: com.google.gson.JsonObject, defaultDeviceId: String): RawEvent {
         val id = jsonObject.get("id")?.asString ?: java.util.UUID.randomUUID().toString()
         val type = jsonObject.get("type")?.asString ?: ""
-        val sourceDeviceId = jsonObject.get("sourceDeviceId")?.asString
+        val sourceDeviceId = if (type.startsWith("clipboard.")) defaultDeviceId else jsonObject.get("sourceDeviceId")?.asString
             ?: jsonObject.get("source_device_id")?.asString
             ?: defaultDeviceId
 

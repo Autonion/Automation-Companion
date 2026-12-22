@@ -150,9 +150,8 @@ class ActionExecutor(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         val clip = android.content.ClipData.newPlainText("Automation", text)
                         clipboard.setPrimaryClip(clip)
-                        Log.i("ActionExecutor", "Clipboard Updated: $text")
-                    } catch (e: Exception) {
-                        Log.e("ActionExecutor", "Failed to set clipboard", e)
+                    } catch (_: RuntimeException) {
+                        Log.e("ActionExecutor", "Failed to set clipboard")
                     }
                 }
             }
