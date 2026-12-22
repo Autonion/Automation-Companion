@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback.overlay
 
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.swipeDirection
+
 import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -304,7 +306,12 @@ class OverlayService : Service() {
     }
 
     private fun markerHint() {
-        val count = ActionManager.getActions().size
+        val actions = ActionManager.getActions()
+        val count = actions.size
+        actions.lastOrNull()?.swipeDirection()?.let {
+            windows.hint("Swipe · Drag either end", it.hint, Glyph.Move)
+            return
+        }
         val title = if (count == 1) "1 marker" else "$count markers"
         windows.hint(title, if (count > 0) "Drag to place. Hold to edit." else "Pick a tool to start.", Glyph.Move)
     }

@@ -135,6 +135,17 @@ internal class LiveControls(
         return RecorderLayout(area, hinge, style.density)
     }
 
+    /** Reuse the recorder's fold-safe placement, translating screen points to window coordinates. */
+    fun dockAwayFrom(points: List<PointF>) {
+        val area = layoutArea()
+        val xy = IntArray(2)
+        getLocationOnScreen(xy)
+        val local = points.map { PointF(it.x - xy[0] + params.x, it.y - xy[1] + params.y) }
+        val pos = area.playback(width, height, local)
+        anchor = area.relative(pos.x + width / 2, pos.y + height / 2)
+        reposition()
+    }
+
     fun reposition() {
         val area = layoutArea()
         val preferredPane = area.anchor(anchor)

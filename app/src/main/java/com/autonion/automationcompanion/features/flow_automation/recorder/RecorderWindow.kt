@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
+import com.autonion.automationcompanion.features.flow_automation.engine.PlaybackBar
+
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
@@ -222,6 +224,21 @@ internal object RecorderWindow {
     /** Capture only the approved app window for the on-device element editor. */
     suspend fun editorBitmap(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
         delay(550) // Android throttles screenshots after the preceding window check.
+        return windowBitmap(pkg, stamp)
+    }
+
+    /** A protected or inaccessible window must fail the run, never count as a missing image. */
+    private class ScreenshotThrottled : IllegalStateException("Wait for the app window to settle and retry.")
+
+    suspend fun windowBitmap(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
+        repeat(3) {
+            try { return captureWindow(pkg, stamp) }
+            catch (_: ScreenshotThrottled) { delay(175) }
+        }
+        return captureWindow(pkg, stamp)
+    }
+
+    private suspend fun captureWindow(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
         verify(pkg, stamp)
         val service = service()
         val bitmap = suspendCancellableCoroutine<android.graphics.Bitmap> { continuation ->
@@ -236,7 +253,14 @@ internal object RecorderWindow {
                     }
                 }
                 override fun onFailure(errorCode: Int) {
-                    continuation.resumeWith(Result.failure(IllegalStateException("Could not capture the selected window ($errorCode).")))
+                    val error = when (errorCode) {
+                        AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> ScreenshotThrottled()
+                        AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> RecorderWindowChanged()
+                        AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                            IllegalStateException("Android marked this window as protected. Recording and replay stop here.")
+                        else -> IllegalStateException("Could not capture the selected window ($errorCode).")
+                    }
+                    continuation.resumeWith(Result.failure(error))
                 }
             })
         }
@@ -413,7 +437,7 @@ internal object RecorderWindow {
         return true
     }
 
-    fun imageBounds(pkg: String, stamp: WindowStamp): Rect {
+    fun imageBounds(pkg: String, stamp: WindowStamp, bar: PlaybackBar? = null): Rect {
         verify(pkg, stamp)
         val windows = service().windows
         val target = windows.singleOrNull { it.id == stamp.id } ?: throw RecorderWindowChanged()
@@ -421,6 +445,12 @@ internal object RecorderWindow {
         for (other in windows.filter { it.displayId == target.displayId && it.layer > target.layer }) {
             val cover = Rect().also(other::getBoundsInScreen)
             if (!Rect.intersects(area, cover)) continue
+            // Only the actual, stationary Stop window can be handled separately by playback.
+            if (bar != null && bar.id >= 0 && other.id == bar.id && other.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                !other.isActive && !other.isFocused && !other.isInPictureInPictureMode) {
+                if (cover != bar.bounds) throw RecorderWindowChanged("Finish moving Stop and try again.")
+                continue
+            }
             if ((other.type == -1 || other.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&
                 !other.isActive && !other.isFocused && !other.isInPictureInPictureMode &&
                 trimSideHandle(area, cover, stamp.width)) continue

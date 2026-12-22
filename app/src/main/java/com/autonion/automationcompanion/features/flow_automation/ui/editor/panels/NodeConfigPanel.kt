@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.autonion.automationcompanion.features.flow_automation.model.*
-import com.autonion.automationcompanion.features.flow_automation.engine.executors.assistedImageWaitMs
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.imageWaitFor
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.SwipeDirection
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.swipeDirection
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.withAssistedImageWaitMs
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.canvas.FlowEditorColors
@@ -145,7 +147,7 @@ internal fun NodeConfigPanel(
             } else when (node) {
                 is StartNode -> StartNodeConfig(node, onUpdateNode)
                 is GestureNode -> GestureNodeConfig(node, onUpdateNode, onLaunchOverlay)
-                is VisualTriggerNode -> VisualTriggerNodeConfig(node, onUpdateNode, onLaunchOverlay)
+                is VisualTriggerNode -> VisualTriggerNodeConfig(node, graph, onUpdateNode, onLaunchOverlay)
                 is ScreenMLNode -> if (node.recordedTextSource != null) {
                     Text("Read ${if (node.firstLineOnly) "the first line" else "current text"} from ${node.recordedTextSource.packageName}")
                     Text(node.recordedTextSource.resourceId ?: "Selected position in the screen layout")
@@ -804,7 +806,12 @@ private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, o
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     if (node.recordedActionsJson.isNotEmpty()) {
-        Text("✓ Recorded actions available.", color = editorColors.accentTealText, fontSize = 12.sp)
+        val swipe = remember(node.recordedActionsJson) { node.singleRecordedSwipe() }
+        if (swipe != null) {
+            Text(swipe.swipeDirection()?.hint ?: "Swipe points overlap", color = editorColors.panelText,
+                fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = { onUpdate(node.reversedSwipe()) }) { Text("Reverse swipe") }
+        } else Text("Recorded actions available.", color = editorColors.accentTealText, fontSize = 12.sp)
         Spacer(Modifier.height(8.dp))
     }
 
@@ -822,12 +829,15 @@ private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, o
             Text("Scroll down until the app reports the end of the page in ${swipe.packageName}.")
             return
         }
-        Text("Swipe direction", color = editorColors.panelText)
+        Text("Finger direction", color = editorColors.panelText)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (direction in listOf("up", "down", "left", "right")) {
                 FilterChip(selected = direction == swipe.direction, label = { Text(direction.replaceFirstChar { it.uppercase() }) },
                     onClick = { onUpdate(node.copy(label = "Swipe $direction", recordedSwipe = swipe.copy(direction = direction))) })
             }
+        }
+        SwipeDirection.entries.find { it.name.equals(swipe.direction, ignoreCase = true) }?.let {
+            Text(it.hint, color = editorColors.panelText, fontWeight = FontWeight.SemiBold)
         }
         Text("Relative to the window of ${swipe.packageName}", color = editorColors.panelDimText)
         return
@@ -951,7 +961,7 @@ private fun GestureNodeConfig(node: GestureNode, onUpdate: (FlowNode) -> Unit, o
 }
 
 @Composable
-private fun VisualTriggerNodeConfig(node: VisualTriggerNode, onUpdate: (FlowNode) -> Unit, onLaunchOverlay: (FlowNode) -> Unit) {
+private fun VisualTriggerNodeConfig(node: VisualTriggerNode, graph: FlowGraph?, onUpdate: (FlowNode) -> Unit, onLaunchOverlay: (FlowNode) -> Unit) {
     val editorColors = flowEditorColors()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     if (node.visionPresetJson.isNotEmpty()) {
@@ -969,8 +979,12 @@ private fun VisualTriggerNodeConfig(node: VisualTriggerNode, onUpdate: (FlowNode
         Text(stringResource(R.string.flow_image_preset_help),
             color = editorColors.panelDimText, fontSize = 13.sp)
         if (node.assistedPackage != null) {
-            var waitSeconds by remember(node.id, node.imageWaitMs) { mutableStateOf(node.assistedImageWaitMs / 1000f) }
+            val waitMs = remember(node, graph) { node.imageWaitFor(graph) }
+            var waitSeconds by remember(node.id, waitMs) { mutableStateOf(waitMs / 1000f) }
             Text(stringResource(R.string.flow_image_wait, waitSeconds.roundToInt()), color = editorColors.panelText)
+            if (waitMs != node.imageWaitMs && !node.customImageWait) {
+                Text("Shorter wait between swipes. Adjust for slower pages.", color = editorColors.panelDimText, fontSize = 13.sp)
+            }
             Slider(
                 value = waitSeconds,
                 onValueChange = { waitSeconds = it },

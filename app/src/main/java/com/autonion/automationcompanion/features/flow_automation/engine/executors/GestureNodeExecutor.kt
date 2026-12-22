@@ -113,6 +113,9 @@ class GestureNodeExecutor : NodeExecutor {
                     }
                 }
                 
+                if (action.points.isNotEmpty()) {
+                    com.autonion.automationcompanion.features.flow_automation.engine.playbackBar()?.avoid(action.points)
+                }
                 val success = when (action.type) {
                     com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType.CLICK -> {
                         val pt = action.points.firstOrNull() ?: continue

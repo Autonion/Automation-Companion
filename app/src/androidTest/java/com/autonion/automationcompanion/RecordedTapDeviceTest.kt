@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.content.Intent
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.VisualTriggerNodeExecutor
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.imageWaitFor
 import com.autonion.automationcompanion.features.visual_trigger.core.VisionFrame
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
@@ -12,9 +13,14 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.autonion.automationcompanion.core.ui.LiveControls
+import com.autonion.automationcompanion.features.flow_automation.engine.PlaybackArea
+import com.autonion.automationcompanion.features.flow_automation.engine.playbackBar
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowGraphTraversal
@@ -298,7 +304,146 @@ class RecordedTapDeviceTest {
         assertNull(RecorderWindow.scan(youtube).field(field.selector))
     }
 
-    @Test fun assistedSwipeReturnsTheStopBarAfterDispatch() {
+    @Test fun imageMatchKeepsStopVisibleButStillRejectsAnotherWindow() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && target.packageName.endsWith(".lanpreview"))
+        awaitRecorderTestService(automation)
+        open()
+        val service = requireNotNull(AccessibilityRouter.getService())
+        val wm = service.getSystemService(WindowManager::class.java)
+        fun bar() = LiveControls(service, image = false, stop = {}).apply {
+            flow("Image Match", compact = false)
+            wm.addView(this, params)
+        }
+        lateinit var stop: LiveControls
+        var other: LiveControls? = null
+        fun visibleId(view: View): Int {
+            var id = -1
+            await {
+                inst.runOnMainSync { id = view.createAccessibilityNodeInfo().windowId }
+                service.clearCache()
+                id >= 0 && service.windows.any { it.id == id }
+            }
+            return id
+        }
+        inst.runOnMainSync { stop = bar() }
+        try {
+            runBlocking(PlaybackArea { stop }) {
+                val stamp = RecorderWindow.scan(pkg).stamp
+                val id = visibleId(stop)
+                val bar = requireNotNull(playbackBar())
+                assertEquals(id, bar.id)
+                assertFalse(RecorderWindow.imageBounds(pkg, stamp, bar).isEmpty)
+                assertTrue(service.windows.any { it.id == id })
+                assertTrue(runCatching { RecorderWindow.imageBounds(pkg, stamp) }.isFailure)
+                inst.runOnMainSync { other = bar() }
+                val cover = visibleId(requireNotNull(other))
+                val covered = RecorderWindow.scan(pkg).stamp
+                assertTrue(service.windows.any { it.id == cover })
+                val error = runCatching { RecorderWindow.imageBounds(pkg, covered, bar) }.exceptionOrNull()
+                assertTrue(error?.message.orEmpty().contains("covering the target app"))
+                inst.runOnMainSync {
+                    assertTrue(stop.isShown)
+                    wm.removeViewImmediate(requireNotNull(other))
+                    other = null
+                }
+                visibleId(stop)
+                assertTrue(taps(0))
+            }
+        } finally {
+            inst.runOnMainSync {
+                other?.let(wm::removeViewImmediate)
+                wm.removeViewImmediate(stop)
+            }
+        }
+    }
+
+    @Test fun imageUnderStopIsVerifiedAgainAfterMovingTheSameTouchableBar() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && target.packageName.endsWith(".lanpreview"))
+        awaitRecorderTestService(automation)
+        open()
+        val scan = runBlocking { RecorderWindow.scan(pkg) }
+        val button = scan.controls.single { it.selector.title.equals("Bookmarks", true) }.bounds
+        val x = button.centerX()
+        val y = button.centerY()
+        val raw = runBlocking { RecorderWindow.editorBitmap(pkg, scan.stamp) }
+        val template = Bitmap.createBitmap(raw, x - 60, y - 24, 120, 48)
+        raw.recycle()
+        val service = requireNotNull(AccessibilityRouter.getService())
+        val wm = service.getSystemService(WindowManager::class.java)
+        val file = File.createTempFile("behind-stop", ".png", target.cacheDir)
+        val reader = android.media.ImageReader.newInstance(scan.stamp.width, scan.stamp.height,
+            android.graphics.PixelFormat.RGBA_8888, 2)
+        var stopped = false
+        lateinit var stop: LiveControls
+        inst.runOnMainSync {
+            stop = LiveControls(service, image = false, stop = { stopped = true })
+            stop.flow("Image Match", compact = false)
+            wm.addView(stop, stop.params)
+        }
+        try {
+            file.outputStream().use { template.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            await { stop.width > 0 && stop.isLaidOut }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                val xy = IntArray(2)
+                stop.getLocationOnScreen(xy)
+                stop.params.x += x - stop.width / 2 - xy[0]
+                stop.params.y = 0
+                wm.updateViewLayout(stop, stop.params)
+            }
+            automation.waitForIdle(500, 4000)
+            runBlocking(PlaybackArea { stop }) {
+                val bar = requireNotNull(playbackBar())
+                assertTrue(bar.bounds.toString(), bar.bounds.contains(x, y))
+                var captures = 0
+                val frames = object : FlowCaptureFrames {
+                    override suspend fun captureFrame(timeoutMs: Long): Bitmap? = error("Expected shared frame")
+                    override suspend fun <T> withLatestFrame(timeoutMs: Long, block: (VisionFrame) -> T): T? {
+                        val current = requireNotNull(playbackBar())
+                        assertEquals(bar.id, current.id)
+                        if (captures++ > 0) assertFalse(current.bounds.contains(x, y))
+                        val canvas = reader.surface.lockCanvas(null)
+                        canvas.drawColor(android.graphics.Color.BLACK)
+                        reader.surface.unlockCanvasAndPost(canvas)
+                        val image = requireNotNull(reader.acquireNextImage())
+                        return VisionFrame(image, SystemClock.uptimeMillis(), 0, image::close).use(block)
+                    }
+                }
+                val region = VisionRegion(1, x - 60, y - 24, 120, 48, file.path, color = 0)
+                val preset = VisionPreset(name = "Under Stop", regions = listOf(region))
+                val node = VisualTriggerNode(assistedPackage = pkg, visionPresetJson = kotlinx.serialization.json.Json.encodeToString(preset))
+                val result = VisualTriggerNodeExecutor(frames).execute(node, FlowContext())
+                assertEquals(result.toString(), NodeResult.Success, result)
+                assertTrue(captures >= 3)
+                assertFalse(stopped)
+                await { taps(1) }
+            }
+        } finally {
+            inst.runOnMainSync { wm.removeViewImmediate(stop) }
+            reader.close()
+            file.delete()
+            template.recycle()
+        }
+    }
+
+    @Test fun reverseRecordedSwipePreservesTimingAndTracksTheEffectiveSearchWait() {
+        val raw = """[{"id":1,"type":"SWIPE","points":[{"x":101,"y":1179},{"x":104,"y":1718}],"duration":318,"delayAfter":725}]"""
+        val gesture = GestureNode(gestureType = GestureType.SWIPE, recordedActionsJson = raw)
+        val reversed = gesture.reversedSwipe()
+        val swipe = requireNotNull(reversed.singleRecordedSwipe())
+        assertEquals(1718f, swipe.points.first().y)
+        assertEquals(1179f, reversed.swipeEndY)
+        assertEquals(318L, swipe.duration)
+        assertEquals(725L, swipe.delayAfter)
+        assertEquals(1718f, reversed.reversedSwipe().swipeEndY)
+        val image = VisualTriggerNode(assistedPackage = pkg)
+        val graph = FlowGraph(name = "Search", nodes = listOf(image, reversed), edges = listOf(
+            FlowEdge(fromNodeId = image.id, toNodeId = reversed.id, isFailurePath = true),
+            FlowEdge(fromNodeId = reversed.id, toNodeId = image.id)))
+        assertEquals(1000L, image.imageWaitFor(graph))
+    }
+
+    @Test fun assistedSwipeKeepsTheStopBarDuringDispatch() {
         assumeTrue(Build.VERSION.SDK_INT >= 34 && target.packageName.endsWith(".lanpreview"))
         awaitRecorderTestService(automation)
         val start = StartNode()

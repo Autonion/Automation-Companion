@@ -2,6 +2,8 @@ package com.autonion.automationcompanion.features.flow_automation.engine
 
 import com.autonion.automationcompanion.core.vision.MatchResultNative
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.assistedImageWaitMs
+import com.autonion.automationcompanion.features.flow_automation.engine.executors.imageWaitFor
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.SwipeDirection
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.missingResult
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.regionHit
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.requiresRecordedForeground
@@ -117,6 +119,38 @@ class FlowRunSafetyTest {
         assertEquals(20_000L, slower.assistedImageWaitMs)
         assertTrue(slower.timeoutMs > slower.assistedImageWaitMs)
         assertEquals(30_000L, image.withAssistedImageWaitMs(Long.MAX_VALUE).assistedImageWaitMs)
+    }
+
+    @Test fun fastImageWaitRequiresAnUntimedReturningSwipeAndPreservesExplicitWaits() {
+        val image = VisualTriggerNode(assistedPackage = "reader")
+        val base = FlowGraph(name = "Find", nodes = listOf(image))
+        val loop = base.addRecovery(image, "reader", MissingTargetAction.SWIPE_UP)
+        assertEquals(1000L, image.imageWaitFor(loop))
+        assertEquals(6000L, image.imageWaitFor(base))
+        assertEquals(6000L, image.imageWaitFor(base.addRecovery(image, "reader", MissingTargetAction.WAIT)))
+        assertEquals(6000L, image.imageWaitFor(base.addRecovery(image, "reader", MissingTargetAction.SWIPE_UP, 0)))
+        assertEquals(6000L, image.imageWaitFor(base.addRecovery(image, "reader", MissingTargetAction.SWIPE_UP, 3)))
+        assertEquals(6000L, image.withAssistedImageWaitMs(6000L).imageWaitFor(loop))
+        assertEquals(8000L, image.copy(imageWaitMs = 8000L).imageWaitFor(loop))
+        val manual = GestureNode(gestureType = GestureType.SWIPE)
+        val simple = base.withNode(manual).withEdge(FlowEdge(fromNodeId = image.id, toNodeId = manual.id, isFailurePath = true))
+            .withEdge(FlowEdge(fromNodeId = manual.id, toNodeId = image.id))
+        assertEquals(1000L, image.imageWaitFor(simple))
+        assertEquals(6000L, image.imageWaitFor(simple.withNode(manual.copy(gestureType = GestureType.TAP))))
+        assertEquals(6000L, image.imageWaitFor(simple.withNode(manual.copy(recordedActionsJson = "invalid"))))
+        assertEquals(6000L, image.imageWaitFor(simple.copy(edges = simple.edges.map {
+            if (it.fromNodeId == manual.id) it.copy(condition = EdgeCondition.WaitSeconds(2f)) else it
+        })))
+    }
+
+    @Test fun swipeHintsDescribeFingerAndListSeparately() {
+        assertEquals(SwipeDirection.UP, SwipeDirection.fromDelta(12f, -546f))
+        assertTrue(SwipeDirection.UP.hint.contains("Scroll ↓ down"))
+        assertEquals(SwipeDirection.DOWN, SwipeDirection.fromDelta(-3f, 539f))
+        assertTrue(SwipeDirection.DOWN.hint.contains("Scroll ↑ up"))
+        assertEquals(SwipeDirection.LEFT, SwipeDirection.fromDelta(-14f, 2f))
+        assertEquals(SwipeDirection.RIGHT, SwipeDirection.fromDelta(9f, 4f))
+        assertNull(SwipeDirection.fromDelta(0f, 0f))
     }
 
     @Test fun runtimeLabelsNeverExposeTheApprovedPayload() {

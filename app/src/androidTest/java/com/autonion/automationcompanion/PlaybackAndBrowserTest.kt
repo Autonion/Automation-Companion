@@ -146,6 +146,7 @@ class PlaybackAndBrowserTest {
     }
 
     @Test fun assistedFlowKeepsFloatingStopWithPromotionOnAndOff() {
+        awaitRecorderTestService(automation)
         val start = StartNode()
         val wait = DelayNode(delayMs = 45000L, timeoutMs = 60000L)
         val swipe = GestureNode(recordedSwipe = RecordedSwipe("com.autonion.test.uninstalled", "up"))
@@ -181,16 +182,13 @@ class PlaybackAndBrowserTest {
                 await("expanded controls") { visible(true) &&
                     notification()?.flags?.and(Notification.FLAG_PROMOTED_ONGOING) == 0 }
                 runBlocking(PlaybackArea { bar() }) {
-                    try {
-                        clearPlaybackArea {
-                            assertFalse(visible(true))
-                            throw IllegalStateException("test interruption")
-                        }
-                    } catch (expected: IllegalStateException) {
-                        assertEquals("test interruption", expected.message)
-                    }
+                    val control = checkNotNull(playbackBar())
+                    val center = android.graphics.PointF(control.bounds.exactCenterX(), control.bounds.exactCenterY())
+                    control.avoid(listOf(center))
+                    assertFalse(control.bounds.contains(center.x.toInt(), center.y.toInt()))
+                    assertTrue(visible(true))
                 }
-                await("restored controls") { visible(true) }
+                await("visible controls after relocation") { visible(true) }
                 inst.runOnMainSync {
                     val controls = requireNotNull(bar())
                     controls.getChildAt(controls.childCount - 1).performClick()

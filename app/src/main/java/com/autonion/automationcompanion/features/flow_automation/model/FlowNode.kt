@@ -16,7 +16,7 @@ data class MissingTargetCondition(val action: MissingTargetAction, val attempts:
     init { require(attempts in 1..MAX_ATTEMPTS) { "Choose between 1 and $MAX_ATTEMPTS attempts." } }
     val description get() = when (action) {
         MissingTargetAction.WAIT -> "If missing, wait 1 second and check again"
-        MissingTargetAction.SWIPE_UP -> "If missing, swipe up and check again"
+        MissingTargetAction.SWIPE_UP -> "If missing, scroll down (swipe up) and check again"
     } + " (up to $attempts ${if (attempts == 1) "time" else "times"})."
 
     companion object { const val MAX_ATTEMPTS = 10 }
@@ -209,7 +209,9 @@ data class VisualTriggerNode(
     val ifMissing: MissingTargetCondition? = null,
     val imageWaitMs: Long = 6_000L,
     val recordedSearchResult: Boolean = false,
-    val watch: TargetWatch? = null
+    val watch: TargetWatch? = null,
+    /** Distinguish an explicit six-second wait from the legacy default. */
+    val customImageWait: Boolean = false
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }

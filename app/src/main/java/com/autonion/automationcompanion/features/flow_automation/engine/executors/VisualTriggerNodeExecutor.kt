@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.engine.executors
 
-import com.autonion.automationcompanion.features.flow_automation.engine.clearPlaybackArea
+import com.autonion.automationcompanion.features.flow_automation.engine.PlaybackBar
+import com.autonion.automationcompanion.features.flow_automation.engine.playbackBar
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -26,6 +27,11 @@ import com.autonion.automationcompanion.features.flow_automation.engine.FlowCapt
 import com.autonion.automationcompanion.features.flow_automation.engine.RetryInterval
 import com.autonion.automationcompanion.features.flow_automation.model.FlowContext
 import com.autonion.automationcompanion.features.flow_automation.model.FlowNode
+import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
+import com.autonion.automationcompanion.features.flow_automation.model.EdgeCondition
+import com.autonion.automationcompanion.features.flow_automation.model.GestureNode
+import com.autonion.automationcompanion.features.flow_automation.model.GestureType
+import com.autonion.automationcompanion.features.flow_automation.model.singleRecordedSwipe
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.models.ExecutionMode
@@ -43,7 +49,27 @@ internal val VisualTriggerNode.assistedImageWaitMs: Long
 internal fun VisualTriggerNode.withAssistedImageWaitMs(millis: Long): VisualTriggerNode {
     val wait = millis.coerceIn(1_000L, 30_000L)
     // Leave the existing budget for foreground verification, settling and dispatch.
-    return copy(imageWaitMs = wait, timeoutMs = maxOf(timeoutMs, wait + 9_000L))
+    return copy(imageWaitMs = wait, customImageWait = true, timeoutMs = maxOf(timeoutMs, wait + 9_000L))
+}
+
+/** Only a direct, untimed swipe-and-recheck loop is a scrolling search. */
+internal fun VisualTriggerNode.imageWaitFor(graph: FlowGraph?): Long {
+    if (graph == null || assistedPackage == null || customImageWait || imageWaitMs != 6_000L) return assistedImageWaitMs
+    val missing = EdgeCondition.IfNotImageFound(outputContextKey)
+    val edge = graph.outgoingEdges(id).singleOrNull {
+        it.condition == missing || it.isFailurePath && (it.condition == null || it.condition is EdgeCondition.Always)
+    } ?: return assistedImageWaitMs
+    val swipe = graph.nodeById(edge.toNodeId) as? GestureNode ?: return assistedImageWaitMs
+    val back = graph.outgoingEdges(swipe.id).singleOrNull() ?: return assistedImageWaitMs
+    if (back.toNodeId != id || back.isFailurePath || back.condition != null && back.condition !is EdgeCondition.Always)
+        return assistedImageWaitMs
+    val scroll = when {
+        swipe.recordedBackPackage != null -> false
+        swipe.recordedSwipe != null -> !swipe.recordedSwipe.untilEnd
+        swipe.recordedActionsJson.isNotBlank() -> swipe.singleRecordedSwipe() != null
+        else -> swipe.gestureType == GestureType.SWIPE
+    }
+    return if (scroll) 1_000L else assistedImageWaitMs
 }
 
 /** A second matching location is an error, never a missing image or permission to tap the first hit. */
@@ -164,12 +190,15 @@ class VisualTriggerNodeExecutor(
         return NodeResult.NoImageMatch(key)
     }
 
-    private class AppWindow(val pkg: String, val stamp: WindowStamp, val imageWaitMs: Long) {
+    private class AppWindow(val pkg: String, val stamp: WindowStamp, val imageWaitMs: Long, val bar: PlaybackBar?) {
         var dispatchStarted = false
         fun dispatchBounds(point: PointF) = verify(point).also { dispatchStarted = true }
-        fun bounds(): Rect = RecorderWindow.imageBounds(pkg, stamp)
+        fun bounds(): Rect = RecorderWindow.imageBounds(pkg, stamp, bar)
         fun verify(point: PointF): Rect = bounds().also {
             check(it.contains(point.x.toInt(), point.y.toInt())) { "The target is outside the selected app." }
+            if (bar?.bounds?.contains(point.x.toInt(), point.y.toInt()) == true) {
+                throw RecorderWindowChanged("Move Stop away from the target and try again.")
+            }
         }
     }
 
@@ -177,7 +206,7 @@ class VisualTriggerNodeExecutor(
         if (app == null) {
             provider.requestFreshFrame()
             provider.captureFrame()
-        } else RecordedTapRunner.displayFrame(provider, app.pkg, app.stamp, app.bounds(), SystemClock.uptimeMillis())
+        } else RecordedTapRunner.displayFrame(provider, app.pkg, app.stamp, app.bounds(), SystemClock.uptimeMillis(), app.bar)
 
     private suspend fun matchStatic(initial: Bitmap, provider: FlowCaptureFrames, app: AppWindow?): Array<MatchResultNative> {
         var hits = VisionNativeBridge.match(initial)
@@ -198,16 +227,20 @@ class VisualTriggerNodeExecutor(
 
     private suspend fun settledPoints(
         provider: FlowCaptureFrames, app: AppWindow?, targets: List<Pair<VisionRegion, PointF>>
-    ): List<PointF>? = confirmStaticImages(
-        initial = targets.map { (region, point) -> ImageCenter(region.id, point.x, point.y) },
-        requireUnique = app != null,
-        allowMiss = app?.dispatchStarted == false,
-        nowMs = SystemClock::uptimeMillis
-    ) {
-        kotlinx.coroutines.delay(80)
-        val frame = checkNotNull(capture(provider, app)) { "Could not confirm the image on screen." }
-        try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
-    }?.map { PointF(it.x, it.y) }
+    ): List<PointF>? {
+        // Move before the two confirmation samples, never after the final check.
+        app?.bar?.avoid(targets.map { it.second })
+        return confirmStaticImages(
+            initial = targets.map { (region, point) -> ImageCenter(region.id, point.x, point.y) },
+            requireUnique = app != null,
+            allowMiss = app?.dispatchStarted == false,
+            nowMs = SystemClock::uptimeMillis
+        ) {
+            kotlinx.coroutines.delay(80)
+            val frame = checkNotNull(capture(provider, app)) { "Could not confirm the image on screen." }
+            try { VisionNativeBridge.match(frame) } finally { frame.recycle() }
+        }?.map { PointF(it.x, it.y) }
+    }
 
     /** Use the original capture for every resize, so folding back never compounds rounding. */
     private fun VisionPreset.forDisplay(stamp: WindowStamp): VisionPreset = copy(regions = regions.map { region ->
@@ -238,7 +271,7 @@ class VisualTriggerNodeExecutor(
         check(region.action == VisionAction.Click && region.matchMode == VisionMatchMode.STATIC) {
             "Use a single static tap region for this image."
         }
-        val app = AppWindow(requireNotNull(node.assistedPackage), stamp, 0)
+        val app = AppWindow(requireNotNull(node.assistedPackage), stamp, 0, playbackBar())
         val template = checkNotNull(BitmapFactory.decodeFile(region.templatePath)) { "The image template is unavailable." }
         try {
             val area = region.toSearchRect()
@@ -275,14 +308,11 @@ class VisualTriggerNodeExecutor(
                 try {
                     RecorderWindow.awaitForeground(pkg)
                     val before = RecorderWindow.scan(pkg)
-                    val target = AppWindow(pkg, before.stamp, node.assistedImageWaitMs)
+                    val target = AppWindow(pkg, before.stamp, node.imageWaitFor(context.graph), playbackBar())
                     app = target
-                    val result = clearPlaybackArea {
-                        target.bounds()
-                        executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, target).also {
-                            if (it is NodeResult.NoImageMatch) target.bounds()
-                        }
-                    }
+                    target.bounds()
+                    val result = executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, target)
+                    if (result is NodeResult.NoImageMatch) target.bounds()
                     if (result == NodeResult.Success && node.recordedSearchResult) {
                         RecordedTapRunner.awaitOpenedResult(pkg, null, before.controls.map { it.selector }.toSet())
                     }
@@ -564,7 +594,10 @@ class VisualTriggerNodeExecutor(
                     Triple(hits, frame.acquiredAtMs, frame.width to frame.height)
                 } ?: if (stale) continue else break
                 scannedFrame = true
-                val hits = sample.first.filter { it.matched && area?.contains(it.x, it.y, it.x + it.width, it.y + it.height) != false }
+                val hits = sample.first.filter { hit ->
+                    hit.matched && area?.contains(hit.x, hit.y, hit.x + hit.width, hit.y + hit.height) != false &&
+                        app?.bar?.bounds?.intersects(hit.x, hit.y, hit.x + hit.width, hit.y + hit.height) != true
+                }
                 check(app == null || hits.distinctBy { it.id }.size == hits.size) { "The image matches more than one location." }
                 val batchSize = if (preset.tapDispatchMode == TapDispatchMode.CONCURRENT) VisionActionExecutor.maxConcurrentTapCount() else 1
                 var tapped = 0

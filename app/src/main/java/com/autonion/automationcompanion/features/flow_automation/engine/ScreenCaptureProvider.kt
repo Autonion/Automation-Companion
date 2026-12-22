@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val TAG = "ScreenCaptureProvider"
 
 interface FlowCaptureFrames {
+    fun isActive(): Boolean = true
     /** Request a new capture of a static display before a one-shot image check. */
     fun requestFreshFrame() {}
     suspend fun captureFrame(timeoutMs: Long = 3000L): Bitmap?
@@ -31,7 +32,7 @@ interface FlowCaptureFrames {
 class ScreenCaptureProvider(private val context: Context) : FlowCaptureFrames {
 
     private var projection: VisionMediaProjection? = null
-    private var isStarted = false
+    @Volatile private var isStarted = false
 
     /** Optional callback invoked when the OS revokes the MediaProjection externally. */
     var onProjectionLost: (() -> Unit)? = null
@@ -95,7 +96,7 @@ class ScreenCaptureProvider(private val context: Context) : FlowCaptureFrames {
         Log.d(TAG, "Screen capture stopped")
     }
 
-    fun isActive(): Boolean = isStarted
+    override fun isActive(): Boolean = isStarted
 
     internal fun suspendFrames() { projection?.detachReader() }
 

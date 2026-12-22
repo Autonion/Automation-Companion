@@ -25,7 +25,7 @@ internal class MissingTargetConditionForm(context: Context, initial: MissingTarg
             actions.addView(radio)
             if (condition.action == action) actions.check(radio.id)
         }
-        choice(MissingTargetAction.SWIPE_UP, "Swipe up and check again")
+        choice(MissingTargetAction.SWIPE_UP, "Scroll down (swipe up) and check again")
         choice(MissingTargetAction.WAIT, "Wait 1 second and check again")
         addView(actions)
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }

@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback.views
 
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.swipeDirection
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -88,7 +90,7 @@ internal class MarkerWindows(
                             val points = ActionManager.getActions()[index].points
                             place(guide, guide.update(points[0], points[1], safe), false)
                         }
-                        showCoordinates(pt)
+                        showCoordinates(pt, if (guide != null) ActionManager.getActions()[index].swipeDirection()?.hint else null)
                     }
                 }
                 marker.contentDescription = when (action.type) {
@@ -122,10 +124,12 @@ internal class MarkerWindows(
         place(layer, bounds, true)
     }
 
-    private fun showCoordinates(pt: PointF) {
-        coordinates.text = "X ${pt.x.roundToInt()}   Y ${pt.y.roundToInt()}"
-        val w = minOf(safe.width(), (coordinates.paint.measureText(coordinates.text.toString()) + 24 * density).roundToInt())
-        val h = (34 * density).roundToInt()
+    private fun showCoordinates(pt: PointF, hint: String?) {
+        val position = "X ${pt.x.roundToInt()}   Y ${pt.y.roundToInt()}"
+        coordinates.text = if (hint == null) position else "$hint\n$position"
+        val w = minOf(safe.width(), (coordinates.paint.measureText(hint ?: position) + 24 * density).roundToInt())
+        coordinates.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        val h = maxOf((34 * density).roundToInt(), coordinates.measuredHeight + (10 * density).roundToInt())
         val x = (pt.x - w / 2).roundToInt().coerceIn(safe.left, safe.right - w)
         val offset = if (pt.y < safe.top + 68 * density) 48 else -48
         val y = (pt.y + offset * density - h / 2).roundToInt().coerceIn(safe.top, safe.bottom - h)

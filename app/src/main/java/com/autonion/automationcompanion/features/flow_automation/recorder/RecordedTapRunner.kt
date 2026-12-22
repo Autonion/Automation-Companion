@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
-import com.autonion.automationcompanion.features.flow_automation.engine.clearPlaybackArea
+import com.autonion.automationcompanion.features.flow_automation.engine.PlaybackBar
+import com.autonion.automationcompanion.features.flow_automation.engine.playbackBar
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Path
@@ -352,40 +353,50 @@ internal object RecordedTapRunner {
     }
 
     suspend fun appFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
-                         area: Rect, afterMs: Long): Bitmap {
-        check(RecorderWindow.imageBounds(pkg, stamp).contains(area)) { "The recorded search area is covered." }
+                         area: Rect, afterMs: Long, bar: PlaybackBar? = null): Bitmap {
+        check(RecorderWindow.imageBounds(pkg, stamp, bar).contains(area)) { "The recorded search area is covered." }
+        val behindStop = bar != null && Rect.intersects(bar.bounds, area)
         val frame = withContext(Dispatchers.Default) {
             withTimeoutOrNull(3500L) {
-                var bitmap: Bitmap? = null
-                while (bitmap == null) {
+                var projected: Bitmap? = null
+                while (true) {
                     // A stationary display can stop producing frames after the first buffer.
                     // Re-arm the capture within the original deadline if that buffer is stale
                     // or never arrives. A missing frame cannot establish a missing target.
                     frames.requestFreshFrame()
-                    frames.withLatestFrame<Unit>(timeoutMs = 500L) { frame ->
+                    val fresh = frames.withLatestFrame(timeoutMs = 500L) { frame ->
                         if (frame.width == stamp.width && frame.height == stamp.height && frame.observedAtMs >= afterMs) {
-                            val full = frame.toBitmap()
-                            try {
-                                bitmap = Bitmap.createBitmap(full, area.left, area.top, area.width(), area.height())
-                            } finally {
-                                if (bitmap !== full) full.recycle()
-                            }
-                        }
+                            if (!behindStop) projected = frame.toBitmap()
+                            true
+                        } else false
                     }
-                    if (bitmap == null) {
-                        // A fold can invalidate the window between requesting and receiving a frame.
-                        // Return to the caller's guarded rescan instead of waiting for the old size.
-                        RecorderWindow.verify(pkg, stamp)
-                        delay(50)
-                    }
+                    if (fresh == true) break
+                    RecorderWindow.verify(pkg, stamp)
+                    delay(50)
                 }
-                bitmap
+                // Still require a fresh, full-size shared frame. When Stop overlaps,
+                // sample the same approved app window alone, so controls neither
+                // hide a second match nor become a target themselves.
+                val full = projected ?: run {
+                    currentCoroutineContext().ensureActive()
+                    check(frames.isActive()) { "Screen sharing stopped." }
+                    RecorderWindow.windowBitmap(pkg, stamp)
+                }
+                var crop: Bitmap? = null
+                try {
+                    crop = Bitmap.createBitmap(full, area.left, area.top, area.width(), area.height())
+                    crop
+                } finally {
+                    if (crop !== full) full.recycle()
+                }
             }
         }
         if (frame == null) RecorderWindow.verify(pkg, stamp)
         checkNotNull(frame) { "No current full-display frame. Check screen sharing and try again." }
         try {
-            if (!RecorderWindow.imageBounds(pkg, stamp).contains(area)) throw RecorderWindowChanged()
+            currentCoroutineContext().ensureActive()
+            check(frames.isActive()) { "Screen sharing stopped." }
+            if (!RecorderWindow.imageBounds(pkg, stamp, bar).contains(area)) throw RecorderWindowChanged()
             return frame
         } catch (e: Exception) {
             frame.recycle()
@@ -394,8 +405,9 @@ internal object RecordedTapRunner {
     }
 
     /** Keep native editor and match coordinates display-relative, masking pixels outside the approved app. */
-    suspend fun displayFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp, area: Rect, afterMs: Long): Bitmap {
-        val frame = appFrame(frames, pkg, stamp, area, afterMs)
+    suspend fun displayFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp, area: Rect, afterMs: Long,
+                             bar: PlaybackBar? = null): Bitmap {
+        val frame = appFrame(frames, pkg, stamp, area, afterMs, bar)
         return try {
             Bitmap.createBitmap(stamp.width, stamp.height, Bitmap.Config.ARGB_8888).also {
                 android.graphics.Canvas(it).drawBitmap(frame, area.left.toFloat(), area.top.toFloat(), null)
@@ -411,14 +423,16 @@ internal object RecordedTapRunner {
             pixels(template), template.width, template.height)
     }
 
-    private suspend fun imageTap(node: VisualTriggerNode, frames: FlowCaptureFrames, expected: WindowStamp?, afterMs: Long) = clearPlaybackArea {
+    private suspend fun imageTap(node: VisualTriggerNode, frames: FlowCaptureFrames, expected: WindowStamp?, afterMs: Long) {
+        val bar = playbackBar()
         val image = requireNotNull(node.recordedImage)
         val stamp = RecorderWindow.scan(image.packageName, expected).stamp
         check(stamp.width == image.displayWidth && stamp.height == image.displayHeight) { "Display size changed. Re-record this crop." }
         val area = Rect(node.searchRegionX, node.searchRegionY, node.searchRegionX + node.searchRegionWidth,
             node.searchRegionY + node.searchRegionHeight)
         check(!area.isEmpty) { "The saved search area is invalid." }
-        val frame = appFrame(frames, image.packageName, stamp, area, maxOf(afterMs, AccessibilityRouter.lastWindowChangeMs))
+        val frame = appFrame(frames, image.packageName, stamp, area,
+            maxOf(afterMs, AccessibilityRouter.lastWindowChangeMs, android.os.SystemClock.uptimeMillis()), bar)
         val center = try {
             withContext(Dispatchers.Default) {
                 val template = checkNotNull(BitmapFactory.decodeFile(node.templateImagePath)) { "The saved crop is missing." }
@@ -429,7 +443,8 @@ internal object RecordedTapRunner {
                 } finally { template.recycle() }
             }
         } finally { frame.recycle() }
-        check(RecorderWindow.imageBounds(image.packageName, stamp).contains(area)) { "The target window changed." }
+        bar?.avoid(listOf(android.graphics.PointF(center.first, center.second)))
+        check(RecorderWindow.imageBounds(image.packageName, stamp, bar).contains(area)) { "The target window changed." }
         currentCoroutineContext().ensureActive()
         val path = Path().apply { moveTo(center.first, center.second) }
         dispatch(path, 50L, "The tap was interrupted.")
@@ -460,11 +475,15 @@ internal object RecordedTapRunner {
         swipe(pkg, stamp, "up")
     }
 
-    private suspend fun swipe(pkg: String, stamp: WindowStamp, direction: String) = clearPlaybackArea {
-        val area = RecorderWindow.imageBounds(pkg, stamp)
+    private suspend fun swipe(pkg: String, stamp: WindowStamp, direction: String) {
+        val bar = playbackBar()
+        val area = RecorderWindow.imageBounds(pkg, stamp, bar)
         val dx = when (direction) { "right" -> 0.24f; "left" -> -0.24f; else -> 0f } * area.width()
         val dy = when (direction) { "down" -> 0.24f; "up" -> -0.24f; else -> 0f } * area.height()
         require(dx != 0f || dy != 0f) { "Unknown swipe direction." }
+        bar?.avoid(listOf(android.graphics.PointF(area.exactCenterX() - dx, area.exactCenterY() - dy),
+            android.graphics.PointF(area.exactCenterX() + dx, area.exactCenterY() + dy)))
+        if (bar != null && area != RecorderWindow.imageBounds(pkg, stamp, bar)) throw RecorderWindowChanged()
         val path = Path().apply {
             moveTo(area.exactCenterX() - dx, area.exactCenterY() - dy)
             lineTo(area.exactCenterX() + dx, area.exactCenterY() + dy)

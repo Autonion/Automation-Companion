@@ -2926,7 +2926,7 @@ internal class RecorderOverlay(
                 } }
                 for (action in MissingTargetAction.entries.sortedBy { it != editor.suggested }) {
                     val wait = action == MissingTargetAction.WAIT
-                    button(if (wait) "Wait and check again" else "Swipe up and check again") { work {
+                    button(if (wait) "Wait and check again" else "Scroll down (swipe up) and check again") { work {
                         proposeBranch(editor, BranchDescription(BranchWhen.MISSING, if (wait) "WAIT" else "SWIPE", if (wait) "1" else "up", recheck = true, attempts = 1))
                     } }
                 }
