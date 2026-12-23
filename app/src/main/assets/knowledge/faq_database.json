@@ -45,7 +45,7 @@
   },
   {
     "question": "How do I sync clipboard between devices?",
-    "answer": "Clipboard sync is optional. Open the paired device’s settings under Cross-Device Sync and check the clipboard switch. With sync enabled, clipboard text can be sent to the paired device. Turn it off before copying anything sensitive.",
+    "answer": "In Cross-Device Sync → Devices, connect to the signed-in Agent and turn on Sync clipboard. Android may ask for Accessibility. Text can sync both ways. Android can also send supported clipboard images to Windows. Turn sync off before copying private content.",
     "tags": [
       "clipboard",
       "sync",
@@ -116,7 +116,7 @@
   },
   {
     "question": "Is my data private and secure?",
-    "answer": "The FAQ, manual recording and saved-flow replay work locally. A server or cloud assistant can receive prompts and relevant context, including text from visible controls. Omni-Chat can include recent messages. Drafts, flows, logs, exports and backups can contain private information. Review the endpoint and files before sharing.",
+    "answer": "The FAQ, manual recording and saved-flow replay work locally. In Flow Builder a cloud assistant can receive your instructions, replies, conditions and step progress. Controls are matched on the phone. Ollama can also receive visible control details. Omni-Chat can include recent messages. Drafts, flows, logs, exports and backups can contain private information. Review the endpoint and files before sharing.",
     "tags": [
       "privacy",
       "security",
@@ -329,7 +329,7 @@
   },
   {
     "question": "Is it safe to give Autonion Accessibility Access?",
-    "answer": "Accessibility is powerful. It can access personal information visible in other apps and perform configured interactions. With a remote assistant, relevant labels, roles, positions and IDs may be sent to the selected server or cloud provider. Keep sensitive screens closed. Decline or disable access if you do not want this.",
+    "answer": "Accessibility can access personal information visible in other apps and perform configured interactions. In Flow Builder, Ollama can receive labels, roles, positions and IDs. With Cloud API, control matching stays on your phone. Keep sensitive screens closed and private details out of prompts. You can decline or disable access.",
     "tags": [
       "accessibility",
       "safety",
@@ -339,7 +339,7 @@
   },
   {
     "question": "Why does the Accessibility Service disable itself?",
-    "answer": "Android's battery optimization might kill background services. To prevent this, go to App Info for Autonion -> Battery, and select 'Unrestricted'. Also, ensure 'Pause app activity if unused' is toggled off.",
+    "answer": "Check Android Settings → Accessibility and the reported reason for any interruption. If the connection drops when the phone is idle, review Autonion’s battery settings. Allowing background activity may use more power. Keep device security protections enabled.",
     "tags": [
       "accessibility",
       "disabled",
@@ -489,7 +489,7 @@
   },
   {
     "question": "What is the UI State Builder?",
-    "answer": "During recording, Flow Builder inspects exposed controls in the active app. A remote assistant can receive the target and a shortlist of control labels, roles, positions and IDs to suggest a match. The recorder processes image crops locally.",
+    "answer": "During recording, Flow Builder inspects controls in the active app. With Cloud API, your phone finds the control. If the match is unclear, point to it on screen. With Ollama, the selected server can receive the target and a shortlist of labels, roles, positions and IDs. The recorder processes image crops locally.",
     "tags": [
       "ui state",
       "builder",
@@ -911,7 +911,7 @@
   },
   {
     "question": "How does the extension connect to the app?",
-    "answer": "The background.js script in the browser extension opens a continuous WebSocket connection to the Autonion Desktop Agent (or directly to the Android app if hosted locally) on port 4545 to send DOM snapshots and receive action commands.",
+    "answer": "The desktop extension connects to the Agent on the same PC using loopback, normally on port 4545. The separate Android extension uses a local connection on the phone on port 54321. For phone-to-PC tasks, pair through Cross-Device Sync.",
     "tags": [
       "connection",
       "websocket",
@@ -1126,7 +1126,7 @@
   },
   {
     "question": "What is 'Local Loopback Blocking' on Android?",
-    "answer": "Newer Android versions aggressively block an app's background extension from connecting to a websocket server hosted on `localhost` (127.0.0.1) on the same phone. This requires special workarounds and port configuration to bypass.",
+    "answer": "A local connection can fail if the Android app is closed or the browser restricts the extension. Check that Autonion is running and the browser supports the extension. You can also record exposed browser controls or images in Flow Builder.",
     "tags": [
       "local loopback",
       "android",
@@ -1487,7 +1487,7 @@
   },
   {
     "question": "How do I upgrade the internal LLM?",
-    "answer": "The internal NLP classifier uses static patterns and local embeddings. Assisted recording uses your selected on-device, Ollama, or cloud model to interpret your request and suggest a visible control. Change the model in Omni-Chat settings.",
+    "answer": "The internal NLP classifier uses patterns and local embeddings. Assisted recording uses your selected model to interpret your request. With Cloud API, visible controls are matched on your phone. You can change the model in Omni-Chat settings.",
     "tags": [
       "upgrade",
       "model",
@@ -1554,7 +1554,7 @@
   },
   {
     "question": "How does the browser extension connect to the app?",
-    "answer": "The Autonion Android Extension connects via WebSocket:\n1. The Autonion app runs a WebSocket server on port 54321 (ExtensionBridgeServer).\n2. When you open a supported browser with the extension installed, it automatically connects to ws://localhost:54321.\n3. The extension captures the webpage DOM and sends it to the app.\n4. The engine reads the DOM elements and performs the requested actions through the extension.\n\nThis all happens locally on your device — no internet required.",
+    "answer": "The Android browser extension connects to Autonion on the same phone at 127.0.0.1 on port 54321. The extension can send page elements to the app. Loading websites or using a remote assistant can still require a network connection.",
     "tags": [
       "extension",
       "websocket",
@@ -1699,7 +1699,7 @@
   },
   {
     "question": "Can I unlock my PC from my phone?",
-    "answer": "Yes! The Desktop Unlock feature lets you remotely unlock your Windows PC from your Android phone.\n\n**How it works:**\n1. The Desktop Agent runs a background service that stays active even on the Windows lock screen (pre-login mode).\n2. On your Android app, go to Cross-Device > Flows tab.\n3. Trigger an Unlock flow that was created on the Desktop Agent.\n4. The Desktop Agent executes the unlock sequence on the PC.\n\nThis works because the Desktop Agent's background service can accept WebSocket connections before Windows login. The Flows tab shows a 'Pre-login Mode' banner when connected this way.",
+    "answer": "On Windows, configure an unlock flow in the Agent. After updating, connect Autonion 1.2.0 to Agent 2.1.0 once while signed in. Verify both security codes if you need to pair again. This lets the phone verify the separate unlock service. When Cross-Device Sync → Devices shows Unlock service · Encrypted, open Flows and run the saved unlock flow. Other desktop features need the signed-in Agent.",
     "tags": [
       "unlock",
       "remote",
@@ -1734,7 +1734,7 @@
   },
   {
     "question": "How do I set up Cloud API for AI features?",
-    "answer": "Open Assistant settings or Omni-Chat settings and choose Cloud API. Read the notice about data sent to the provider. If you agree, choose the provider and model, verify the HTTPS endpoint, enter your key and test the connection. Text and visible control details may leave the phone. Review provider limits, charges and retention.",
+    "answer": "Open Assistant settings or Omni-Chat settings and choose Cloud API. Read the notice about data sent to the provider. If you agree, choose the provider and model, verify the HTTPS endpoint, enter your key and test the connection. Requests can include what you type. Flow Builder matches controls on your phone. Review provider limits, charges and retention.",
     "tags": [
       "cloud api",
       "setup",
@@ -1759,7 +1759,7 @@
   },
   {
     "question": "What is Hardware Remote and how do I use it?",
-    "answer": "Hardware Remote maps a phone’s volume buttons to desktop keys. Connect to an unlocked Desktop Agent, enable Autonion Accessibility, then open the remote icon in Cross-Device Automation. Map a single tap, double tap or long press to Enter, Space, an arrow key, Escape or Backspace. Select Start Remote.\n\nFor screen-off use, assign a single tap and enable Screen-off controls before starting. This plays a silent audio stream while the remote is active. Media volume changes from other apps can also trigger a mapped key. Turn the switch off before starting to use the remote without silent audio. Keep the screen on for double taps and long presses.\n\nUse Stop in the notification or Stop Remote in the app. If the desktop disconnects, reconnect and start the remote again. Your mappings are saved.\n\nIf it disconnects while the screen is off, check Autonion’s battery settings. On Realme, open App info → Battery usage → Allow background activity. This may increase battery use.",
+    "answer": "Hardware Remote maps a phone’s volume buttons to desktop keys. Connect to an unlocked Desktop Agent, enable Autonion Accessibility, then open Cross-Device Sync → Devices → Hardware Remote. Map a single tap, double tap or long press to Enter, Space, an arrow key, Escape or Backspace. Select Start Remote.\n\nFor screen-off use, assign a single tap and enable Screen-off controls before starting. This plays a silent audio stream while the remote is active. Media volume changes from other apps can also trigger a mapped key. Turn the switch off before starting to use the remote without silent audio. Keep the screen on for double taps and long presses.\n\nUse Stop in the notification or Stop Remote in the app. If the desktop disconnects, reconnect and start the remote again. Your mappings are saved.\n\nIf it disconnects while the screen is off, check Autonion’s battery settings. On Realme, open App info → Battery usage → Allow background activity. This may increase battery use.",
     "tags": [
       "hardware remote",
       "volume buttons",
@@ -1887,7 +1887,7 @@
   },
   {
     "question": "What can the Flow Builder assistant send off my phone?",
-    "answer": "Review the assistant and host before allowing sharing for a recording. A remote assistant can receive requests, replies, conditions, the current step and candidate control labels, roles, positions and identifiers. These can include personal information. The recorder processes crops and screenshots locally. Use manual recording or an on-device model to avoid sending recording requests to a server.",
+    "answer": "Review the assistant and host before allowing sharing. Cloud API can receive what you type, the current step type and recording progress. Control matching stays on your phone. An Ollama server can also receive target names, control labels, roles, positions and identifiers. Keep private details out of prompts. Crops and screenshots stay on the phone. Choose manual recording or an on-device model to avoid sending requests to a server.",
     "tags": [
       "privacy",
       "accessibility",
@@ -1920,7 +1920,7 @@
   },
   {
     "question": "How do video links update and what does GitHub receive?",
-    "answer": "When you open or return to Autonion online, it checks a public GitHub Pages file for video links, normally at most once every 24 hours. GitHub receives your IP address. The request includes no chat, clipboard, screen or automation content. Autonion keeps the last valid list and opens YouTube only when you choose a video.",
+    "answer": "When you open or return to Autonion online, it checks a public GitHub Pages file for video links and the latest Agent version, normally at most once every 24 hours. GitHub receives your IP address. The request includes no chat, clipboard, screen or automation content. Autonion keeps the last valid list and opens YouTube only when you choose a video.",
     "tags": [
       "tutorials",
       "github pages",
@@ -1928,6 +1928,16 @@
       "video links",
       "refresh"
     ]
+  },
+  {
+    "question": "What happens when I choose Pick from Map?",
+    "answer": "The online map opens without your existing coordinates or radius. You can decline browser location, move the pin and adjust the radius. Search Address sends the address to Google Gemini. Confirm your selection to bring it back to the form. For manual entry, type coordinates directly in Autonion.",
+    "tags": ["map", "location", "radius", "address", "geofence"]
+  },
+  {
+    "question": "How do I update the Windows Agent?",
+    "answer": "Open Cross-Device Sync → Devices and check for an update notice. On your PC, you can also check for updates in Agent settings. Quit the Agent from its tray icon, install the update over the existing version, launch it and connect while signed in. For Autonion 1.2.0 use Agent 2.1.0 or later. Pair again if upgrading from a legacy connection.",
+    "tags": ["agent", "update", "desktop", "upgrade", "version"]
   },
   {
     "question": "Can I replay a recorded flow without an AI model?",
