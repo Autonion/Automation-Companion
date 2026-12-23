@@ -18,10 +18,10 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
 
-internal const val LOCATION_DISCLOSURE =
-    "Autonion collects precise location data to run saved actions when you are inside a chosen area during its scheduled time, even when the app is closed or not in use. " +
-    "The radius you set requires precise location. Background access lets Android detect later crossings. " +
-    "Opening the optional web map sends the coordinates and radius in the form to the map website. You can enter them manually."
+internal val LOCATION_DISCLOSURE =
+    "Autonion collects precise location data to run actions inside a chosen area during its schedule and to match Wi-Fi networks by name, " +
+    "even when the app is closed or not in use. Only rules you enable use this access. Rules for any Wi-Fi network work without location.\n\n" +
+    "Opening the optional web map sends the radius and any coordinates in the form to the map website. You can also enter coordinates manually."
 
 class LocationSlotsActivity : ComponentActivity() {
     private val locationPermissions = LocationPermissionFlow(this)
@@ -82,16 +82,12 @@ class LocationSlotsActivity : ComponentActivity() {
 
 }
 
-/** Foreground and background are separate decisions, with purpose-specific disclosure. */
+/** Foreground and background are separate decisions, with one disclosure for both uses. */
 internal class LocationPermissionFlow(
     private val activity: ComponentActivity,
     private val namedWifi: Boolean = false
 ) {
     private val purpose = if (namedWifi) "named Wi-Fi triggers" else "geofence triggers"
-    private val disclosure = if (namedWifi) {
-        "Android treats Wi-Fi names as precise location. Autonion uses the network name to match this rule, " +
-            "even when the app is closed or not in use. Leave the network name blank to use any Wi-Fi without location access."
-    } else LOCATION_DISCLOSURE
     private var pendingAction: (() -> Unit)? = null
     private var requestingForegroundInSettings = false
 
@@ -138,7 +134,7 @@ internal class LocationPermissionFlow(
         } else if (showDisclosure) {
             android.app.AlertDialog.Builder(activity)
                 .setTitle("Location Permission Required")
-                .setMessage(disclosure)
+                .setMessage(LOCATION_DISCLOSURE)
                 .setPositiveButton("Continue") { _, _ -> requestMissingPermission() }
                 .setNegativeButton("Cancel") { _, _ -> pendingAction = null }
                 .setOnCancelListener { pendingAction = null }

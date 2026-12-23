@@ -68,7 +68,13 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     private val _clipboardSyncEnabled = MutableStateFlow(false)
     val clipboardSyncStateFlow: StateFlow<Boolean> = _clipboardSyncEnabled.asStateFlow()
 
-    // Version compatibility warning — non-null when desktop requires a newer companion
+    private val _agentVersions = MutableStateFlow<Map<String, AgentVersion>>(emptyMap())
+    internal val agentVersions = _agentVersions.asStateFlow()
+    private fun publishVersions(versions: Map<String, AgentVersion>) {
+        _agentVersions.value = versions
+        _compatibilityWarning.value = versions.values.firstNotNullOfOrNull { it.warning }
+    }
+
     private val _compatibilityWarning = MutableStateFlow<String?>(null)
     val compatibilityWarning: StateFlow<String?> = _compatibilityWarning.asStateFlow()
 
@@ -218,7 +224,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         scope.launch {
             deviceRepository.markAllDevicesOffline()
         }
-        _compatibilityWarning.value = null
+        publishVersions(emptyMap())
         _activePairingDevice.value = null
         _pairingError.value = null
     }
@@ -284,7 +290,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     override fun onDeviceConnected(device: com.autonion.automationcompanion.features.cross_device_automation.domain.Device) {
         Log.d("CrossDeviceManager", "Device connected: ${device.name}")
-        syncRulesToDesktop(device.id)
+        if (!device.isServiceOnly) syncRulesToDesktop(device.id)
         desktopFlowManager.requestFlowList(device.id)
         // Push clipboard sync state to desktop on connect (one-shot, no polling)
         if (!device.isServiceOnly) {
@@ -296,40 +302,14 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     override fun onDeviceDisconnected(deviceId: String) {
         refreshClipboardMonitor()
         Log.d("CrossDeviceManager", "Device disconnected: $deviceId")
-        _compatibilityWarning.value = null // Clear stale warnings
+        publishVersions(_agentVersions.value - deviceId)
         HardwareButtonMapper.checkConnection()
         desktopFlowManager.onDeviceDisconnected(deviceId)
     }
 
     override fun onAgentVersionReceived(deviceId: String, agentVersion: String?, minCompanionVersion: String?) {
-        Log.d(TAG, "Desktop agent v$agentVersion (requires companion >= $minCompanionVersion)")
-
-        // Old desktop that doesn't send version at all → definitely outdated
-        if (agentVersion == null) {
-            _compatibilityWarning.value =
-                "Connected Desktop Agent is outdated and missing features like Flows. " +
-                "Please update to v$MIN_REQUIRED_AGENT_VERSION+ for full compatibility."
-            Log.w(TAG, _compatibilityWarning.value!!)
-            return
-        }
-
-        // New desktop, check if OUR version meets their minimum
-        if (minCompanionVersion != null) {
-            val ourVersion = try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
-            } catch (_: Exception) { "0.0.0" }
-
-            if (compareVersions(ourVersion, minCompanionVersion) < 0) {
-                _compatibilityWarning.value =
-                    "Desktop Agent v$agentVersion requires Companion v$minCompanionVersion+. " +
-                    "You have v$ourVersion. Please update for full compatibility."
-                Log.w(TAG, _compatibilityWarning.value!!)
-            } else {
-                _compatibilityWarning.value = null
-            }
-        } else {
-            _compatibilityWarning.value = null
-        }
+        val ours = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
+        publishVersions(_agentVersions.value + (deviceId to AgentVersion(agentVersion, minCompanionVersion, ours)))
     }
 
     override fun onPairingRequired(deviceId: String, deviceName: String) {
@@ -510,7 +490,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     companion object {
         private const val TAG = "CrossDeviceManager"
         /** Minimum Autonion Agent version required for full feature compatibility. */
-        private const val MIN_REQUIRED_AGENT_VERSION = "2.1.0"
+        internal const val MIN_REQUIRED_AGENT_VERSION = "2.1.0"
         @Volatile
         private var instance: CrossDeviceAutomationManager? = null
 

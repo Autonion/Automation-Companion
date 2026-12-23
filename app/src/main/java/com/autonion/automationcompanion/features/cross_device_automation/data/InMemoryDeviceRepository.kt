@@ -22,6 +22,10 @@ class InMemoryDeviceRepository : DeviceRepository {
         return _devices.value.find { it.id == id }
     }
 
+    private fun Device.modeForDiscovery(existing: Device): Boolean =
+        if (existing.isConnected && existing.ipAddress == ipAddress && existing.port == port &&
+            existing.tlsFingerprint == tlsFingerprint) existing.isServiceOnly else isServiceOnly
+
     override suspend fun addOrUpdateDevice(device: Device) {
         _devices.update { currentList ->
             val existingIndex = currentList.indexOfFirst { it.id == device.id ||
@@ -29,11 +33,12 @@ class InMemoryDeviceRepository : DeviceRepository {
             if (existingIndex >= 0) {
                 val existing = currentList[existingIndex]
                 val mutableList = currentList.toMutableList()
-                // Discovery refreshes should not overwrite explicit user/auth state.
+                // Keep selection and pairing, but take the whole new endpoint (role, port and
+                // certificate) together when the Windows helper hands off to the signed-in Agent.
                 mutableList[existingIndex] = device.copy(
                     id = existing.id,
                     connectionState = existing.connectionState,
-                    isServiceOnly = if (existing.isConnected) existing.isServiceOnly else device.isServiceOnly,
+                    isServiceOnly = device.modeForDiscovery(existing),
                     role = existing.role,
                     isSelected = existing.isSelected,
                     agentId = device.agentId ?: existing.agentId,
@@ -54,7 +59,7 @@ class InMemoryDeviceRepository : DeviceRepository {
                     mutableList[ipPortIndex] = device.copy(
                         id = existing.id,
                         connectionState = existing.connectionState,
-                        isServiceOnly = if (existing.isConnected) existing.isServiceOnly else device.isServiceOnly,
+                        isServiceOnly = device.modeForDiscovery(existing),
                         role = existing.role,
                         isSelected = existing.isSelected,
                         agentId = device.agentId ?: existing.agentId,

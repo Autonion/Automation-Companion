@@ -9,6 +9,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.security.SecureRandom
 import java.util.UUID
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
@@ -45,8 +46,34 @@ class DeviceAuthManager(private val context: Context) {
         if (isAgentPaired(agent) && trustedPin(agent) == pin) secureAgents.getString("key_$agent", null) else null
     }.getOrNull()
 
+    // Only the authenticated primary Agent can vouch for the sign-in helper.
+    @Synchronized
+    internal fun bindHelper(agent: String, primary: String, pin: String): Boolean = runCatching {
+        val key = trustedSecret(agent, primary)
+        if (key.isNullOrBlank() || primary == pin || !AgentTransport.valid(pin)) return false
+        // Upgrade a previously paired desktop on its first authenticated reconnect.
+        val token = secureAgents.getString("helper_key_$agent", null)
+            ?: prefs.getString("agent_secret_$agent", null) ?: return false
+        if (token.isBlank() || token == key) return false
+        if (helperTrust(agent)?.first == pin) return true
+        val saved = secureAgents.edit().putString("helper_pin_$agent", pin)
+            .putString("helper_key_$agent", token).commit()
+        if (saved) prefs.edit().remove("agent_secret_$agent").apply()
+        saved
+    }.getOrDefault(false)
+
+    @Synchronized
+    internal fun helperTrust(agent: String): Pair<String, String>? = runCatching {
+        if (!isAgentPaired(agent) || trustedPin(agent) == null) return null
+        val pin = secureAgents.getString("helper_pin_$agent", null) ?: return null
+        val token = secureAgents.getString("helper_key_$agent", null) ?: return null
+        pin to token
+    }.getOrNull()
+
+    @Synchronized
     fun saveTrust(agent: String, pin: String, secret: String): Boolean = runCatching {
-        secureAgents.edit().putString("pin_$agent", pin).putString("key_$agent", secret).commit()
+        secureAgents.edit().remove("helper_pin_$agent").remove("helper_key_$agent")
+            .putString("pin_$agent", pin).putString("key_$agent", secret).commit()
     }.getOrDefault(false)
 
     private val prefs: SharedPreferences by lazy {
@@ -171,6 +198,7 @@ class DeviceAuthManager(private val context: Context) {
     fun secretForAgent(agentId: String?): String {
         if (agentId.isNullOrBlank()) return deviceSecret
         val key = "agent_secret_$agentId"
+        helperTrust(agentId)?.let { return it.second }
         prefs.getString(key, null)?.let { return it }
         val secret = if (isAgentPaired(agentId)) deviceSecret else newSecret()
         prefs.edit().putString(key, secret).apply()
@@ -188,7 +216,8 @@ class DeviceAuthManager(private val context: Context) {
         if (agentId.isBlank()) return
         val current = prefs.getStringSet(KEY_PAIRED_AGENTS, emptySet())?.toMutableSet() ?: mutableSetOf()
         current.remove(agentId)
-        runCatching { secureAgents.edit().remove("pin_$agentId").remove("key_$agentId").commit() }
+        runCatching { secureAgents.edit().remove("pin_$agentId").remove("key_$agentId")
+            .remove("helper_pin_$agentId").remove("helper_key_$agentId").commit() }
         prefs.edit().putStringSet(KEY_PAIRED_AGENTS, current)
             .remove("agent_endpoint_$agentId")
             .putString("agent_secret_$agentId", newSecret()).commit()

@@ -9,6 +9,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import com.autonion.automationcompanion.features.cross_device_automation.AgentVersion
 
 class TutorialRepositoryTest {
     private val earlier = """{"videoId":"-ab_1234567","status":"earlier"}"""
@@ -186,5 +187,35 @@ class TutorialRepositoryTest {
         assertNull(download(200, " ".repeat(32 * 1024 + 1)))
         assertNull(download(302, bundled))
         assertNull(download(404, bundled))
+    }
+
+    @Test fun releaseHintIsOptionalValidatedAndCachedWithTutorials() {
+        assertNull(TutorialCatalog.empty.updated(bundled).agentLatest)
+        fun config(value: String) = bundled.dropLast(1) + ""","agentLatest":$value}"""
+        reply = { config("\"2.10.0\"") }
+        repository().refresh()
+        val restarted = repository()
+        restarted.refresh()
+        assertEquals("2.10.0", restarted.catalog.value.agentLatest)
+        assertEquals(1, calls)
+        for (bad in listOf("null", "{}", "45", "\"https://example.org\"", "\"2.4\"", "\"2.1.1-beta\"")) {
+            val parsed = restarted.catalog.value.updated(config(bad))
+            assertNull(parsed.agentLatest)
+            assertNotNull(parsed[Tutorial.GESTURE])
+        }
+    }
+
+    @Test fun optionalReleasesNeverOverrideCompatibilityWarnings() {
+        val version = AgentVersion("2.9.0", "1.2.0", "1.2.0")
+        assertNull(version.warning)
+        assertFalse(version.available("2.9.0", null))
+        assertFalse(version.available("2.8.0", null))
+        assertFalse(version.available("2.10.0", "2.10.0"))
+        assertTrue(version.available("2.10.1", "2.10.0"))
+        val old = AgentVersion("2.0.6", null, "1.2.0")
+        assertTrue(old.warning!!.contains("2.1.0"))
+        assertFalse(old.available("2.1.0", null))
+        assertNotNull(AgentVersion(null, null, "1.2.0").warning)
+        assertNotNull(AgentVersion("2.1.0", "1.3.0", "1.2.0").warning)
     }
 }

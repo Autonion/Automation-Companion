@@ -102,6 +102,7 @@ class P0ReleaseTest {
             ActivityScenario.launch(LocationSlotsActivity::class.java).use {
                 find("Stop all")
                 press("Allow")
+                assertTrue(LOCATION_DISCLOSURE.contains("Wi-Fi"))
                 find(LOCATION_DISCLOSURE)
                 press("Cancel")
                 press("Stop all")

@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 internal enum class Tutorial(val key: String) {
     GESTURE("gesture_recording"),
@@ -40,10 +42,17 @@ internal data class TutorialVideo(val videoId: String, val status: TutorialStatu
 }
 
 @Serializable
-private data class TutorialDocument(val schemaVersion: Int, val tutorials: Map<String, TutorialVideo?>)
+private data class TutorialDocument(
+    val schemaVersion: Int,
+    val tutorials: Map<String, TutorialVideo?>,
+    val agentLatest: JsonElement? = null
+)
 
 /** A missing key retains its previous value. Only an explicit null retires a video. */
-internal class TutorialCatalog private constructor(private val videos: Map<String, TutorialVideo?>) {
+internal class TutorialCatalog private constructor(
+    private val videos: Map<String, TutorialVideo?>,
+    val agentLatest: String? = null
+) {
     operator fun get(topic: Tutorial): TutorialVideo? = videos[topic.key]
 
     fun overview(version: String): TutorialVideo? =
@@ -64,12 +73,16 @@ internal class TutorialCatalog private constructor(private val videos: Map<Strin
         require(document.schemaVersion == 1)
         val known = document.tutorials.filterKeys { it in keys }
         require(known.isNotEmpty())
-        return TutorialCatalog(videos + known)
+        // Neither a download URL nor the compatibility floor is configurable.
+        val version = (document.agentLatest as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { releaseVersion.matches(it) }
+        return TutorialCatalog(videos + known, version)
     }
 
-    fun encode(): String = Json.encodeToString(TutorialDocument(1, videos))
+    fun encode(): String = Json.encodeToString(TutorialDocument(1, videos, agentLatest?.let { JsonPrimitive(it) }))
 
     companion object {
+        private val releaseVersion = Regex("""(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}""")
         private val keys = Tutorial.entries.mapTo(mutableSetOf()) { it.key }
         val empty = TutorialCatalog(emptyMap())
     }

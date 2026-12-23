@@ -1,4 +1,5 @@
 import android.content.Context
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
 import com.autonion.automationcompanion.features.cross_device_automation.networking.NetworkingManager
 import com.autonion.automationcompanion.features.cross_device_automation.data.*
@@ -12,19 +13,26 @@ import okhttp3.*
 
 suspend fun until(predicate: () -> Boolean) = withTimeout(3000) { while (!predicate()) delay(5) }
 fun passed(name: String) = println("PASS | $name")
-class Fixture {
+class Fixture(helper: Boolean = false) {
     val context = Context()
     val repo = InMemoryDeviceRepository()
-    val factory = OkHttpClient()
+    val factory = OkHttpClient().also { AgentTransport.factory = it }
     val manager = NetworkingManager(context, repo, object : EventReceiver {
         override suspend fun onEventReceived(event: RawEvent) {}
-    }, DeviceAuthManager(context), factory, 40L)
-    val device = Device(id="desktop", name="Desktop", ipAddress="192.0.2.1", port=4545, status=DeviceStatus.ONLINE, agentId="agent-a")
+    }, DeviceAuthManager(context), 40L)
+    val device = Device(id="desktop", name="Desktop", ipAddress="192.0.2.1", port=4545, status=DeviceStatus.ONLINE, agentId="agent-a",
+        isServiceOnly=helper, tlsFingerprint=if (helper) null else "a".repeat(64))
+    init {
+        val auth = DeviceAuthManager(context)
+        check(auth.saveTrust("agent-a", "a".repeat(64), "signed-in"))
+        auth.markAgentPaired("agent-a", "A".repeat(43) + "=")
+        check(auth.bindHelper("agent-a", "a".repeat(64), "b".repeat(64)))
+    }
     val sockets get() = factory.sockets.toList()
     suspend fun start() { repo.addOrUpdateDevice(device); manager.start(); until { sockets.size == 1 } }
     suspend fun open(ws: WebSocket = sockets.last()) { ws.open(); until { ws.sent.isNotEmpty() } }
     suspend fun authenticate(ws: WebSocket = sockets.last()) {
-        ws.message("""{"type":"auth_result","status":"authenticated","agent_id":"agent-a","version":"2.0.5"}""")
+        ws.message("""{"type":"auth_result","status":"authenticated","agent_id":"agent-a","version":"2.1.0"}""")
         until { manager.hasActiveConnections() }
     }
     suspend fun stop() { manager.stop(); until { sockets.all { it.cancelled } } }
@@ -41,16 +49,21 @@ fun main() = runBlocking<Unit> {
         repo.mutateDevice(agent.id) { it.copy(isServiceOnly=true) }
         repo.addOrUpdateDevice(agent.copy(isServiceOnly=false))
         check(repo.getDeviceById(agent.id)!!.isServiceOnly)
+        repo.addOrUpdateDevice(agent.copy(port=4546, tlsFingerprint="a".repeat(64), isServiceOnly=false))
+        check(!repo.getDeviceById(agent.id)!!.isServiceOnly)
+        repo.addOrUpdateDevice(agent.copy(isServiceOnly=true))
+        check(repo.getDeviceById(agent.id)!!.isServiceOnly)
         repo.mutateDevice(agent.id) { it.copy(connectionState=ConnectionState.DISCONNECTED) }
         repo.addOrUpdateDevice(agent.copy(isServiceOnly=false))
         check(!repo.getDeviceById(agent.id)!!.isServiceOnly)
         passed("authenticated connection mode survives stale helper or app discovery results")
     }
-    Fixture().apply {
+    Fixture(helper=true).apply {
         context.getSharedPreferences("autonion_secure_auth_prefs", 0).edit()
             .putString("device_id", "synthetic-phone")
             .putString("agent_secret_agent-a", "A".repeat(43) + "=").apply()
         start(); open()
+        check(AgentTransport.target?.tlsFingerprint == "b".repeat(64))
         val wire = sockets.single().sent.first()
         check(wire.contains("\\u003d"))
         java.io.File("build/cross-device-regression/gson-client-info.json").writeText(wire)
@@ -59,29 +72,38 @@ fun main() = runBlocking<Unit> {
     run {
         val context = Context()
         val auth = DeviceAuthManager(context)
+        check(auth.saveTrust("agent", "a".repeat(64), "primary"))
+        auth.markAgentPaired("agent", "helper")
+        check(auth.bindHelper("agent", "a".repeat(64), "b".repeat(64)))
+        check(auth.bindHelper("agent", "a".repeat(64), "c".repeat(64)))
+        check(auth.helperTrust("agent") == ("c".repeat(64) to "helper"))
+        check(auth.saveTrust("agent", "d".repeat(64), "new-primary"))
+        check(auth.helperTrust("agent") == null)
+        auth.unpairAgent("agent")
+        passed("helper certificate rotation retains the dedicated secret and re-pairing invalidates it")
         val saved = Device(id="saved", agentId="trusted", name="Saved", ipAddress="192.0.2.9", port=4545,
             isSelected=true, isPaired=true, connectionState=ConnectionState.CONNECTED)
         auth.rememberDevice(saved)
         check(auth.rememberedDevices().isEmpty())
-        auth.markAgentPaired("trusted"); auth.rememberDevice(saved)
+        check(auth.saveTrust("trusted", "a".repeat(64), "signed-in")); auth.markAgentPaired("trusted"); auth.rememberDevice(saved)
         check(!DeviceAuthManager(context).rememberedDevices().single().isConnected)
-        val factory = OkHttpClient()
+        val factory = OkHttpClient().also { AgentTransport.factory = it }
         val repo = InMemoryDeviceRepository()
         val manager = NetworkingManager(context, repo, object : EventReceiver {
             override suspend fun onEventReceived(event: RawEvent) {}
-        }, DeviceAuthManager(context), factory, 5_000)
+        }, DeviceAuthManager(context), 5_000)
         manager.start(); until { factory.sockets.size == 1 }
-        check(factory.sockets.single().request.url.text.contains("192.0.2.9"))
+        check(AgentTransport.target?.ipAddress == "192.0.2.9")
         factory.sockets.single().fail(); until { factory.sockets.single().cancelled }
         manager.retrySelectedConnections(); until { factory.sockets.size == 2 }
         check(!manager.hasActiveConnections()) // Cached trust never substitutes for authentication.
         manager.stop(); until { factory.sockets.all { it.cancelled } }
         auth.rememberDevice(saved.copy(isSelected=false))
         val stoppedRepo = InMemoryDeviceRepository()
-        val stoppedFactory = OkHttpClient()
+        val stoppedFactory = OkHttpClient().also { AgentTransport.factory = it }
         val stoppedManager = NetworkingManager(context, stoppedRepo, object : EventReceiver {
             override suspend fun onEventReceived(event: RawEvent) {}
-        }, DeviceAuthManager(context), stoppedFactory)
+        }, DeviceAuthManager(context))
         stoppedManager.start(); until { runBlocking { stoppedRepo.getDeviceById("saved") != null } }; delay(50)
         check(stoppedFactory.sockets.isEmpty())
         stoppedManager.stop(); auth.unpairAgent("trusted")
@@ -202,7 +224,7 @@ fun main() = runBlocking<Unit> {
         until { runBlocking { repo.getDeviceById(device.id)!!.connectionState == ConnectionState.PAIRING } }
         manager.retrySelectedConnections(); manager.retrySelectedConnections(device.id); delay(80)
         check(sockets.size == 1 && !sockets.last().cancelled)
-        manager.submitPairingPin(device.id,"123456")
+        manager.submitPairingPin(device.id,"123456", device.tlsFingerprint)
         until { sockets.last().sent.any { it.contains("pairing_submit") } }
         check(!manager.hasActiveConnections())
         sockets.last().message("""{"type":"auth_result","status":"paired_success","agent_id":"agent-a"}""")
@@ -232,7 +254,7 @@ fun main() = runBlocking<Unit> {
         check(auth.secretForAgent("new-a") != auth.secretForAgent("new-b"))
         passed("per-agent credentials preserve legacy pairings and isolate revocation")
     }
-    Fixture().apply {
+    Fixture(helper=true).apply {
         val flows = DesktopFlowManager(context, CrossDeviceAutomationManager(manager))
         manager.listener = object : NetworkingManager.NetworkingListener {
             override fun onDeviceConnected(device: Device) { flows.requestFlowList(device.id) }
@@ -240,7 +262,7 @@ fun main() = runBlocking<Unit> {
             override fun onMessageReceived(deviceId: String, rawJson: String) { flows.handleIncomingMessage(rawJson, deviceId) }
         }
         start(); open()
-        sockets.last().message("""{"type":"auth_result","status":"authenticated","agent":"autonion-prelogin","prelogin":true,"agent_id":"agent-a","version":"2.0.5"}""")
+        sockets.last().message("""{"type":"auth_result","status":"authenticated","agent":"autonion-prelogin","prelogin":true,"agent_id":"agent-a","version":"2.1.0"}""")
         until { sockets.last().sent.any { it.contains("list_flows") } }
         check(repo.getDeviceById(device.id)!!.let { it.isConnected && it.isServiceOnly })
         val request = Gson().fromJson(sockets.last().sent.last(), Map::class.java)

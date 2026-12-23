@@ -81,6 +81,7 @@ class AgentOllamaInteropTest {
             assertTrue(AgentTransport.sessions.value.isEmpty())
             network.submitPairingPin(id, otp, pin)
             waitUntil { AgentTransport.sessions.value[id] != null }
+            assertEquals("b".repeat(64), auth.helperTrust(id)?.first)
             if (route != null) {
                 val target = network.remoteTarget()
                 assertTrue(target.connected())

@@ -47,11 +47,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
+import com.autonion.automationcompanion.features.cross_device_automation.AgentVersion
 import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceStatus
 import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 
 // ─── Colors ───────────────────────────────────────────────────
+private const val AGENT_RELEASES = "https://github.com/Autonion/Autonion-Agent/releases"
+private const val DISMISSED_AGENT_VERSION = "dismissed_agent_version"
 private val OfflineRed = Color(0xFFCA424F)
 
 @Composable
@@ -89,6 +92,8 @@ fun DeviceManagementScreen(
     val pairingError by viewModel.pairingError.collectAsState()
     val remoteActive by HardwareButtonMapper.isActive.collectAsState()
     val warning by viewModel.compatibilityWarning.collectAsState()
+    val versions by manager.agentVersions.collectAsState()
+    val latest = currentTutorialCatalog().agentLatest
     val clipboard by viewModel.isClipboardSyncEnabled.collectAsState()
     val accessible by com.autonion.automationcompanion.AccessibilityRouter.isConnected.collectAsState()
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -206,6 +211,11 @@ fun DeviceManagementScreen(
                     }
                 }
                 warning?.let { Text(it, Modifier.padding(10.dp), color = MaterialTheme.colorScheme.error) }
+                if (activePairingDevice == null && pairingError != null &&
+                    devices.any { it.isSelected && !it.isConnected && it.status == DeviceStatus.ONLINE }) {
+                    Text(pairingError.orEmpty(), Modifier.padding(10.dp), color = MaterialTheme.colorScheme.error)
+                }
+                AgentReleaseNotice(devices, versions, latest)
                 if (scoped) discoveryMessage?.let { Text(it, Modifier.padding(10.dp), color = panels.sub) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { PanelTitle(if (scoped || devices.any { it.isPaired }) "Your desktops" else "Nearby desktops") }
@@ -300,11 +310,41 @@ internal fun RemoteControls(
     }
 }
 
+@Composable
+internal fun AgentReleaseNotice(devices: List<Device>, versions: Map<String, AgentVersion>, latest: String?) {
+    if (latest == null) return
+    val context = LocalContext.current
+    val tips = remember(context) { context.getSharedPreferences("cross_device_prefs", Context.MODE_PRIVATE) }
+    var dismissed by remember(tips) { mutableStateOf(tips.getString(DISMISSED_AGENT_VERSION, null)) }
+    val desktop = devices.firstOrNull { it.isConnected && !it.isServiceOnly &&
+        versions[it.id]?.available(latest, dismissed) == true } ?: return
+    AppPanel {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text("Autonion Agent $latest is available", style = MaterialTheme.typography.titleMedium)
+            Text("${desktop.name} is running ${versions[desktop.id]?.installed}. Update on your desktop.",
+                color = panels.sub, style = MaterialTheme.typography.bodyMedium)
+            FlowRow {
+                TextButton(onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AGENT_RELEASES)))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "Open Autonion Agent releases on GitHub from your desktop.", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("View release") }
+                TextButton(onClick = {
+                    tips.edit().putString(DISMISSED_AGENT_VERSION, latest).apply()
+                    dismissed = latest
+                }) { Text("Dismiss") }
+            }
+        }
+    }
+}
+
 private fun Device.canEditAddress() = isPaired && !isConnected && !isServiceOnly && !isPairingRequired && agentId != null
 
 private fun Device.statusLabel(): String = when (connectionState) {
     ConnectionState.CONNECTED ->
-        if (isServiceOnly) "Service Connected" else "Connected · Encrypted"
+        if (isServiceOnly) "Unlock service · Encrypted" else "Connected · Encrypted"
     ConnectionState.CONNECTING -> "Connecting…"
     ConnectionState.AUTHENTICATING -> "Authenticating…"
     ConnectionState.PAIRING -> "PIN Required"
@@ -353,7 +393,7 @@ internal fun BackgroundActivityTip(onSkip: () -> Unit, onReview: () -> Unit) {
 @Composable
 internal fun SetupGuide(scoped: Boolean, includeExtension: Boolean = true) {
     val context = LocalContext.current
-    val agentUrl = "https://github.com/Autonion/Autonion-Agent/releases"
+    val agentUrl = AGENT_RELEASES
     PanelTitle("Connect your first desktop")
     AppPanel {
         PanelRow(null, "Install the Desktop Agent", "Open it on your PC using the same Wi-Fi network.",
