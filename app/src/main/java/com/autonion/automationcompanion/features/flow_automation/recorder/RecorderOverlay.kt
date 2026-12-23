@@ -665,11 +665,14 @@ internal class RecorderOverlay(
                 android.util.Log.d("RecorderGuide", "Navigation matches require a choice (count=${exact.size})")
                 return
             }
-            val options = allOptions.asSequence().filter { navigation?.eligible(it) != false }.take(24).map {
-                it.copy(label = it.label.take(72), role = it.role.take(32), parent = it.parent.take(40), resource = it.resource.take(40))
-            }.toList()
+            val share = guide.canShareControls
+            val options = if (!share) allOptions else allOptions.asSequence()
+                .filter { navigation?.eligible(it) != false }.take(24).map {
+                    it.copy(label = it.label.take(72), role = it.role.take(32), parent = it.parent.take(40), resource = it.resource.take(40))
+                }.toList()
             val namedField = if (searchField) available.filter { it.isSearchBox() }.singleOrNull() else null
-            val index = exact.singleOrNull()?.id ?: if (learned == null && namedField == null) {
+            val index = exact.singleOrNull()?.id ?: if (learned == null && namedField == null &&
+                (share || (!choosingRecipient && !sending))) {
                 guide.locate(hint, options)?.takeIf { dismissedControls.isEmpty() || allOptions[it].supportsName(hint) }
             } else null
             if (navigation != null) {
@@ -677,6 +680,7 @@ internal class RecorderOverlay(
                     learned != null -> "remembered"
                     exact.isNotEmpty() -> "exact"
                     index == null -> "no match"
+                    !share -> "local match"
                     else -> "model suggestion"
                 }
                 android.util.Log.d("RecorderGuide", "Navigation step ${stepIndex + 1}/${targets.size}: $result (visible=${available.size}, shortlist=${options.size})")
@@ -2196,7 +2200,10 @@ internal class RecorderOverlay(
                 throw e
             } catch (failure: Exception) {
                 conversation?.restoreReply(value)
-                status = (failure as? RecorderReplyFailure)?.message ?: "I couldn’t interpret that reply. Retry or switch assistants."
+                status = when (failure) {
+                    is RecorderReplyFailure, is PrivateRecorderInput -> requireNotNull(failure.message)
+                    else -> "I couldn’t interpret that reply. Retry or switch assistants."
+                }
                 return@work
             }
             if (turn() != context) return@work

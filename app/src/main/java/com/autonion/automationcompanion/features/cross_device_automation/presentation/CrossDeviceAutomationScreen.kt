@@ -52,9 +52,9 @@ import com.autonion.automationcompanion.features.cross_device_automation.CrossDe
 import com.autonion.automationcompanion.features.flow_automation.data.DesktopFlowManifest
 import com.autonion.automationcompanion.features.flow_automation.data.FlowTriggerProgress
 import com.autonion.automationcompanion.features.flow_automation.data.FlowTriggerStatus
-import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.ui.components.AuroraBackground
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Close
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
@@ -100,7 +100,7 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
             tips = listOf(
                 "Install the **Desktop Agent** on your PC first",
                 "Both devices must be on the **same WiFi network**",
-                "Turn on **Sync clipboard** to share copied text."
+                "Turn on **Sync clipboard** to share copied text and images."
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Devices,
             tutorial = Tutorial.CROSS_DEVICE,
@@ -119,11 +119,9 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
     }
 
     if (showPermissionDialog) {
-        PermissionDisclosureDialog(
+        AccessibilityDisclosureDialog(
             showDialog = showPermissionDialog,
-            title = "Accessibility Service Required",
-            description = "Autonion uses the Accessibility Service for clipboard sync and executing automation actions across connected devices. Please enable it in the next screen.",
-            icon = Icons.Default.Accessibility,
+            purpose = R.string.accessibility_for_clipboard,
             onDismiss = { showPermissionDialog = false },
             onContinue = {
                 showPermissionDialog = false

@@ -344,10 +344,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 RecorderNote(activity.getString(R.string.flow_recorder_accessibility_reads_visible_labels_ids_and))
                 if (guided && messaging) RecorderNote(activity.getString(R.string.flow_recorder_the_flow_stores_your_approved_chat))
-                if (guided) {
-                    RecorderNote(if (model.endpoint.isBlank()) "The assistant searches for controls on this device."
-                        else "${model.name} at ${model.destination} may receive target names, labels, roles, positions, view and parent IDs, your words and the step type. These can include personal data. Images stay on this device.")
-                }
+                if (guided) RecorderNote(model.sharingNotice())
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         },
@@ -367,7 +364,7 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
                             val namedPackage = RecorderHints.packageFor(prompt, labels)
                             val namedApp = labels.firstOrNull { it.second == namedPackage }?.first
                             val request = try {
-                                question?.answer(answer) ?: RecorderAssistant { system, input ->
+                                question?.answer(answer) ?: RecorderAssistant({ model.mode }) { system, input ->
                                     model.reply(activity, system, input, sessionChoice = chosenModel != null)
                                 }.interpret(prompt, namedApp)
                             } catch (missing: MissingSearchQuery) {

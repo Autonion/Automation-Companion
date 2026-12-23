@@ -1,5 +1,12 @@
 package com.autonion.automationcompanion.features.system_context_automation.location
 
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -115,7 +122,24 @@ fun LocationSlotsScreen(
         )
     }
 
-    val addRule: () -> Unit = onAddClicked
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (PermissionUtils.isAccessibilityServiceEnabled(context)) onAddClicked()
+        else Toast.makeText(context, "Accessibility still not enabled", Toast.LENGTH_SHORT).show()
+    }
+    val addRule: () -> Unit = {
+        if (PermissionUtils.isAccessibilityServiceEnabled(context)) onAddClicked()
+        else showAccessibilityDisclosure = true
+    }
+    AccessibilityDisclosureDialog(
+        showDialog = showAccessibilityDisclosure,
+        purpose = R.string.accessibility_for_location,
+        onDismiss = { showAccessibilityDisclosure = false },
+        onContinue = {
+            showAccessibilityDisclosure = false
+            settings.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    )
     DetailBackground(embedded) {
         Scaffold(
             topBar = {

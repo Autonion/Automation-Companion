@@ -3,8 +3,9 @@
     <string name="flow_recorder_recording_needs_android_14_or_later">Recording needs Android 14 or later to identify protected windows. You can still build and edit flows manually.</string>
     <string name="flow_recorder_return_to_flow_builder">Return to Flow Builder</string>
     <string name="flow_recorder_record_with_assistance">Record with assistance</string>
-    <string name="flow_recorder_accessibility_notice">Autonion uses Accessibility to read visible text, labels, roles and IDs, find controls and perform taps, swipes or text entry you approve or configure. Drafts and flows can store selected details. For assisted searches, a selected server or cloud provider may receive control details containing personal data. Continue to Android settings to enable access, or cancel.</string>
+    <string name="flow_recorder_accessibility_notice">Review Accessibility access, then point to a control in a supported app.</string>
     <string name="flow_recorder_describe_your_flow">Describe your flow</string>
+    <string name="flow_recorder_prompt_example">Open YouTube and play focus music</string>
     <string name="flow_recorder_im_reading_your_request">I’m reading your request…</string>
     <string name="flow_recorder_connect_an_assistant_for_suggestions_or">Connect an assistant for suggestions or choose an app to record manually.</string>
     <string name="flow_recorder_assistant_settings">Assistant settings</string>

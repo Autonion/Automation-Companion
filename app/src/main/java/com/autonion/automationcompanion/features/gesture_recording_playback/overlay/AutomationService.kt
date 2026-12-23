@@ -181,14 +181,14 @@ class AutomationService : AccessibilityService() {
         )
         notificationManager.createNotificationChannel(channel)
 
-        val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        val intent = Intent(this, com.autonion.automationcompanion.ui.components.AccessibilityDisclosureActivity::class.java)
         val pendingIntent = android.app.PendingIntent.getActivity(
             this, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = android.app.Notification.Builder(this, channelId)
             .setContentTitle("Automation Service Disabled")
-            .setContentText("Disabled for security ($triggerPackage). Tap to re-enable.")
+            .setContentText("Disabled for security ($triggerPackage). Tap to review Accessibility access.")
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)

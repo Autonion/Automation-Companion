@@ -1,5 +1,8 @@
 package com.autonion.automationcompanion.features.system_context_automation.app_specific.ui
 
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
+
 import com.autonion.automationcompanion.features.system_context_automation.shared.SystemSlotController
 
 import android.content.Intent
@@ -241,16 +244,14 @@ fun AppSpecificSlotsScreen(
             }
         }
 
-        com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog(
+        AccessibilityDisclosureDialog(
+            purpose = R.string.accessibility_for_apps,
             showDialog = showAccessibilityDisclosure,
             onDismiss = { showAccessibilityDisclosure = false },
             onContinue = {
                 showAccessibilityDisclosure = false
                 com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils.requestAccessibilityPermission(context)
-            },
-            title = "Accessibility Service Required",
-            description = "Autonion uses the Accessibility Service API to detect when specific apps are launched in order to trigger your automations. We do not collect, store, or share any of your personal data.",
-            icon = Icons.Rounded.Accessibility
+            }
         )
     }
 }

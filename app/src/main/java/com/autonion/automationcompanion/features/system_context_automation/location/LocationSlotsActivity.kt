@@ -13,7 +13,6 @@ import androidx.activity.ComponentActivity
 import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.isAutomationAccessibilityEnabled
 import com.autonion.automationcompanion.features.system_context_automation.location.ui.SlotConfigActivity
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
@@ -25,18 +24,6 @@ internal val LOCATION_DISCLOSURE =
 
 class LocationSlotsActivity : ComponentActivity() {
     private val locationPermissions = LocationPermissionFlow(this)
-    private val accessibilitySettingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (isAutomationAccessibilityEnabled(this)) {
-                openSlotConfig()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Accessibility still not enabled",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,9 +31,7 @@ class LocationSlotsActivity : ComponentActivity() {
         setEdgeToEdgeContent {
             AppTheme {
                 LocationSlotsScreen(
-                    onAddClicked = {
-                        onAddSlotClicked()
-                    },
+                    onAddClicked = { openSlotConfig() },
                     onEditSlot = { slotId ->
                         startActivity(
                             Intent(this, SlotConfigActivity::class.java)
@@ -59,21 +44,6 @@ class LocationSlotsActivity : ComponentActivity() {
                 )
             }
         }
-    }
-
-    private fun onAddSlotClicked() {
-        if (!isAutomationAccessibilityEnabled(this)) {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Use Accessibility for automation?")
-                .setMessage(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Continue") { _, _ ->
-                    accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }.show()
-            return
-        }
-
-        openSlotConfig()
     }
 
     private fun openSlotConfig() {

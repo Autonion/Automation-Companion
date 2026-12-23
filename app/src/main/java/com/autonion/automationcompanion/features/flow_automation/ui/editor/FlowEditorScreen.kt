@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.activity.compose.BackHandler
@@ -61,6 +60,8 @@ import com.autonion.automationcompanion.features.flow_automation.ui.editor.canva
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.EdgeConditionOverlay
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.NodeConfigPanel
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.NodePalette
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import kotlinx.coroutines.delay
 
@@ -384,7 +385,8 @@ fun FlowEditorScreen(
                             Text(graph.name.ifBlank { "Untitled Flow" }, fontWeight = FontWeight.Bold, color = panels.ink,
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 fontSize = if (tight) 14.sp else 17.sp)
-                            Text("${graph.nodes.size} nodes", fontSize = 12.sp, lineHeight = 16.sp, color = panels.sub)
+                            Text(if (graph.nodes.size == 1) "1 node" else "${graph.nodes.size} nodes",
+                                fontSize = 12.sp, lineHeight = 16.sp, color = panels.sub)
                         }
                         IconButton({ viewModel.undo() }, enabled = state.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
                         IconButton({ viewModel.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
@@ -544,11 +546,9 @@ fun FlowEditorScreen(
             }
         }
     }
-    PermissionDisclosureDialog(
+    AccessibilityDisclosureDialog(
         showDialog = showAccessibilityDisclosure,
-        title = "Accessibility Service Required",
-        description = context.getString(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice),
-        icon = Icons.Default.Accessibility,
+        purpose = R.string.accessibility_for_flows,
         onDismiss = { showAccessibilityDisclosure = false },
         onContinue = {
             showAccessibilityDisclosure = false

@@ -13,6 +13,8 @@ import androidx.core.location.LocationManagerCompat
 import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
 import android.os.Bundle
 import android.widget.Toast
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -143,10 +145,19 @@ fun WiFiSlotsScreen(
         )
     }
 
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+    AccessibilityDisclosureDialog(
+        showDialog = showAccessibilityDisclosure,
+        purpose = R.string.accessibility_for_wifi,
+        onDismiss = { showAccessibilityDisclosure = false },
+        onContinue = {
+            showAccessibilityDisclosure = false
+            PermissionUtils.requestAccessibilityPermission(context)
+        }
+    )
     val addRule: () -> Unit = {
         if (!PermissionUtils.isAccessibilityServiceEnabled(context)) {
-            Toast.makeText(context, "Accessibility Service required for automation actions", Toast.LENGTH_LONG).show()
-            PermissionUtils.requestAccessibilityPermission(context)
+            showAccessibilityDisclosure = true
         } else {
             onAddClicked()
         }
@@ -232,8 +243,7 @@ fun WiFiSlotsScreen(
                                     onToggleEnabled = { enabled ->
                                         if (enabled) {
                                             if (!PermissionUtils.isAccessibilityServiceEnabled(context)) {
-                                                Toast.makeText(context, "Accessibility Service required", Toast.LENGTH_LONG).show()
-                                                PermissionUtils.requestAccessibilityPermission(context)
+                                                showAccessibilityDisclosure = true
                                                 return@WiFiSlotCard
                                             }
                                             if (slot.wifiRule()?.needsNetworkName == true && !PermissionUtils.isLocationPermissionGranted(context)) {

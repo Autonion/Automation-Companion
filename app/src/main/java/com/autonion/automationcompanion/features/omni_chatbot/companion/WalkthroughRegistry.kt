@@ -200,7 +200,7 @@ object WalkthroughRegistry {
                     stepType = StepType.NAVIGATE
                 ),
                 WalkthroughStep(
-                    instruction = "Describe a task and choose Ask assistant, or tap Show me on screen without a prompt. A remote assistant may receive your words and visible control details. Check the destination before continuing.",
+                    instruction = "Describe a task and choose Ask assistant, or tap Show me on screen without a prompt. Cloud assistants can receive what you type. Ollama can also receive visible control details. Check the destination before continuing.",
                     stepType = StepType.ACTION
                 ),
                 WalkthroughStep(

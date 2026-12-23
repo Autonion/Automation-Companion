@@ -23,7 +23,8 @@ import kotlinx.coroutines.launch
 import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccessibilityNew
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import androidx.compose.material.icons.rounded.Layers
 import android.content.Intent as AndroidIntent
 
@@ -184,8 +185,8 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     }
 
     if (showAccessibilityDisclosure) {
-        com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog(
-            showDialog = showAccessibilityDisclosure,
+        AccessibilityDisclosureDialog(
+            purpose = R.string.accessibility_for_gestures,
             onDismiss = { 
                 showAccessibilityDisclosure = false 
                 pendingPresetName = null
@@ -193,10 +194,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
             onContinue = {
                 showAccessibilityDisclosure = false
                 permissionHelper.requestAccessibilityPermission()
-            },
-            title = "Accessibility Service Required",
-            description = "Autonion uses the Accessibility Service to simulate touch gestures and clicks during playback, and to record your inputs. We do not use this to collect personal data or observe your typing.",
-            icon = Icons.Rounded.AccessibilityNew
+            }
         )
     }
 }

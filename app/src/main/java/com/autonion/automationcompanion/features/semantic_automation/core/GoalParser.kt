@@ -57,7 +57,7 @@ class GoalParser(private val context: Context) {
             - Do NOT invent or guess app names. If you don't recognize an app, set app_name=null and confidence low.
 
             RESPOND WITH ONLY A JSON OBJECT. Example:
-            {"task":"play","app_name":null,"domain":null,"search_query":"one piece intro","confidence":0.8}
+            {"task":"play","app_name":null,"domain":null,"search_query":"focus music","confidence":0.8}
         """.trimIndent()
 
         /**

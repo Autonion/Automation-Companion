@@ -18,10 +18,11 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.over
 import com.autonion.automationcompanion.features.visual_trigger.service.CaptureOverlayService
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionExecutionService
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Screenshot
 import com.autonion.automationcompanion.core.tutorials.Tutorial
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
@@ -139,11 +140,9 @@ fun VisualTriggerRoute(
         showMediaProjectionDisclosure = true
     }
 
-    PermissionDisclosureDialog(
+    AccessibilityDisclosureDialog(
         showDialog = showAccessibilityDisclosure,
-        title = "Accessibility Service Required",
-        description = "Autonion needs Accessibility Service to automate screen interactions and taps for Visual Triggers. Please enable it in the next screen.",
-        icon = Icons.Default.Accessibility,
+        purpose = R.string.accessibility_for_visual,
         onDismiss = { showAccessibilityDisclosure = false },
         onContinue = {
             showAccessibilityDisclosure = false

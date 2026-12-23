@@ -90,9 +90,14 @@ internal class GuidedPlanReview(
         }
         if (!prerequisite && action == GuideAction.TAP && chosen == null && controls.isNotEmpty()) {
             val ranked = available.sortedByDescending { RecorderHints.score(step.value, it.selector) }
-            val options = ranked.take(24).mapIndexed { i, c -> ControlOption(i, c.selector.title.take(72),
-                c.selector.role.substringAfterLast('.'), position(c.bounds), c.selector.parentId.orEmpty().takeLast(40),
-                c.selector.resourceId.orEmpty().takeLast(40)) }
+            val share = assistant.canShareControls
+            val options = (if (share) ranked.take(24) else ranked).mapIndexed { i, c ->
+                val s = c.selector
+                ControlOption(i, if (share) s.title.take(72) else s.title,
+                    s.role.substringAfterLast('.'), position(c.bounds),
+                    if (share) s.parentId.orEmpty().takeLast(40) else s.parentId.orEmpty().substringAfterLast('/'),
+                    if (share) s.resourceId.orEmpty().takeLast(40) else s.resourceId.orEmpty().substringAfterLast('/'))
+            }
             val exact = NavigationControls(step.value).exact(options)
             val hit = if (exact.isNotEmpty()) exact.singleOrNull()?.id else assistant.locate(step.value, options)
                 ?.takeIf { options[it].supportsName(step.value) }

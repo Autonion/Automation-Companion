@@ -31,7 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
-import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.ui.components.*
 import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
@@ -225,11 +226,9 @@ fun FlowListScreen(
                 }
             }
         }
-        PermissionDisclosureDialog(
+        AccessibilityDisclosureDialog(
             showDialog = showAccessibilityDisclosure,
-            title = "Accessibility Service Required",
-            description = context.getString(com.autonion.automationcompanion.R.string.flow_recorder_accessibility_notice),
-            icon = Icons.Default.Accessibility,
+            purpose = R.string.accessibility_for_flows,
             onDismiss = { showAccessibilityDisclosure = false },
             onContinue = {
                 showAccessibilityDisclosure = false

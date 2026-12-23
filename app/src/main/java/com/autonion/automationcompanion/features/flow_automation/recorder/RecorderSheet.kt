@@ -246,7 +246,7 @@ internal fun RecorderPrompt(value: String, enabled: Boolean, model: RecorderMode
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = ink),
             decorationBox = { inner ->
                 Box {
-                    if (value.isEmpty()) Text("Open YouTube and search for One Piece", color = muted)
+                    if (value.isEmpty()) Text(stringResource(R.string.flow_recorder_prompt_example), color = muted)
                     inner()
                 }
             }
@@ -305,9 +305,7 @@ internal fun RecorderModels(current: RecorderModel?, options: List<RecorderModel
         TextButton(onClick = cancel) { Text("Cancel") }
     } else {
         Text("Switch to ${next.displayName}?", style = MaterialTheme.typography.titleLarge)
-        RecorderPrivacy(if (next.endpoint.isBlank()) "Future requests will run on this device."
-            else "Future requests may send your words, current step, visible labels, roles, positions and IDs to " +
-                "${next.destination}. These may contain personal data. Images and chat history stay on this device.")
+        RecorderPrivacy(next.sharingNotice())
         RecorderAction("Use for this recording", true) { select(next) }
         TextButton(onClick = { selected = null }) { Text("Keep current assistant") }
     }

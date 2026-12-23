@@ -10,7 +10,8 @@ internal class RecorderSession(
     var model = initial
         private set
     private var explicitlyChosen = false
-    val assistant = RecorderAssistant { system, input -> send(model, explicitlyChosen, system, input) }
+    // The same assistant survives a mid-recording switch. Recheck the destination for each request.
+    val assistant = RecorderAssistant({ model.mode }) { system, input -> send(model, explicitlyChosen, system, input) }
 
     fun confirmSwitch(next: RecorderModel, configured: RecorderModel?): Boolean {
         if (configured != next) return false

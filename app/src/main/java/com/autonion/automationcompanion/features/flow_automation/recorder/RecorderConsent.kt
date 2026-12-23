@@ -14,6 +14,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.autonion.automationcompanion.AccessibilityRouter
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
+
+internal fun RecorderModel.sharingNotice(): String = when (mode) {
+    InferenceMode.LOCAL_SLM -> "Your requests and screen matching stay on this device."
+    InferenceMode.SERVER_LLM -> "For this recording, $name at $destination can receive your instructions, corrections, conditions, " +
+        "current step and candidate control labels, roles, positions and IDs to suggest steps and matches. " +
+        "These can include personal text. Images stay on the phone."
+    InferenceMode.CLOUD_API -> "For this recording, $name at $destination can receive what you type, the step type and recording progress " +
+        "to suggest steps and interpret replies. Your phone matches controls. Screen labels, control IDs and images stay on your phone. " +
+        "Leave personal details and private messages out of requests."
+}
 
 /** One setup sheet only. Never persist an action, a consent decision or the selected host. */
 internal class RecorderConsent {
@@ -59,32 +72,25 @@ internal class RecorderConsent {
 internal fun RecorderConsentDialog(consent: RecorderConsent, connected: Boolean) {
     val activity = LocalActivity.current ?: return
     val request = consent.pending ?: return
-    val remote = request.remote
-    val access = request.accessibility
-    val message = if (access) {
-        "Autonion uses Android Accessibility to find controls in other apps. It reads visible text, labels, positions, roles and IDs. " +
-            "It can tap, swipe and enter text when you approve an action or run a saved flow. Drafts and flows can store selected details. " +
-            "If you use a remote assistant, it can receive control details containing personal information. " +
-            "You can turn off access in Android Settings."
-    } else {
-        val destination = requireNotNull(remote)
-        val host = destination.destination
-        "For this recording, ${destination.name} at $host can receive your instructions, corrections, conditions, " +
-            "current step and candidate control labels, roles, positions and IDs to suggest steps and matches. " +
-            "These can include personal text. Images stay on the phone. You can cancel and record manually."
+    val approve = {
+        consent.allow(request) { activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
     }
+    if (request.accessibility) {
+        AccessibilityDisclosureDialog(
+            purpose = R.string.accessibility_for_recording,
+            alreadyConnected = connected,
+            onDismiss = consent::decline,
+            onContinue = approve
+        )
+        return
+    }
+    val message = requireNotNull(request.remote).sharingNotice() + " You can cancel and record manually."
     AlertDialog(
         onDismissRequest = consent::decline,
-        title = { Text(if (access) "Allow Accessibility for recording?" else "Share with this assistant?") },
+        title = { Text("Share with this assistant?") },
         text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            TextButton(onClick = {
-                consent.allow(request) { activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-            }) { Text(when {
-                !access -> "Allow for this recording"
-                !connected -> "Continue to Settings"
-                else -> "Allow and continue"
-            }) }
+            TextButton(onClick = approve) { Text("Allow for this recording") }
         },
         dismissButton = { TextButton(onClick = consent::decline) { Text("Cancel") } }
     )

@@ -1,10 +1,7 @@
 package com.autonion.automationcompanion.features.system_context_automation
 
 import android.content.Intent
-import android.provider.Settings
 import androidx.activity.compose.LocalActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -31,14 +28,12 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.MainActivity
-import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.features.system_context_automation.app_specific.ui.*
 import com.autonion.automationcompanion.features.system_context_automation.battery.ui.*
 import com.autonion.automationcompanion.features.system_context_automation.location.*
 import com.autonion.automationcompanion.features.system_context_automation.location.data.db.AppDatabase
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.isAutomationAccessibilityEnabled
 import com.autonion.automationcompanion.features.system_context_automation.location.ui.SlotConfigActivity
 import com.autonion.automationcompanion.features.system_context_automation.timeofday.ui.*
 import com.autonion.automationcompanion.features.system_context_automation.wifi.ui.*
@@ -250,23 +245,10 @@ private fun RulePane(trigger: Trigger, back: () -> Unit) {
         Trigger.App -> AppSpecificSlotsScreen(back, { edit() }, { edit(it) }, embedded = true)
         Trigger.Power -> BatterySlotsScreen(back, { edit() }, { edit(it) }, embedded = true)
         Trigger.Clock -> TimeOfDaySlotsScreen(back, { edit() }, { edit(it) }, embedded = true)
-        Trigger.Place -> {
-            val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                if (isAutomationAccessibilityEnabled(activity)) edit()
-            }
-            LocationSlotsScreen(onAddClicked = {
-                if (isAutomationAccessibilityEnabled(activity)) edit()
-                else android.app.AlertDialog.Builder(activity)
-                    .setTitle("Use Accessibility for automation?")
-                    .setMessage(R.string.flow_recorder_accessibility_notice)
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Continue") { _, _ ->
-                        settings.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }.show()
-            }, onEditSlot = { edit(it) }, onRequestLocationPermission = { grant ->
+        Trigger.Place -> LocationSlotsScreen(onAddClicked = { edit() }, onEditSlot = { edit(it) },
+            onRequestLocationPermission = { grant ->
                 activity.locationPermissions.request(showDisclosure = false, onGranted = grant)
             }, onBack = back, embedded = true)
-        }
     }
 }
 

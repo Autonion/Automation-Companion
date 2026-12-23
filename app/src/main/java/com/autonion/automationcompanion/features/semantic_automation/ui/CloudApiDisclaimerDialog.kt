@@ -108,8 +108,7 @@ fun CloudApiDisclaimerDialog(
                     modifier = Modifier.padding(start = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    BulletPoint("Flow Builder requests, clarifications, step details and conditions")
-                    BulletPoint("Target names and visible control labels, roles, positions and IDs from Accessibility during assisted searches")
+                    BulletPoint("Flow Builder requests, replies, conditions, step type and recording progress")
                     BulletPoint("Omni-Chat messages, recent conversation context and relevant help excerpts")
                     BulletPoint("Your API key for authentication when testing or using the endpoint")
                 }
@@ -121,8 +120,8 @@ fun CloudApiDisclaimerDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     BulletPoint("Check the provider, HTTPS address, retention policy and fees.")
-                    BulletPoint("Flow Builder processes images locally. Drafts and saved flows can contain text and images.")
-                    BulletPoint("Keep credentials and private messages out of prompts and recording targets.")
+                    BulletPoint("With Cloud API, Flow Builder matches controls and images on your phone. Drafts and saved flows can contain text and images.")
+                    BulletPoint("Leave credentials, contact details and private messages out of prompts and replies.")
                 }
 
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
