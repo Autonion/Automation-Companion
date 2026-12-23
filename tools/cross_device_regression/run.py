@@ -16,6 +16,7 @@ stubs = {
 import java.util.concurrent.ConcurrentHashMap
 class Context {
  companion object { const val MODE_PRIVATE = 0; const val NSD_SERVICE="nsd"; const val CONNECTIVITY_SERVICE="connectivity" }
+ val mainExecutor = java.util.concurrent.Executor { it.run() }
  val nsd = android.net.nsd.NsdManager()
  val connectivity = android.net.ConnectivityManager()
  fun getSystemService(name: String): Any = if (name == NSD_SERVICE) nsd else connectivity
@@ -25,7 +26,7 @@ class Context {
  fun getSharedPreferences(name: String, mode: Int) = stores.computeIfAbsent(name) { SharedPreferences() }
 }
 class PackageManager { fun getPackageInfo(name: String, flags: Int) = PackageInfo() }
-class PackageInfo { val versionName: String? = "1.1.3" }
+class PackageInfo { val versionName: String? = "1.2.0" }
 class SharedPreferences {
  private val values = ConcurrentHashMap<String, Any>()
  fun getString(key: String, default: String?) = values[key] as? String ?: default
@@ -35,7 +36,10 @@ class SharedPreferences {
   private val writes = mutableMapOf<String, Any>()
   fun putString(key: String, value: String) = apply { writes[key] = value }
   fun putStringSet(key: String, value: Set<String>) = apply { writes[key] = value.toSet() }
-  fun apply() { values.putAll(writes) }
+  private val removed = mutableSetOf<String>()
+  fun remove(key: String) = apply { removed.add(key) }
+  fun commit(): Boolean { apply(); return true }
+  fun apply() { removed.forEach { values.remove(it) }; values.putAll(writes) }
  }
 }
 ''',
@@ -55,7 +59,7 @@ object Build { const val MANUFACTURER="Google"; const val MODEL="Pixel 8"; objec
 class Network
 object NetworkCapabilities { const val TRANSPORT_WIFI=1; const val TRANSPORT_ETHERNET=3 }
 class NetworkRequest { class Builder { fun addTransportType(type: Int)=this; fun build()=NetworkRequest() } }
-class ConnectivityManager {
+class ConnectivityManager {\n fun getNetworkCapabilities(network: Network) = NetworkCapabilities
  open class NetworkCallback { open fun onAvailable(network: Network) {}; open fun onLost(network: Network) {} }
  @Volatile var callback: NetworkCallback?=null
  fun registerNetworkCallback(request: NetworkRequest, listener: NetworkCallback) { callback=listener }
@@ -65,7 +69,7 @@ class ConnectivityManager {
 'Nsd.kt': '''package android.net.nsd
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
-class NsdServiceInfo {
+class NsdServiceInfo {\n val network: android.net.Network? = null
  var serviceName="Desktop"; var serviceType="_myautomation._tcp"; var port=4545
  var host: InetAddress?=InetAddress.getByName("192.0.2.1")
  var hostAddresses=listOf(host!!)
@@ -119,17 +123,51 @@ enum class LogCategory { CROSS_DEVICE_SYNC }
 import com.autonion.automationcompanion.features.cross_device_automation.networking.NetworkingManager
 class CrossDeviceAutomationManager(val networkingManager: NetworkingManager)
 ''',
+'Scoped.kt': '''package com.autonion.automationcompanion.features.cross_device_automation.host_management
+import android.net.Network
+import android.net.nsd.*
+class ScopedDesktopDiscovery(nsd:NsdManager, type:String, executor:java.util.concurrent.Executor,
+    scope:kotlinx.coroutines.CoroutineScope, publish:suspend (NsdServiceInfo,Boolean)->Boolean,
+    lost:suspend (String,Network?)->Unit, unadvertised:suspend (String,Network)->Unit, message:(String)->Unit) {
+ fun start() {}; fun refresh() {}; fun stop() {}; fun choose() {}
+}
+''',
+'Transport.kt': '''package com.autonion.automationcompanion.features.cross_device_automation.networking
+import com.autonion.automationcompanion.features.cross_device_automation.domain.Device
+import android.content.Context
+import okhttp3.OkHttpClient
+
+// Socket lifecycle tests only. Android instrumentation verifies real pinning and scoped networking.
+object AgentTransport {
+ lateinit var factory: OkHttpClient
+ var target: Device? = null
+ fun valid(pin: String?) = pin?.matches(Regex("[0-9a-f]{64}")) == true
+ fun host(pin: String) = pin.take(48) + ".autonion.invalid"
+ fun client(device: Device): OkHttpClient { check(valid(device.tlsFingerprint)); target = device; return factory }
+ fun clear() {}
+ fun update(device: Device, token: String?, allowed: () -> Boolean = { false }) {}
+}
+object DesktopLan {
+ const val SERVICE_TYPE = "_myautomation._tcp"
+ fun scoped(context: Context) = false
+ fun canConnect(context: Context, device: Device) = true
+ fun canUseAddress(context: Context) = true
+ fun validAddress(address: String) = address.isNotBlank()
+ fun canUseAgentSession(context: Context, device: Device) = true
+}
+fun Device.canKeepSocketFrom(other: Device) = false
+''',
 'Socket.kt': '''package okhttp3
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 class HttpUrl(val text: String) {
  class Builder {
   private var host=""; private var port=80; private var path=""
-  fun scheme(value: String) = this
+  fun scheme(value: String) = apply { require(value == "https") }
   fun host(value: String) = apply { require(value.isNotBlank()); host=value }
   fun port(value: Int) = apply { require(value in 1..65535); port=value }
   fun addPathSegment(value: String) = apply { path=value }
-  fun build() = HttpUrl("http://$host:$port/$path")
+  fun build() = HttpUrl("https://$host:$port/$path")
  }
 }
 class Request(val url: HttpUrl) {
@@ -181,12 +219,13 @@ def jar(group, name, version):
     return next((cache/group/name/version).glob(f'*/{name}-{version}.jar'))
 deps=[jar('org.jetbrains.kotlin','kotlin-stdlib','2.2.20'),
       jar('org.jetbrains.kotlinx','kotlinx-coroutines-core-jvm','1.9.0'),
-      jar('com.google.code.gson','gson','2.13.2'),jar('org.jetbrains','annotations','23.0.0')]
+      jar('com.google.code.gson','gson','2.14.0'),jar('org.jetbrains','annotations','23.0.0')]
 compiler=deps+[jar('org.jetbrains.kotlin','kotlin-compiler-embeddable','2.2.20'),
                jar('org.jetbrains.kotlin','kotlin-script-runtime','2.2.20'),
                jar('org.jetbrains.kotlin','kotlin-reflect','2.2.10')]
 sources=[BASE/'cross_device_automation'/p for p in (
     'networking/NetworkingManager.kt','host_management/HostManager.kt','domain/Device.kt','domain/DeviceRepository.kt',
+    'engine/RemoteGestures.kt',
     'data/InMemoryDeviceRepository.kt','data/DeviceAuthManager.kt','domain/Event.kt',
     'domain/PromptResponse.kt','event_pipeline/EventReceiver.kt')]
 sources += [BASE/'flow_automation/data/DesktopFlowManager.kt',BASE/'flow_automation/data/DesktopFlowProtocol.kt',Path(__file__).with_name('Regression.kt')]
