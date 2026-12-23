@@ -21,7 +21,7 @@ import com.autonion.automationcompanion.features.system_context_automation.share
 internal val LOCATION_DISCLOSURE =
     "Autonion collects precise location data to run actions inside a chosen area during its schedule and to match Wi-Fi networks by name, " +
     "even when the app is closed or not in use. Only rules you enable use this access. Rules for any Wi-Fi network work without location.\n\n" +
-    "Opening the optional web map sends the radius and any coordinates in the form to the map website. You can also enter coordinates manually."
+    "You can enter coordinates manually or choose a place on a web map. Autonion opens the map without sending your coordinates or radius."
 
 class LocationSlotsActivity : ComponentActivity() {
     private val locationPermissions = LocationPermissionFlow(this)

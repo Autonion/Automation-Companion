@@ -1,6 +1,8 @@
 package com.autonion.automationcompanion
 
 import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.intent.IntentStubberRegistry
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
 import com.autonion.automationcompanion.automation.actions.ui.SmsActionConfig
 import com.autonion.automationcompanion.automation.actions.ui.pickPhoneIntent
@@ -29,6 +32,7 @@ import com.autonion.automationcompanion.features.system_context_automation.wifi.
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class PhaseADeviceTest {
@@ -55,17 +59,48 @@ class PhaseADeviceTest {
         assertTrue(readPickedNumbers(app.contentResolver, Uri.parse("file:///invalid")).isEmpty())
     }
 
-    @Test fun mapOnlyReceivesTheReviewedValues() {
-        val empty = LocationSelection.mapUri("", "", 200)
-        assertEquals("https", empty.scheme)
-        assertEquals("geo-radius-picker.vercel.app", empty.host)
-        assertEquals(setOf("radius"), empty.queryParameterNames)
-        assertEquals(setOf("radius"), LocationSelection.mapUri("12", "", 200).queryParameterNames)
-        val manual = LocationSelection.mapUri("12.345", "-67.89", 150)
-        assertEquals(setOf("lat", "lng", "radius"), manual.queryParameterNames)
-        assertEquals("12.345", manual.getQueryParameter("lat"))
-        assertEquals("-67.89", manual.getQueryParameter("lng"))
-        assertEquals("150", manual.getQueryParameter("radius"))
+    @Test fun populatedEditorOpensBareMapAndAcceptsNewSelection() {
+        ActivityScenario.launch(SlotConfigActivity::class.java).use { scenario ->
+            node("Pick from Map")
+            enter(nodes().first { it.isEditable }, "12.345")
+            enter(nodes().filter { it.isEditable }[1], "-67.89")
+            val opened = AtomicReference<Intent>()
+            IntentStubberRegistry.load { intent ->
+                opened.set(Intent(intent))
+                Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+            try {
+                click("Pick from Map")
+                node(LocationSelection.MAP_HOST)
+                assertNull(opened.get())
+                click("Open map")
+                waitUntil { opened.get() != null }
+                val request = opened.get()
+                assertEquals(Intent.ACTION_VIEW, request.action)
+                assertEquals("https://geo-radius-picker.vercel.app/", request.dataString)
+                assertTrue(request.extras?.isEmpty != false)
+                assertNull(request.clipData)
+            } finally {
+                IntentStubberRegistry.reset()
+            }
+            node("12.345")
+            node("-67.89")
+            fun returnSelection(values: String) = scenario.onActivity {
+                inst.callActivityOnNewIntent(it, Intent(Intent.ACTION_VIEW, Uri.parse("myapp://location-picker?$values")))
+            }
+            returnSelection("lat=-4.5&lng=88.125&radius=475")
+            node("-4.5")
+            node("88.125")
+            returnSelection("lat=91&lng=12&radius=900")
+            scenario.recreate()
+            node("-4.5")
+            node("88.125")
+            scenario.onActivity {
+                val draft = Bundle()
+                inst.callActivityOnSaveInstanceState(it, draft)
+                assertEquals(475, draft.getInt("radius"))
+            }
+        }
     }
 
     @Test fun manualPositionSurvivesRecreationAndMapCancellation() {
@@ -81,9 +116,12 @@ class PhaseADeviceTest {
             node("-67.89")
             click("Pick from Map")
             node(LocationSelection.MAP_HOST)
-            node("latitude, longitude and radius")
+            node("without sending your coordinates or radius")
+            node("asks your browser for your location")
+            node("Search Address")
             click("Cancel")
             node("12.345")
+            node("-67.89")
         }
     }
 

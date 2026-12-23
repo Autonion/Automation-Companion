@@ -574,16 +574,17 @@ class SlotConfigActivity : AppCompatActivity() {
 
     private fun openMapPickerWebsite() {
         cancelPosition()
-        val target = LocationSelection.mapUri(lat, lng, radius)
-        val fields = if (LocationSelection.valid(lat, lng)) "the entered latitude, longitude and radius"
-            else "the radius only, since the coordinates are empty or invalid"
         android.app.AlertDialog.Builder(this)
             .setTitle("Open the external map?")
-            .setMessage("Your browser will open ${LocationSelection.MAP_HOST} and share $fields in the URL. You can also enter coordinates manually.")
+            .setMessage(
+                "Autonion opens ${LocationSelection.MAP_HOST} without sending your coordinates or radius.\n\n" +
+                    "The site loads OpenStreetMap tiles and asks your browser for your location. You can decline and move the pin yourself. " +
+                    "Search Address sends the address to Google Gemini. You can also enter coordinates in Autonion."
+            )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Open map") { _, _ ->
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, target))
+                    startActivity(Intent(Intent.ACTION_VIEW, LocationSelection.mapUri()))
                 } catch (_: android.content.ActivityNotFoundException) {
                     Toast.makeText(this, "No browser available. Enter coordinates manually.", Toast.LENGTH_LONG).show()
                 }
