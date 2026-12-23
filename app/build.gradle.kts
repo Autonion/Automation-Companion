@@ -68,6 +68,10 @@ android {
     if (lanPreviewEnabled) {
         testBuildType = "lanPreview"
         sourceSets.getByName("lanPreview").kotlin.directories.add("src/debug/java")
+        // Compare visibility against the same preview installation and saved rules.
+        if (providers.gradleProperty("autonionScopedPicker").orNull == "true") {
+            sourceSets.getByName("lanPreview").manifest.srcFile("src/lanPreview/ScopedPickerManifest.xml")
+        }
     }
 
     // Use Java 17 for Compose
