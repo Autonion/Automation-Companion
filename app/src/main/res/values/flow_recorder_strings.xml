@@ -1,6 +1,6 @@
 <resources>
     <string name="flow_recorder_recording_unavailable">Recording unavailable</string>
-    <string name="flow_recorder_recording_needs_android_14_or_later">Recording needs Android 14 or later to identify protected windows. You can still build and edit flows manually.</string>
+    <string name="flow_recorder_recording_needs_android_11_or_later">Record with assistance needs Android 11 or later. You can still build and edit flows manually.</string>
     <string name="flow_recorder_return_to_flow_builder">Return to Flow Builder</string>
     <string name="flow_recorder_record_with_assistance">Record with assistance</string>
     <string name="flow_recorder_accessibility_notice">Review Accessibility access, then point to a control in a supported app.</string>

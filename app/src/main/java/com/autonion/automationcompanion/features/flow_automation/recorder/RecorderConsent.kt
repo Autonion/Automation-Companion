@@ -20,7 +20,10 @@ import com.autonion.automationcompanion.features.semantic_automation.core.Semant
 
 internal fun RecorderModel.sharingNotice(): String = when (mode) {
     InferenceMode.LOCAL_SLM -> "Your requests and screen matching stay on this device."
-    InferenceMode.SERVER_LLM -> "For this recording, $name at $destination can receive your instructions, corrections, conditions, " +
+    InferenceMode.SERVER_LLM -> if (AssistedRecording.displayCapture)
+        "For this recording, $name at $destination can receive your instructions, replies, conditions and step progress. " +
+            "Your phone matches controls. Screen labels and images stay on your phone."
+    else "For this recording, $name at $destination can receive your instructions, corrections, conditions, " +
         "current step and candidate control labels, roles, positions and IDs to suggest steps and matches. " +
         "These can include personal text. Images stay on the phone."
     InferenceMode.CLOUD_API -> "For this recording, $name at $destination can receive what you type, the step type and recording progress " +
@@ -77,7 +80,8 @@ internal fun RecorderConsentDialog(consent: RecorderConsent, connected: Boolean)
     }
     if (request.accessibility) {
         AccessibilityDisclosureDialog(
-            purpose = R.string.accessibility_for_recording,
+            purpose = if (AssistedRecording.displayCapture) R.string.accessibility_for_recording_display
+                else R.string.accessibility_for_recording,
             alreadyConnected = connected,
             onDismiss = consent::decline,
             onContinue = approve

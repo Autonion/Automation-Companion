@@ -38,14 +38,14 @@ internal object RecordedEditor {
         // Native text navigation identifies actual text even when the literal message is "Message".
         if (reported == message.text && field.node.movementGranularities and
             AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER != 0) return MessageDraft.APPROVED
-        if (Build.VERSION.SDK_INT < 34 || !field.node.isFocused) return unavailable("no focused editor")
+        if (!field.node.isFocused) return unavailable("no focused editor")
         return inputSession.withLock {
-            val state = inspectFocused(scan, message, field)
+            val state = if (Build.VERSION.SDK_INT >= 33) inspectFocused(scan, message, field) else MessageDraft.UNAVAILABLE
             if (state == MessageDraft.UNAVAILABLE) checkEditorLength(scan, message, field) else state
         }
     }
 
-    @androidx.annotation.RequiresApi(34)
+    @androidx.annotation.RequiresApi(33)
     private suspend fun inspectFocused(scan: RecorderSnapshot, message: RecordedMessage, field: RecorderControl): MessageDraft {
         val service = AccessibilityRouter.getService() ?: return unavailable("service disconnected")
         val pkg = message.field.packageName

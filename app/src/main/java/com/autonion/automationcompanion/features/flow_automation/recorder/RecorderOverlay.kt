@@ -1334,7 +1334,7 @@ internal class RecorderOverlay(
         val field = intent?.action in setOf(ShownAction.PASTE, ShownAction.TYPE)
         // A reply can arrive while the app is still replacing its application window.
         // Wait before discovering a new target. Never rebind an existing approval here.
-        if (previous == null && words != null) RecorderWindow.awaitForeground(current)
+        if (previous == null && (words != null || AssistedRecording.displayCapture)) RecorderWindow.awaitForeground(current)
         val scan = RecorderWindow.scan(current, readText = read)
         status = ""
         screen.test = null
@@ -1356,6 +1356,9 @@ internal class RecorderOverlay(
             status = "I can’t tell which one you mean. Point to it on screen."
             return
         }
+        // Older Android reports the picker's full-screen window briefly after the
+        // touch ends. Wait for dismissal before comparing the same underlying app.
+        if (point != null && AssistedRecording.displayCapture) delay(180)
         val fresh = RecorderWindow.reviewedScan(current, scan.stamp)
         if (point != null) {
             val now = fresh.shownControl(point, "", screen.orbY, field)
@@ -2403,7 +2406,7 @@ internal class RecorderOverlay(
         val metrics = wm.currentWindowMetrics
         area.set(metrics.bounds)
         val bars = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        area.inset(bars.left, bars.top, bars.right, bars.bottom)
+        area.set(area.left + bars.left, area.top + bars.top, area.right - bars.right, area.bottom - bars.bottom)
         val ime = maxOf(reservedImeHeight, dock.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0,
             metrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom)
         area.bottom = minOf(area.bottom, metrics.bounds.bottom - ime)

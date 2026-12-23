@@ -1,7 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.recorder
 
 import com.autonion.automationcompanion.R
-import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -103,16 +102,15 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     var confirmed by remember(prompt, pkg, targets, steps, reviewed, editProposal) { mutableStateOf(false) }
     val connected by AccessibilityRouter.isConnected.collectAsState()
     val name = apps.firstOrNull { it.packageName == pkg }?.appName ?: pkg
-    val available = Build.VERSION.SDK_INT >= 34
     val openModelSetup = rememberModelSetupLauncher {
         modelRevision++
         reviewed = false
         manual = replaceId != null
         error = ""
     }
-    if (!available) {
+    if (!AssistedRecording.supported) {
         AlertDialog(onDismissRequest = dismiss, title = { Text(activity.getString(R.string.flow_recorder_recording_unavailable)) },
-            text = { Text(activity.getString(R.string.flow_recorder_recording_needs_android_14_or_later)) },
+            text = { Text(activity.getString(R.string.flow_recorder_recording_needs_android_11_or_later)) },
             confirmButton = { TextButton(onClick = dismiss) { Text(activity.getString(R.string.flow_recorder_return_to_flow_builder)) } })
         return
     }

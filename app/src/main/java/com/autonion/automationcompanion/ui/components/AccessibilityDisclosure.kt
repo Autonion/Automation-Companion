@@ -60,7 +60,8 @@ internal fun AccessibilityDisclosureDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        stringResource(if (purpose == R.string.accessibility_for_recording)
+                        stringResource(if (purpose == R.string.accessibility_for_recording ||
+                            purpose == R.string.accessibility_for_recording_display)
                             R.string.accessibility_recording_title else R.string.accessibility_title),
                         Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge
                     )

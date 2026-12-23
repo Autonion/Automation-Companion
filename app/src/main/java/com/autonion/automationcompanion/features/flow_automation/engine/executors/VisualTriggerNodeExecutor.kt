@@ -6,6 +6,7 @@ import com.autonion.automationcompanion.features.flow_automation.engine.playback
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindowChanged
 import com.autonion.automationcompanion.features.flow_automation.recorder.WindowStamp
@@ -191,7 +192,14 @@ class VisualTriggerNodeExecutor(
         return NodeResult.NoImageMatch(key)
     }
 
-    private class AppWindow(val pkg: String, val stamp: WindowStamp, val imageWaitMs: Long, val bar: PlaybackBar?) {
+    private class AppWindow(val pkg: String, val stamp: WindowStamp, val imageWaitMs: Long, val bar: PlaybackBar?,
+                            regions: List<VisionRegion>) {
+        // Assisted matching never falls back outside the saved regions. On display
+        // capture avoid moving Stop or acquiring a second frame for unrelated pixels.
+        private val search = Rect().apply { regions.forEach { union(it.toSearchRect()) } }
+        fun captureArea(): Rect = bounds().also {
+            if (AssistedRecording.displayCapture && !search.isEmpty) it.intersect(search)
+        }
         var dispatchStarted = false
         fun dispatchBounds(point: PointF) = verify(point).also { dispatchStarted = true }
         fun bounds(): Rect = RecorderWindow.imageBounds(pkg, stamp, bar)
@@ -207,7 +215,7 @@ class VisualTriggerNodeExecutor(
         if (app == null) {
             provider.requestFreshFrame()
             provider.captureFrame()
-        } else RecordedTapRunner.displayFrame(provider, app.pkg, app.stamp, app.bounds(), SystemClock.uptimeMillis(), app.bar)
+        } else RecordedTapRunner.displayFrame(provider, app.pkg, app.stamp, app.captureArea(), SystemClock.uptimeMillis(), app.bar)
 
     private suspend fun matchStatic(initial: Bitmap, provider: FlowCaptureFrames, app: AppWindow?): Array<MatchResultNative> {
         var hits = VisionNativeBridge.match(initial)
@@ -272,7 +280,7 @@ class VisualTriggerNodeExecutor(
         check(region.action == VisionAction.Click && region.matchMode == VisionMatchMode.STATIC) {
             "Use a single static tap region for this image."
         }
-        val app = AppWindow(requireNotNull(node.assistedPackage), stamp, 0, playbackBar())
+        val app = AppWindow(requireNotNull(node.assistedPackage), stamp, 0, playbackBar(), listOf(region))
         val template = checkNotNull(BitmapFactory.decodeFile(region.templatePath)) { "The image template is unavailable." }
         try {
             val area = region.toSearchRect()
@@ -312,10 +320,11 @@ class VisualTriggerNodeExecutor(
                 try {
                     RecorderWindow.awaitForeground(pkg)
                     val before = RecorderWindow.scan(pkg)
-                    val target = AppWindow(pkg, before.stamp, node.imageWaitFor(context.graph), playbackBar())
+                    val mapped = preset.forDisplay(before.stamp)
+                    val target = AppWindow(pkg, before.stamp, node.imageWaitFor(context.graph), playbackBar(), mapped.regions)
                     app = target
                     target.bounds()
-                    val result = executePresetOnce(node, preset.forDisplay(before.stamp), provider, context, target)
+                    val result = executePresetOnce(node, mapped, provider, context, target)
                     if (result is NodeResult.NoImageMatch) target.bounds()
                     if (result == NodeResult.Success && node.recordedSearchResult) {
                         RecordedTapRunner.awaitOpenedResult(pkg, null, before.controls.map { it.selector }.toSet())

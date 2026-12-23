@@ -11,7 +11,7 @@
   },
   {
     "question": "What is Semantic Automation?",
-    "answer": "Semantic Automation has moved into Flow Builder. On Android 14 or later, open a flow and tap the round Trace face above Run. Long-press it to see Record with assistance. Describe a task or choose Show me on screen. You choose the app, targets and steps to keep. Review the connections before running the flow.",
+    "answer": "Semantic Automation has moved into Flow Builder. On Android 11 or later, open a flow and tap Trace in the editor toolbar for Record with assistance. Describe a task or choose Show me on screen. You choose the app, targets and steps to keep. Review the connections before running the flow.",
     "tags": [
       "flow builder",
       "record with assistance",
@@ -63,7 +63,7 @@
   },
   {
     "question": "How to use the Flow Builder?",
-    "answer": "In Android Flow Builder, create a flow or open an existing one. Start is already present. Add nodes with + and drag between their ports. Tap a connection to edit its condition. On Android 14 or later, tap Trace above Run for Record with assistance. Review the graph, save it, then choose Run. Desktop flows are edited in the Desktop Agent.",
+    "answer": "In Android Flow Builder, create a flow or open an existing one. Start is already present. Add nodes and drag between their ports. Tap a connection to edit its condition. On Android 11 or later, tap Trace in the editor toolbar for Record with assistance. Review the graph, save it, then choose Run. Desktop flows are edited in the Desktop Agent.",
     "tags": [
       "drafts",
       "record with assistance",
@@ -116,7 +116,7 @@
   },
   {
     "question": "Is my data private and secure?",
-    "answer": "The FAQ, manual recording and saved-flow replay work locally. In Flow Builder a cloud assistant can receive your instructions, replies, conditions and step progress. Controls are matched on the phone. Ollama can also receive visible control details. Omni-Chat can include recent messages. Drafts, flows, logs, exports and backups can contain private information. Review the endpoint and files before sharing.",
+    "answer": "The FAQ, manual recording and saved-flow replay work locally. In Flow Builder a cloud assistant can receive your instructions, replies, conditions and step progress. Controls are matched on the phone. On Android 14 and newer, Ollama can also receive visible control details. Omni-Chat can include recent messages. Drafts, flows, logs, exports and backups can contain private information. Review the endpoint and files before sharing.",
     "tags": [
       "privacy",
       "security",
@@ -1770,7 +1770,7 @@
   },
   {
     "question": "Where did Semantic Automation go?",
-    "answer": "Open Home → Flow Builder, then open or create a flow. On Android 14 or later the round Trace face above the green Run button opens Record with assistance. Long-press the face to check the label. Older Android versions can use the manual editor.",
+    "answer": "Open Home → Flow Builder and create or edit a flow. Manual editing and playback work on Android 7.0 and newer. Tap Trace in the editor toolbar for Record with assistance. Recording and replaying assisted steps require Android 11 or newer.",
     "tags": [
       "semantic automation",
       "home",
@@ -1887,7 +1887,7 @@
   },
   {
     "question": "What can the Flow Builder assistant send off my phone?",
-    "answer": "Review the assistant and host before allowing sharing. Cloud API can receive what you type, the current step type and recording progress. Control matching stays on your phone. An Ollama server can also receive target names, control labels, roles, positions and identifiers. Keep private details out of prompts. Crops and screenshots stay on the phone. Choose manual recording or an on-device model to avoid sending requests to a server.",
+    "answer": "Review the assistant and host before allowing sharing. Cloud API can receive what you type, the current step type and recording progress. Control matching stays on your phone. On Android 11–13, the recorder checks a temporary display capture and matches controls locally for all assistants. On Android 14 and newer, an Ollama server can also receive target names, control labels, roles, positions and identifiers. Keep private details out of prompts. Crops and screenshots stay on the phone. Choose manual recording or an on-device model to avoid sending requests to a server.",
     "tags": [
       "privacy",
       "accessibility",
@@ -1909,7 +1909,7 @@
   },
   {
     "question": "Why does a tutorial look different from my screen?",
-    "answer": "Videos under Earlier version show older controls. If a demo mentions Semantic Automation, open Flow Builder and tap the Trace face above Run for Record with assistance on Android 14 or later. For the latest release notes, see Settings → What’s new.",
+    "answer": "Videos under Earlier version show older controls. If a demo mentions Semantic Automation, open Flow Builder and tap Trace in the editor toolbar for Record with assistance on Android 11 or later. For the latest release notes, see Settings → What’s new.",
     "tags": [
       "tutorial",
       "earlier version",

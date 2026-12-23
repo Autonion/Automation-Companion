@@ -118,7 +118,7 @@ internal object RecorderWindow {
     }
 
     fun requireEligible(pkg: String, service: android.content.Context = service()) {
-        check(Build.VERSION.SDK_INT >= 34) { "Protected-window checks require Android 14 or later." }
+        check(AssistedRecording.supported) { "Assisted steps require Android 11 or later." }
         check(pkg.isNotBlank() && pkg !in setOf(service.packageName, "android", "com.android.systemui",
             "com.android.settings", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
             service.packageManager.resolveActivity(android.content.Intent("android.content.pm.action.REQUEST_PERMISSIONS"), 0)?.activityInfo?.packageName,
@@ -186,6 +186,9 @@ internal object RecorderWindow {
     fun stamp(pkg: String): WindowStamp {
         requireEligible(pkg)
         val service = service()
+        check(!service.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            "Unlock the device before recording or running assisted steps."
+        }
         val windows = service.windows
         val window = windows.singleOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         check(window != null && window.displayId == android.view.Display.DEFAULT_DISPLAY &&
@@ -223,7 +226,7 @@ internal object RecorderWindow {
 
     /** Capture only the approved app window for the on-device element editor. */
     suspend fun editorBitmap(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
-        delay(550) // Android throttles screenshots after the preceding window check.
+        if (Build.VERSION.SDK_INT >= 34) delay(550) // Window screenshots are rate limited.
         return windowBitmap(pkg, stamp)
     }
 
@@ -238,11 +241,19 @@ internal object RecorderWindow {
         return captureWindow(pkg, stamp)
     }
 
-    private suspend fun captureWindow(pkg: String, stamp: WindowStamp): android.graphics.Bitmap {
+    private suspend fun captureWindow(pkg: String, stamp: WindowStamp, inspectOnly: Boolean = false): android.graphics.Bitmap {
+        if (Build.VERSION.SDK_INT >= 34) return captureBitmap(pkg, stamp, inspectOnly)
+        check(AssistedRecording.supported)
+        return DisplayFrameGuard.capture { captureBitmap(pkg, stamp, inspectOnly) }
+    }
+
+    private suspend fun captureBitmap(pkg: String, stamp: WindowStamp, inspectOnly: Boolean): android.graphics.Bitmap {
         verify(pkg, stamp)
         val service = service()
+        val display = Build.VERSION.SDK_INT < 34
+        val visible = if (display) DisplayFrameGuard.visibleArea(service, stamp) else null
         val bitmap = suspendCancellableCoroutine<android.graphics.Bitmap> { continuation ->
-            service.takeScreenshotOfWindow(stamp.id, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+            val callback = object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                     result.hardwareBuffer.use { buffer ->
                         val hardware = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
@@ -262,10 +273,23 @@ internal object RecorderWindow {
                     }
                     continuation.resumeWith(Result.failure(error))
                 }
-            })
+            }
+            if (Build.VERSION.SDK_INT >= 34) {
+                service.takeScreenshotOfWindow(stamp.id, service.mainExecutor, callback)
+            } else {
+                service.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, service.mainExecutor, callback)
+            }
         }
         try {
             verify(pkg, stamp)
+            if (visible != null) {
+                val after = DisplayFrameGuard.visibleArea(service, stamp)
+                if (visible != after || bitmap.width != stamp.width || bitmap.height != stamp.height)
+                    throw RecorderWindowChanged()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { DisplayFrameGuard.checkReadable(bitmap, visible) }
+                if (inspectOnly) return bitmap
+                return DisplayFrameGuard.maskedCopy(bitmap, visible).also { bitmap.recycle() }
+            }
             if (bitmap.width == stamp.width && bitmap.height == stamp.height) return bitmap
             check(bitmap.width == stamp.bounds.width() && bitmap.height == stamp.bounds.height()) { "Window size changed. Open the editor again." }
             return android.graphics.Bitmap.createBitmap(stamp.width, stamp.height, android.graphics.Bitmap.Config.ARGB_8888).also {
@@ -275,12 +299,29 @@ internal object RecorderWindow {
         } catch (e: Exception) { bitmap.recycle(); throw e }
     }
 
+    // Android 11/12 cache the bounds and visibility of windows even after our
+    // overlays move. Reapply the unchanged service info to invalidate that cache
+    // on versions without clearCache(). Keep all flags and subscriptions intact.
+    internal fun refreshWindows(service: AccessibilityService) {
+        if (Build.VERSION.SDK_INT >= 33) service.clearCache()
+        else service.serviceInfo?.let { service.serviceInfo = it }
+    }
+
     private suspend fun verifiedWindow(pkg: String, expected: WindowStamp?): WindowStamp {
         repeat(3) { attempt ->
-            if (Build.VERSION.SDK_INT >= 33) service().clearCache()
+            refreshWindows(service())
             val current = stamp(pkg)
             if (expected != null && current != expected) throw RecorderWindowChanged()
-            val result = checkShareable(current.id)
+            // Older Android exposes only the composited display. Check it before reading any
+            // labels. Never infer an absent target from denied or blank capture.
+            val result = if (Build.VERSION.SDK_INT >= 34) checkShareable(current.id) else {
+                try {
+                    captureWindow(pkg, current, inspectOnly = true).recycle()
+                    0
+                } catch (_: ScreenshotThrottled) {
+                    AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                }
+            }
             if (result == 0) {
                 if (stamp(pkg) == current) return current
                 if (expected != null || attempt == 2) throw RecorderWindowChanged()
@@ -442,13 +483,23 @@ internal object RecorderWindow {
         val windows = service().windows
         val target = windows.singleOrNull { it.id == stamp.id } ?: throw RecorderWindowChanged()
         val area = Rect(stamp.bounds)
+        // Some phones expose a separate system window for the camera housing.
+        // Restrict the entire image and action area to the display's safe insets.
+        @Suppress("DEPRECATION")
+        val cutout = service().getSystemService(WindowManager::class.java).defaultDisplay.cutout
+        if (cutout != null) {
+            check(area.intersect(cutout.safeInsetLeft, cutout.safeInsetTop,
+                stamp.width - cutout.safeInsetRight, stamp.height - cutout.safeInsetBottom)) {
+                "The app window is covered."
+            }
+        }
         for (other in windows.filter { it.displayId == target.displayId && it.layer > target.layer }) {
             val cover = Rect().also(other::getBoundsInScreen)
             if (!Rect.intersects(area, cover)) continue
             // Only the actual, stationary Stop window can be handled separately by playback.
             if (bar != null && bar.id >= 0 && other.id == bar.id && other.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
                 !other.isActive && !other.isFocused && !other.isInPictureInPictureMode) {
-                if (cover != bar.bounds) throw RecorderWindowChanged("Finish moving Stop and try again.")
+                if (!bar.matches(other)) throw RecorderWindowChanged("Finish moving Stop and try again.")
                 continue
             }
             if ((other.type == -1 || other.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&

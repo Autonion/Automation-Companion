@@ -66,8 +66,8 @@ object WalkthroughRegistry {
                     highlightHint = "Create Flow / + FAB"
                 ),
                 WalkthroughStep(
-                    instruction = "Start is already on the canvas. On Android 14 or later, the round Trace face " +
-                            "above Run opens Record with assistance. The following steps cover the manual editor.",
+                    instruction = "Start is already on the canvas. On Android 11 or later, tap Trace in the " +
+                            "editor toolbar for Record with assistance. The following steps cover the manual editor.",
                     stepType = StepType.OBSERVE
                 ),
                 WalkthroughStep(
@@ -195,7 +195,7 @@ object WalkthroughRegistry {
             description = "Semantic Automation has moved into Flow Builder. Review each step before saving.",
             steps = listOf(
                 WalkthroughStep(
-                    instruction = "This opens the Flow Builder recorder. On Android 14 or later, you can also open it by tapping the Trace face above Run.",
+                    instruction = "This opens the Flow Builder recorder. On Android 11 or later, you can also tap Trace in the editor toolbar.",
                     targetRoute = AutomationRoutes.SEMANTIC_AUTOMATION,
                     stepType = StepType.NAVIGATE
                 ),

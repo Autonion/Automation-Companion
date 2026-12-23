@@ -2,7 +2,7 @@
 
 ## Overview
 
-Autonion lets you create Android workflows, replay gestures, set up system triggers and connect a desktop. Semantic Automation has moved into Flow Builder. Open a flow and tap the round Trace face above Run to find Record with assistance on Android 14 or later.
+Autonion lets you create Android workflows, replay gestures, set up system triggers and connect a desktop. Semantic Automation has moved into Flow Builder. You can build and run flows manually on Android 7.0 and newer. On Android 11 and newer, tap Trace in the editor toolbar for Record with assistance.
 
 ## Feature Summary
 
@@ -29,7 +29,7 @@ Autonion uses a layered architecture:
 
 Open Settings → Help & feedback → Video tutorials. Select a feature to watch its demo on YouTube. The same links appear in feature tips or help menus. You can browse the list offline without an AI model or a paired PC. Watching a video requires internet access.
 
-Earlier version groups videos that show an older layout. If a tutorial mentions Semantic Automation, open Flow Builder and tap Trace above Run for Record with assistance on Android 14 or later. If a new release video is unavailable, the Autonion overview may cover an earlier version. Read Settings → What’s new for the current release notes.
+Earlier version groups videos that show an older layout. If a tutorial mentions Semantic Automation, open Flow Builder and tap Trace in the editor toolbar for Record with assistance on Android 11 or later. If a new release video is unavailable, the Autonion overview may cover an earlier version. Read Settings → What’s new for the current release notes.
 
 ### Omni-Chat (Unified Chatbot Interface)
 The Omni-Chat is the main interaction point. It is accessible via the floating action button (FAB) on any screen in the app.
@@ -72,7 +72,7 @@ LLM settings inside Omni-Chat:
 
 ### Record with assistance
 
-Semantic Automation has moved into Flow Builder. On Android 14 or later, open Home → Flow Builder and create or edit a flow. Tap the round Trace face above Run. Long-press it to see the label Record with assistance. You can still build flows manually on earlier Android versions.
+Open Home → Flow Builder to create or edit a flow. Manual editing and playback work on Android 7.0 and newer. Semantic Automation has moved into Flow Builder as Record with assistance. Recording and replaying assisted steps require Android 11 or newer. Tap Trace in the editor toolbar to start.
 
 #### Describe a task
 
@@ -106,7 +106,7 @@ Run executes the configured graph on the phone without asking a language model f
 
 The model picker changes the assistant for this recording. Switch assistant keeps the approved nodes and current step. It does not move a full chat transcript between models. Review what the next endpoint can receive. If Ollama is offline, retry or choose another assistant. The offline FAQ and manual recording remain available.
 
-On-device inference stays on your phone. Cloud API requests can include your description, answers, conditions, step type and recording progress. With Cloud API, the phone matches visible controls. If it cannot identify a control, point to it on screen. An Ollama server may also receive target names and candidate labels, roles, positions and IDs. These can reveal personal information. The recorder matches images locally. Drafts and flows can retain text, target details, crops and optional screenshots. Review exports and backups before sharing. Avoid credentials, private messages and payment data.
+On-device inference stays on your phone. Cloud API requests can include your description, answers, conditions, step type and recording progress. With Cloud API, the phone matches visible controls. If it cannot identify a control, point to it on screen. On Android 11–13, the recorder checks a temporary display capture locally and matches controls on your phone for every assistant. On Android 14 and newer, an Ollama server may also receive target names and candidate labels, roles, positions and IDs. These can reveal personal information. The recorder matches images locally. Drafts and flows can retain text, target details, crops and optional screenshots. Review exports and backups before sharing. Avoid credentials, private messages and payment data.
 
 ### NLU Intent Classifier (How Commands Are Routed)
 The Intent Classifier is the brain that decides what to do with every user message. It runs entirely on-device with no network calls.

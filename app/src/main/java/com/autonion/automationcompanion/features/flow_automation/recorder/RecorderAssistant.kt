@@ -259,7 +259,8 @@ internal class RecorderAssistant(
     private val reply: suspend (String, String) -> String
 ) {
     val canShareControls: Boolean get() = when (currentMode()) {
-        InferenceMode.LOCAL_SLM, InferenceMode.SERVER_LLM -> true
+        InferenceMode.LOCAL_SLM -> true
+        InferenceMode.SERVER_LLM -> !AssistedRecording.displayCapture
         else -> false
     }
 

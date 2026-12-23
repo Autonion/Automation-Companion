@@ -1,6 +1,6 @@
 package com.autonion.automationcompanion.features.settings
 
-import android.os.Build
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
@@ -26,7 +26,7 @@ import com.autonion.automationcompanion.ui.components.*
 internal fun VideoTutorialsContent(onBack: (() -> Unit)?) {
     val catalog = currentTutorialCatalog()
     val videos = remember(catalog) {
-        catalog.library(BuildConfig.VERSION_NAME, assistedRecording = Build.VERSION.SDK_INT >= 34)
+        catalog.library(BuildConfig.VERSION_NAME, assistedRecording = AssistedRecording.supported)
             .entries.groupBy { it.value.status }
     }
     PanelPage("Video tutorials", onBack) {

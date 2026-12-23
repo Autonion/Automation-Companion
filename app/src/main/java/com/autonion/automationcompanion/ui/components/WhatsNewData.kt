@@ -29,7 +29,7 @@ internal object WhatsNewRepository {
                 WhatsNewItem(
                     title = "Record with assistance",
                     category = "Flow Builder",
-                    description = "On Android 14 or later, tap Trace to describe a task or point to a target. Choose Image Match or Screen Understanding and add more steps.",
+                    description = "On Android 11 or later, tap Trace to describe a task or point to a target. Choose Image Match or Screen Understanding and add more steps.",
                     glyph = HomeGlyph.Flow,
                     route = AutomationRoutes.FLOW_BUILDER
                 ),

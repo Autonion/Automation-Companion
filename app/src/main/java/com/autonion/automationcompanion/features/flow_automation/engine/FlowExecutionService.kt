@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.engine
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
+
 import com.autonion.automationcompanion.features.flow_automation.model.isRecordedInteraction
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
@@ -174,9 +176,9 @@ class FlowExecutionService : Service() {
         }
         val reachable = graph.reachableNodes()
         hasRecordedSteps = reachable.any { it.isRecordedInteraction() }
-        if (Build.VERSION.SDK_INT < 34 && hasRecordedSteps) {
+        if (!AssistedRecording.supported && hasRecordedSteps) {
             val step = reachable.first { it.isRecordedInteraction() }
-            finishRun(FlowExecutionState.Error(step.id, "Assisted steps require Android 14 or later."))
+            finishRun(FlowExecutionState.Error(step.id, "Assisted steps require Android 11 or later."))
             return
         }
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)

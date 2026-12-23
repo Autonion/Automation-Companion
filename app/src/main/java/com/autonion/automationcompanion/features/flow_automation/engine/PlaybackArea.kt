@@ -2,9 +2,9 @@ package com.autonion.automationcompanion.features.flow_automation.engine
 
 import android.graphics.PointF
 import android.graphics.Rect
-import android.os.Build
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.core.ui.LiveControls
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -28,6 +28,16 @@ internal class PlaybackBar(private val owner: PlaybackArea, private val view: Li
         return Rect(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
     }
 
+    /** Older Android can keep reporting the old window rectangle after a move.
+     * Only accept a fresh root with the same Stop window ID and exact live bounds. */
+    fun matches(window: android.view.accessibility.AccessibilityWindowInfo, rect: Rect = bounds): Boolean {
+        if (id < 0 || window.id != id || rect.isEmpty) return false
+        if (Rect().also(window::getBoundsInScreen) == rect) return true
+        if (android.os.Build.VERSION.SDK_INT !in 30..32) return false
+        val root = window.root ?: return false
+        return root.refresh() && root.windowId == id && Rect().also(root::getBoundsInScreen) == rect
+    }
+
     /** On initial placement and after a layout change, Accessibility may still have
      * the previous frame's bounds. Do not treat that as a different window or hide Stop. */
     suspend fun awaitPlacement() {
@@ -36,15 +46,31 @@ internal class PlaybackBar(private val owner: PlaybackArea, private val view: Li
             if (owner.controls() !== view || !view.isShown) return
             bounds = screenBounds()
             val window = service.windows.firstOrNull { it.id == id } ?: return
-            if (!bounds.isEmpty && bounds == Rect().also(window::getBoundsInScreen)) return
+            if (matches(window)) return
             delay(32)
-            if (Build.VERSION.SDK_INT >= 33) service.clearCache()
+            RecorderWindow.refreshWindows(service)
         }
         // imageBounds will still reject any mismatch, including movement during a scan.
     }
 
+    private var targets: List<PointF> = emptyList()
+
     /** Only move for an actual collision. Keep the same touchable window throughout. */
+
     suspend fun avoid(points: List<PointF>) {
+        targets = points
+        moveAway(points)
+    }
+
+    /** Display captures include Stop. Expose the old strip without covering a confirmed tap. */
+    suspend fun expose(rect: Rect) {
+        val strip = listOf(rect.left.toFloat(), rect.exactCenterX(), rect.right - 1f).flatMap { x ->
+            listOf(PointF(x, rect.top.toFloat()), PointF(x, rect.exactCenterY()), PointF(x, rect.bottom - 1f))
+        }
+        moveAway(targets + strip)
+    }
+
+    private suspend fun moveAway(points: List<PointF>) {
         fun overlaps(rect: Rect) = points.any { rect.contains(it.x.toInt(), it.y.toInt()) }
         withContext(Dispatchers.Main.immediate) {
             check(owner.controls() === view && view.isShown) { "Playback controls changed." }
@@ -57,8 +83,8 @@ internal class PlaybackBar(private val owner: PlaybackArea, private val view: Li
                     val rect = screenBounds()
                     if (overlaps(rect)) continue
                     val service = AccessibilityRouter.getService() ?: break
-                    if (Build.VERSION.SDK_INT >= 33) service.clearCache()
-                    if (service.windows.any { it.id == id && Rect().also(it::getBoundsInScreen) == rect }) {
+                    RecorderWindow.refreshWindows(service)
+                    if (service.windows.any { matches(it, rect) }) {
                         bounds = rect
                         return@withTimeoutOrNull true
                     }

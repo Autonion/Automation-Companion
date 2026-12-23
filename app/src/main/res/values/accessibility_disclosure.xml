@@ -5,6 +5,7 @@
     <string name="accessibility_for_screen">UI Recognition AI needs Android Accessibility to find the controls you select and act on them.</string>
     <string name="accessibility_for_visual">Visual Triggers uses Android Accessibility to perform your chosen actions when an image matches.</string>
     <string name="accessibility_for_flows">Flow Builder uses Android Accessibility to find controls and run the steps you configure.</string>
+    <string name="accessibility_for_recording_display">Record with assistance uses Accessibility to find controls and try steps you approve. On Android 11–13 it checks a temporary display snapshot on your phone before reading controls. Close private screens before continuing.</string>
     <string name="accessibility_for_recording">Record with assistance uses Android Accessibility to find controls in other apps and try steps you approve.</string>
     <string name="accessibility_for_apps">App rules use Android Accessibility to detect when you open or leave a chosen app and run your actions.</string>
     <string name="accessibility_for_wifi">Wi-Fi rules use Android Accessibility to perform your configured actions when a network condition matches.</string>
@@ -16,7 +17,7 @@
     <string name="accessibility_access_heading">What Autonion can do</string>
     <string name="accessibility_access_body">While enabled, Autonion can detect the active app in the background, read visible text and control IDs, and take snapshots to find targets. It can tap, swipe or enter text as you configure. Presets, drafts and flows can save selected text and images on this device.</string>
     <string name="accessibility_sharing_heading">What can leave this device</string>
-    <string name="accessibility_assistant_body">With separate approval, Record with assistance can send your instructions, replies and step progress to your cloud provider or Ollama server for suggestions. With Cloud API, your device matches controls locally. Server LLM can also send control labels, roles, positions and IDs to Ollama for matching. Labels may include names or messages.</string>
+    <string name="accessibility_assistant_body">With separate approval, Record with assistance can send your instructions, replies and step progress to your cloud provider or Ollama server for suggestions. With Cloud API, your device matches controls locally. On Android 14 and newer, Server LLM can also send control labels, roles, positions and IDs to Ollama for matching. Labels may include names or messages.</string>
     <string name="accessibility_desktop_body">If enabled, Sync clipboard shares copied text and images with your paired desktop. Hardware Remote sends shortcuts when you press volume buttons.</string>
     <string name="accessibility_settings_hint">You can turn Accessibility on or off in Android Settings.</string>
     <string name="accessibility_more">Scroll to read more</string>

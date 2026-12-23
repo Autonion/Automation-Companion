@@ -19,7 +19,7 @@ import kotlinx.coroutines.delay
 private const val TAG = "StartNodeExecutor"
 
 // A legacy OCR, image or clipboard node can have a missing branch without
-// depending on the recorder's Android 14 window verification.
+// depending on the recorder's window verification.
 internal fun FlowGraph.requiresRecordedForeground(start: StartNode): Boolean =
     outgoingEdges(start.id).any { nodeById(it.toNodeId)?.isRecordedInteraction() == true }
 

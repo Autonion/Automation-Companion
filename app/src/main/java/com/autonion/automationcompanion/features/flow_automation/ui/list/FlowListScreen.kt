@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.list
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -132,7 +134,7 @@ fun FlowListScreen(
                             IconButton({ more = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
                             DropdownMenu(more, { more = false }) {
                                 TutorialMenuItem(Tutorial.FLOW_BUILDER) { more = false }
-                                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                if (AssistedRecording.supported) {
                                     TutorialMenuItem(Tutorial.RECORD_WITH_ASSISTANCE) { more = false }
                                 }
                                 DropdownMenuItem({ Text("Take a walkthrough") }, { more = false; startWalkthrough("flow_builder") })
@@ -146,9 +148,9 @@ fun FlowListScreen(
                     }
                     if (emptyLibrary) {
                         FeatureStart(HomeGlyph.Flow, "Build your first flow",
-                            if (android.os.Build.VERSION.SDK_INT >= 34) "Connect steps by hand or let Trace guide you through recording."
+                            if (AssistedRecording.supported) "Connect steps by hand or let Trace guide you through recording."
                             else "Add steps and connect them to create an automation.",
-                            "New flow", { start(onCreateNew) }, { start(onRecord) })
+                            "New flow", { start(onCreateNew) }, if (AssistedRecording.supported) ({ start(onRecord) }) else null)
                     } else {
                         LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(4.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -183,7 +185,7 @@ fun FlowListScreen(
                         }
                         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                            if (AssistedRecording.supported) {
                                 Row(Modifier.weight(1f).workspaceSurface().clickable { start(onRecord) }
                                     .semantics { contentDescription = "Record with assistance" }
                                     .heightIn(min = 52.dp).padding(8.dp), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),

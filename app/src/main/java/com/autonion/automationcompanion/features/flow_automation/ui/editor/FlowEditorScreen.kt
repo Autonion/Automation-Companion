@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.ui.editor
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
+
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -338,10 +340,10 @@ fun FlowEditorScreen(
             val tight = space.width < 344.dp || density.fontScale > 1.25f
             val trace: @Composable () -> Unit = {
                 if (activeRun == null) {
-                    val supported = android.os.Build.VERSION.SDK_INT >= 34
+                    val supported = AssistedRecording.supported
                     Row(Modifier.heightIn(min = 48.dp).clickable {
                         if (supported) { replaceId = null; showRecorder = true }
-                        else android.widget.Toast.makeText(context, "Assisted recording requires Android 14", android.widget.Toast.LENGTH_LONG).show()
+                        else android.widget.Toast.makeText(context, "Assisted recording requires Android 11 or newer", android.widget.Toast.LENGTH_LONG).show()
                     }.semantics { contentDescription = "Record with assistance" }.padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TraceOrb(Modifier.size(34.dp), compactIdle = true)

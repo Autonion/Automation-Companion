@@ -354,8 +354,27 @@ internal object RecordedTapRunner {
 
     suspend fun appFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
                          area: Rect, afterMs: Long, bar: PlaybackBar? = null): Bitmap {
+        // A new projection can briefly produce a blank buffer on older Android.
+        // Only retry the read in the same approved window. Never classify a blank
+        // frame as a missing image or run a recovery gesture for it.
+        var since = afterMs
+        repeat(2) {
+            try { return verifiedFrame(frames, pkg, stamp, area, since, bar) }
+            catch (_: DisplayFrameGuard.Unreadable) {
+                RecorderWindow.verify(pkg, stamp)
+                check(frames.isActive()) { "Screen sharing stopped." }
+                delay(150)
+                since = android.os.SystemClock.uptimeMillis()
+            }
+        }
+        return verifiedFrame(frames, pkg, stamp, area, since, bar)
+    }
+
+    private suspend fun verifiedFrame(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
+                                      area: Rect, afterMs: Long, bar: PlaybackBar?): Bitmap {
         check(RecorderWindow.imageBounds(pkg, stamp, bar).contains(area)) { "The recorded search area is covered." }
         val behindStop = bar != null && Rect.intersects(bar.bounds, area)
+        val display = AssistedRecording.displayCapture
         val frame = withContext(Dispatchers.Default) {
             withTimeoutOrNull(3500L) {
                 var projected: Bitmap? = null
@@ -366,7 +385,7 @@ internal object RecordedTapRunner {
                     frames.requestFreshFrame()
                     val fresh = frames.withLatestFrame(timeoutMs = 500L) { frame ->
                         if (frame.width == stamp.width && frame.height == stamp.height && frame.observedAtMs >= afterMs) {
-                            if (!behindStop) projected = frame.toBitmap()
+                            if (!behindStop || display) projected = frame.toBitmap()
                             true
                         } else false
                     }
@@ -384,6 +403,14 @@ internal object RecordedTapRunner {
                 }
                 var crop: Bitmap? = null
                 try {
+                    if (display) {
+                        val bounds = RecorderWindow.imageBounds(pkg, stamp, bar)
+                        if (!bounds.contains(area)) throw RecorderWindowChanged()
+                        val visible = android.graphics.Region(bounds)
+                        if (bar != null) visible.op(bar.bounds, android.graphics.Region.Op.DIFFERENCE)
+                        DisplayFrameGuard.checkReadable(full, visible)
+                        if (behindStop) revealBehindStop(frames, pkg, stamp, area, requireNotNull(bar), full)
+                    }
                     crop = Bitmap.createBitmap(full, area.left, area.top, area.width(), area.height())
                     crop
                 } finally {
@@ -401,6 +428,35 @@ internal object RecordedTapRunner {
         } catch (e: Exception) {
             frame.recycle()
             throw e
+        }
+    }
+
+    /** Display capture includes Stop on API 30–33. Keep it touchable and move it to
+     * expose the covered strip. Only use fresh pixels from the same approved app. */
+    private suspend fun revealBehindStop(frames: FlowCaptureFrames, pkg: String, stamp: WindowStamp,
+                                         area: Rect, bar: PlaybackBar, full: Bitmap) {
+        val old = Rect(bar.bounds)
+        bar.expose(old)
+        check(!Rect.intersects(old, bar.bounds)) { "Move Stop away from the search area." }
+        val afterMove = android.os.SystemClock.uptimeMillis()
+        while (true) {
+            if (!RecorderWindow.imageBounds(pkg, stamp, bar).contains(area)) throw RecorderWindowChanged()
+            check(frames.isActive()) { "Screen sharing stopped." }
+            frames.requestFreshFrame()
+            val done = frames.withLatestFrame(500L) { frame ->
+                if (frame.observedAtMs <= afterMove || frame.width != stamp.width || frame.height != stamp.height)
+                    return@withLatestFrame false
+                val fresh = frame.toBitmap()
+                try {
+                    val visible = android.graphics.Region(RecorderWindow.imageBounds(pkg, stamp, bar))
+                    visible.op(bar.bounds, android.graphics.Region.Op.DIFFERENCE)
+                    DisplayFrameGuard.checkReadable(fresh, visible)
+                    android.graphics.Canvas(full).drawBitmap(fresh, old, old, null)
+                    true
+                } finally { fresh.recycle() }
+            }
+            if (done == true) return
+            delay(32)
         }
     }
 

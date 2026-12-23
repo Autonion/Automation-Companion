@@ -285,7 +285,7 @@ private fun QuickStartPage(onPick: (String) -> Unit) {
                 onPick(AutomationRoutes.FLOW_BUILDER)
             }
             RowDivider()
-            FeatureRow(Icons.Default.AutoAwesome, "Record with assistance", "Review steps in Flow Builder on Android 14 or later.", if (dark) Color(0xFFFFC382) else Color(0xFF875208)) {
+            FeatureRow(Icons.Default.AutoAwesome, "Record with assistance", "Review steps in Flow Builder on Android 11 or later.", if (dark) Color(0xFFFFC382) else Color(0xFF875208)) {
                 onPick(AutomationRoutes.SEMANTIC_AUTOMATION)
             }
             RowDivider()

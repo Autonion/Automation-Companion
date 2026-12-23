@@ -251,7 +251,7 @@ internal fun FeatureStart(
                 PanelButton(action, onCreate, Modifier.widthIn(min = 226.dp), Icons.Default.Add)
                 Spacer(Modifier.height(10.dp))
                 if (onRecord != null) {
-                    if (!split || android.os.Build.VERSION.SDK_INT >= 34) OutlinedButton(onClick = onRecord, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
+                    OutlinedButton(onClick = onRecord, modifier = Modifier.widthIn(min = 226.dp).heightIn(min = 50.dp),
                         shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, panels.edge)) {
                         Text("Record with assistance", color = panels.soft)
                     }
