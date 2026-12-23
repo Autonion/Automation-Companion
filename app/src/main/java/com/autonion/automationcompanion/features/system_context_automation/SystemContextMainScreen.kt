@@ -84,8 +84,8 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
 
 
     val source = remember(context) { AppDatabase.get(context).slotDao().getAllFlow() }
-    val slots by source.collectAsState(initial = emptyList())
-    val counts = remember(slots) { slots.groupingBy { it.triggerType }.eachCount() }
+    val slots by source.collectAsState(initial = null)
+    val byType = remember(slots) { slots.orEmpty().groupBy { it.triggerType } }
     var selected by rememberSaveable { mutableStateOf(Trigger.Wifi) }
     val hinge = separatingFold()
     AdaptivePanels(hinge = hinge, hingeGap = 16.dp) { pane ->
@@ -95,12 +95,18 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                 val tabletop = pane == HomePane.First && hinge?.orientation == FoldingFeature.Orientation.HORIZONTAL
+                // A portrait tablet has room below the grid, but not for the side-by-side rule pane.
+                val portrait = pane == HomePane.Whole && maxHeight > maxWidth
+                val portraitTablet = portrait && maxWidth >= 600.dp
+                val showShortcuts = portrait && (portraitTablet || maxHeight >= 760.dp)
+                val wrapHelp = maxWidth < 500.dp * scale
                 val columns = when {
                     tabletop && maxWidth >= 680.dp * scale -> 5
                     tabletop && maxWidth >= 436.dp * scale -> 3
                     maxWidth >= 332.dp * scale -> 2
                     else -> 1
                 }
+                val tileHeight = if (portraitTablet) ((maxHeight - 410.dp) / 3).coerceIn(148.dp, 188.dp) else 148.dp
                 PanelPage("System Context", onBack, actions = {
                     TutorialIcon(Tutorial.SYSTEM_CONTEXT, panels.sub)
                     IconButton({ startWalkthrough("system_context") }) {
@@ -116,12 +122,17 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
                             row.forEachIndexed { index, trigger ->
                                 val active = pane == HomePane.First && trigger == selected
-                                val single = row.size == 1
-                                val count = counts[trigger.type] ?: 0
-                                val ruleCount = when (count) { 0 -> "No rules"; 1 -> "1 rule"; else -> "$count rules" }
-                                val shape = RoundedCornerShape(24.dp)
+                                val horizontal = columns == 1 || (row.size == 1 && !portraitTablet)
+                                val count = byType[trigger.type]?.size ?: 0
+                                val contour = when {
+                                    tabletop || (row.size == 1 && !horizontal) -> Contour.Wave
+                                    horizontal -> Contour.Side
+                                    index == 0 -> Contour.Left
+                                    else -> Contour.Right
+                                }
+                                val shape = RoundedCornerShape(if (contour == Contour.Side) 20.dp else 24.dp)
                                 ContourCard(CardPosition(index, row.size, trigger.ordinal * .21f),
-                                    if (tabletop) Contour.Wave else if (single) Contour.Side else if (index == 0) Contour.Left else Contour.Right,
+                                    contour,
                                     false, {
                                         if (pane == HomePane.First) selected = trigger
                                         else context.startActivity(Intent(context, trigger.list))
@@ -134,28 +145,32 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                                             HomeIcon(trigger.glyph, Modifier.size(34.dp))
                                             Text(trigger.label, Modifier.padding(top = 6.dp), fontSize = 14.sp, lineHeight = 18.sp,
                                                 color = panels.ink, fontWeight = FontWeight.Bold)
-                                            Text(ruleCount, fontSize = 13.sp, color = panels.soft)
+                                            RuleCount(count)
                                         }
-                                    } else Row(Modifier.heightIn(min = if (single) 120.dp else 186.dp).fillMaxHeight()
-                                        .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (single) {
-                                            HomeIcon(trigger.glyph, Modifier.size(46.dp))
-                                            Spacer(Modifier.width(16.dp))
-                                        }
-                                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                                            if (!single) {
-                                                HomeIcon(trigger.glyph, Modifier.size(42.dp))
-                                                Spacer(Modifier.height(14.dp))
+                                    } else if (horizontal) {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 100.dp).padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            HomeIcon(trigger.glyph, Modifier.size(42.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                TriggerLabel(trigger)
+                                                RuleCount(count)
                                             }
-                                            Text(trigger.label, color = panels.ink, fontWeight = FontWeight.Bold,
-                                                fontSize = 16.sp, lineHeight = 22.sp)
-                                            Text(trigger.help, Modifier.padding(top = 4.dp, bottom = 10.dp),
-                                                fontSize = 13.sp, lineHeight = 18.sp, color = panels.sub)
-                                            Spacer(Modifier.weight(1f))
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(ruleCount,
-                                                    Modifier.weight(1f), color = panels.soft, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = panels.sub)
+                                            TriggerArrow()
+                                        }
+                                    } else {
+                                        Column(Modifier.heightIn(min = tileHeight).fillMaxHeight()
+                                            .padding(if (portraitTablet) 20.dp else 14.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween) {
+                                            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically) {
+                                                HomeIcon(trigger.glyph, Modifier.size(if (portraitTablet) 52.dp else 42.dp))
+                                                Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterEnd) {
+                                                    RuleCount(count)
+                                                }
+                                                TriggerArrow()
+                                            }
+                                            Column {
+                                                TriggerLabel(trigger, large = portraitTablet, wrapHelp = wrapHelp)
                                             }
                                         }
                                     }
@@ -164,7 +179,57 @@ fun SystemContextMainScreen(onBack: () -> Unit) {
                         }
                         Spacer(Modifier.height(12.dp))
                     }
+                    if (showShortcuts && slots != null) RuleShortcuts(byType)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TriggerLabel(trigger: Trigger, large: Boolean = false, wrapHelp: Boolean = false) {
+    Text(trigger.label, color = panels.ink, fontWeight = FontWeight.Bold,
+        fontSize = if (large) 18.sp else 16.sp, lineHeight = if (large) 24.sp else 22.sp)
+    Text(trigger.help, Modifier.padding(top = 4.dp), color = panels.sub,
+        fontSize = if (large) 14.sp else 13.sp, lineHeight = if (large) 20.sp else 18.sp,
+        minLines = if (wrapHelp) 2 else 1)
+}
+
+@Composable
+private fun TriggerArrow() {
+    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = panels.sub)
+}
+
+@Composable
+private fun RuleCount(count: Int) {
+    if (count > 0) Text(if (count == 1) "1 rule" else "$count rules",
+        color = panels.soft, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun RuleShortcuts(byType: Map<String, List<Slot>>) {
+    val context = LocalContext.current
+    val saved = Trigger.entries.filter { !byType[it.type].isNullOrEmpty() }
+    if (saved.isEmpty()) {
+        PanelTitle("Quick start")
+        AppPanel {
+            PanelRow(HomeGlyph.Time, "Morning routine", "Every day at 8:00 AM",
+                onClick = { context.startActivity(Intent(context, Trigger.Clock.editor)) }) {
+                Icon(Icons.Default.Add, null, tint = panels.soft)
+            }
+            PanelRow(HomeGlyph.Battery, "Low battery", "When the battery reaches 20% or below",
+                onClick = { context.startActivity(Intent(context, Trigger.Power.editor)) }, divider = true) {
+                Icon(Icons.Default.Add, null, tint = panels.soft)
+            }
+        }
+    } else {
+        PanelTitle("Saved rules")
+        AppPanel {
+            saved.forEachIndexed { index, trigger ->
+                val rules = byType.getValue(trigger.type)
+                val active = rules.count { it.enabled }
+                PanelRow(trigger.glyph, trigger.label, "$active enabled · ${rules.size - active} disabled",
+                    onClick = { context.startActivity(Intent(context, trigger.list)) }, divider = index > 0)
             }
         }
     }
