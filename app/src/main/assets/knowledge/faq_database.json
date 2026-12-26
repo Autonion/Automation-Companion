@@ -10,6 +10,42 @@
     ]
   },
   {
+    "question": "How do I use Record with assistance?",
+    "answer": "Open Flow Builder and tap Record with Trace (Trace on smaller screens). If you’re editing a flow, tap the Trace face in the toolbar. In Record with assistance, describe your task or choose Show me on screen. Review each step and choose Screen Understanding for a control, Text (OCR) for visible words or Image Match for a picture. Save the steps you approve, then review the flow before running it.",
+    "aliases": ["record with assistance", "use record with assistance", "start record with assistance", "find record with assistance", "get started with assisted recording", "use Trace", "start Trace", "record with AI", "record a flow with AI", "record a flow with Trace", "record a flow with the assistant", "use assisted recording in Flow Builder", "start assisted recording in Flow Builder"],
+    "walkthrough": "semantic_automation",
+    "tags": ["record with assistance", "assistant recording", "assisted recording", "trace", "flow builder"]
+  },
+  {
+    "question": "Help me build a morning routine",
+    "answer": "Try a daily 7 AM reminder to check your calendar.\n1. Open System Context → Time of day → New Automation.\n2. Pick 07:00 and turn on Repeat Daily.\n3. Under Sound & Notifications, turn on Show Notification. Allow notifications if asked.\n4. Enter “Good morning” as the title and “Check today’s calendar” as the message.\n5. Tap Save Automation and check that the rule is enabled. You can change the time or message later.",
+    "aliases": ["morning routine", "set up a morning routine", "create a morning routine", "make a morning routine", "automate my morning routine", "build a morning routine", "set a daily morning reminder"],
+    "starter": "routine",
+    "tags": ["morning", "routine", "daily", "time of day", "reminder"]
+  },
+  {
+    "question": "What can I trigger with Wi-Fi?",
+    "answer": "You can show a notification or adjust volume when Wi-Fi connects or disconnects. For example, open System Context → Wi-Fi → New Automation and choose Connected. Leave the network name blank for any Wi-Fi. To select a specific network, enable Location and allow precise and background location access. Turn on Show Notification, enter a title and message, then tap Save Automation.",
+    "aliases": ["use Wi-Fi triggers", "set up a Wi-Fi trigger", "automate with Wi-Fi", "what can I automate with Wi-Fi"],
+    "starter": "wifi",
+    "tags": ["wi-fi", "wifi", "connected", "disconnected", "system context"]
+  },
+  {
+    "question": "How do I troubleshoot a flow?",
+    "answer": "Open Debugger → Flow Builder. Find Flow Started for the run you want and read upward through the events. Tap Error and expand the first failure for that run. Check the affected node and its connections in Flow Builder, correct the problem and try again. In Debugger, look for Flow Completed at the new run time.",
+    "aliases": ["debug a flow", "debug my flow", "troubleshoot my flow", "troubleshoot a failed flow", "find out why my flow failed"],
+    "starter": "troubleshoot",
+    "walkthrough": "debugger",
+    "tags": ["flow builder", "debugger", "troubleshoot", "error", "logs"]
+  },
+  {
+    "question": "How do I change the delay in Gesture Recording?",
+    "answer": "Open your preset in Gesture Recording. Long-press the tap marker to open its timing editor. Change Wait after tap, then tap Apply. Tap the save icon on the toolbar to keep the new timing in your preset.",
+    "aliases": ["set a delay in gesture recording", "edit the delay in gesture recording", "change a tap delay", "edit a tap delay"],
+    "walkthrough": "gesture_recording",
+    "tags": ["gesture recording", "tap", "delay", "timing", "long press"]
+  },
+  {
     "question": "What is Semantic Automation?",
     "answer": "Semantic Automation has moved into Flow Builder. On Android 11 or later, open a flow and tap Trace in the editor toolbar for Record with assistance. Describe a task or choose Show me on screen. You choose the app, targets and steps to keep. Review the connections before running the flow.",
     "tags": [
@@ -76,7 +112,9 @@
   },
   {
     "question": "How to record and replay gestures?",
-    "answer": "Gesture recording lets you capture and replay touch interactions:\n1. Go to Gesture Recording from the home screen.\n2. Tap 'Record' to start. The overlay will appear.\n3. Perform your gestures (taps, swipes, long presses).\n4. Tap the overlay stop button when done.\n5. Name your recording and save it.\n6. To replay, select the recording and tap 'Play'.\n\nNote: Gesture recording requires the Accessibility Service to be enabled.",
+    "answer": "Open Gesture Recording, tap New preset, name it and tap Create. Allow the floating toolbar and Accessibility when prompted. Open the target screen and tap Add. Choose a gesture and position its markers. Long-press a marker to edit timing. Tap Done, then save the preset. To replay it, return to the same starting screen and tap Play.",
+    "aliases": ["use gesture recording", "start gesture recording", "record gestures"],
+    "walkthrough": "gesture_recording",
     "tags": [
       "gesture",
       "recording",

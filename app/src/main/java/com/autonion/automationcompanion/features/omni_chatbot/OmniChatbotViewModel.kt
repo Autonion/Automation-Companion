@@ -276,10 +276,17 @@ class OmniChatbotViewModel(
         viewModelScope.launch {
             val dbMessages = omniChatDao.getMessagesForSession(sessionId)
             _chatSessionId.value = sessionId
-            val mappedMessages = dbMessages.map { entity ->
+            val mappedMessages = dbMessages.mapIndexed { index, entity ->
+                // Correct earlier suggestions when reopening a saved conversation. Preserve
+                // the user's original words and don't rewrite the persisted transcript.
+                val question = dbMessages.getOrNull(index - 1)?.takeIf { it.isUser }?.text
+                val guide = entity.suggestedWalkthroughId?.let { saved ->
+                    if (question != null && !entity.isUser) FeatureMatcher.walkthroughFor(question, saved) else saved
+                }
                 OmniChatMessage(
                     id = entity.messageId,
-                    text = entity.text,
+                    text = if (!entity.isUser && guide == "semantic_automation")
+                        FeatureMatcher.canonicalHelpText(entity.text) else entity.text,
                     isUser = entity.isUser,
                     mode = ResponseMode.valueOf(entity.mode),
                     timestamp = entity.timestamp,
@@ -289,7 +296,7 @@ class OmniChatbotViewModel(
                         }
                         ProviderSupport.entries.firstOrNull { it.id == providerId }?.let { ActionWidget.ProviderHelp(it) }
                     } else null,
-                    suggestedWalkthroughId = entity.suggestedWalkthroughId
+                    suggestedWalkthroughId = guide
                 )
             }.reversed() // Reverse to match the UI's newest-first order
             
@@ -417,7 +424,7 @@ class OmniChatbotViewModel(
                     openRecorder(command)
                     return@launch
                 }
-                faqRepository.findExactQuestionMatch(prompt)?.let { faq ->
+                faqRepository.findAnswer(prompt)?.let { faq ->
                     handleQAndA(prompt, faq)
                     return@launch
                 }
@@ -600,7 +607,8 @@ class OmniChatbotViewModel(
         crossDeviceManager.networkingManager.broadcast(command)
     }
 
-    private fun handleQAndA(question: String, selectedFaq: FAQRepository.FAQ? = null) {
+    private fun handleQAndA(originalQuestion: String, selectedFaq: FAQRepository.FAQ? = null) {
+        val normalized = FeatureMatcher.helpQuestion(originalQuestion)
         val session = _chatSessionId.value
         val currentMode = _inferenceMode.value
         val endpoint = when (currentMode) {
@@ -621,21 +629,24 @@ class OmniChatbotViewModel(
         )
         addMessage(pending)
 
-        // Complete the original bubble even if another question was asked in the meantime.
-        fun finish(text: String, mode: ResponseMode, suggested: String? = null) {
-            if (session != _chatSessionId.value || _messages.value.none { it.id == pending.id }) return
-            val widget = if (mode == ResponseMode.CLOUD_AI && support != null) ActionWidget.ProviderHelp(support) else null
-            updateLastBotMessage(text, mode, actionWidget = widget, replyId = pending.id,
-                suggestedWalkthroughId = getWalkthroughFeatureForPrompt(question, suggested))
-            recordChatTurn(question, text)
-        }
-
         viewModelScope.launch {
             if (selectedFaq == null && !faqRepository.isLoaded) {
                 kotlinx.coroutines.withTimeoutOrNull(1500) { _faqList.first { it.isNotEmpty() } }
             }
             if (session != _chatSessionId.value) return@launch
-            val faq = selectedFaq ?: faqRepository.findExactQuestionMatch(question)
+            val faq = selectedFaq ?: faqRepository.findAnswer(normalized)
+            val question = faq?.question ?: normalized
+            // Complete only the original bubble. A starter without a matching tutorial
+            // (e.g. Time of day versus the battery example) should not open another topic.
+            fun finish(text: String, mode: ResponseMode, suggested: String? = null) {
+                if (session != _chatSessionId.value || _messages.value.none { it.id == pending.id }) return
+                val widget = if (mode == ResponseMode.CLOUD_AI && support != null) ActionWidget.ProviderHelp(support) else null
+                val guide = if (faq?.starter != null || faq?.walkthrough != null) faq.walkthrough
+                    else FeatureMatcher.walkthroughFor(question, suggested)
+                updateLastBotMessage(text, mode, actionWidget = widget, replyId = pending.id,
+                    suggestedWalkthroughId = guide)
+                recordChatTurn(originalQuestion, text)
+            }
             // An exact FAQ is already a trusted source. No need to wait for the document index.
             val references = if (faq != null) {
                 listOf(faq.answer)
@@ -671,7 +682,7 @@ class OmniChatbotViewModel(
                 return@launch
             }
 
-            val contextText = if (faq != null) faq.answer.take(2500)
+            val contextText = if (faq != null) "Autonion FAQ: ${faq.question}\n${faq.answer}".take(2500)
                 else references.joinToString("\n---\n") { it.take(900) }.take(2500)
 
             // ── Stable system prompt — identity + rules only, NEVER changes ──
@@ -770,8 +781,8 @@ class OmniChatbotViewModel(
             }
 
             // Parse [WALKTHROUGH:feature_id] tag from the LLM response.
-            val walkthroughTagRegex = Regex("""\[WALKTHROUGH:(\w+)]""")
-            val bareTagRegex = Regex("""\[(flow_builder|gesture_recording|semantic_automation|cross_device|visual_trigger|screen_ml|system_context|debugger)]""")
+            val walkthroughTagRegex = Regex("""(?i)\[WALKTHROUGH:\s*(\w+)]""")
+            val bareTagRegex = Regex("""(?i)\[(flow_builder|gesture_recording|semantic_automation|cross_device|visual_trigger|screen_ml|system_context|debugger)]""")
             val tagMatch = rawAnswer?.let { walkthroughTagRegex.find(it) }
             val bareTagMatch = rawAnswer?.let { bareTagRegex.find(it) }
             val llmSuggestedFeature = tagMatch?.groupValues?.get(1)
@@ -782,8 +793,14 @@ class OmniChatbotViewModel(
                 ?.let { walkthroughTagRegex.replace(it, "") }
                 ?.let { bareTagRegex.replace(it, "") }
                 ?.trim()
+                ?.let { if (FeatureMatcher.matchFeature(question) == "semantic_automation")
+                    FeatureMatcher.canonicalHelpText(it) else it }
 
-            if (!answer.isNullOrBlank() && AssistantSafety.canDisplay(answer)) {
+            if (faq != null && answer != null && FeatureMatcher.isMissingAnswer(answer)) {
+                // A nonempty "no information" response is not a successful answer.
+                // The matching FAQ is authoritative and requires no second request.
+                finish(faq.answer, ResponseMode.FAQ)
+            } else if (!answer.isNullOrBlank() && AssistantSafety.canDisplay(answer)) {
                 val mode = when (currentMode) {
                     InferenceMode.LOCAL_SLM -> ResponseMode.ON_DEVICE_AI
                     InferenceMode.SERVER_LLM -> ResponseMode.OLLAMA_AI
@@ -892,17 +909,6 @@ class OmniChatbotViewModel(
                 }
             }
             .joinToString("\n")
-    }
-
-    private fun getWalkthroughFeatureForPrompt(
-        prompt: String,
-        llmSuggestedFeature: String? = null
-    ): String? {
-        return if (FeatureMatcher.isExcludedFromWalkthrough(prompt)) {
-            null
-        } else {
-            FeatureMatcher.matchFeature(prompt) ?: llmSuggestedFeature
-        }
     }
 
     private fun recordChatTurn(userText: String, assistantText: String) {

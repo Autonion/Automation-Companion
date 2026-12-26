@@ -410,6 +410,7 @@ private fun OmniChatSheet(
                                         }
                                     } else if (messages.isEmpty()) {
                                         ChatWelcome(
+                                            faqs = faqList,
                                             canAsk = isAIReady, verified = verified, model = model, compact = compact,
                                             status = if (currentInferenceMode == InferenceMode.LOCAL_SLM) slmLoadState.label else null,
                                             onModels = { page = ChatPage.Models },
@@ -1264,6 +1265,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
 
 @Composable
 private fun ChatWelcome(
+    faqs: List<FAQRepository.FAQ>,
     canAsk: Boolean, verified: Boolean, model: String, status: String?, compact: Boolean,
     onModels: () -> Unit, onBrowse: () -> Unit, onFlow: () -> Unit, suggest: (String) -> Unit
 ) {
@@ -1287,9 +1289,17 @@ private fun ChatWelcome(
             Column(Modifier.padding(horizontal = 18.dp).padding(top = if (tight) 0.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp)) {
                 if (canAsk) {
-                    val suggestions = listOf(HomeGlyph.Flow to "Help me build a morning routine",
-                        HomeGlyph.Network to "What can I trigger with Wi-Fi?",
-                        HomeGlyph.Debugger to "How do I troubleshoot a flow?")
+                    val suggestions = remember(faqs) {
+                        faqs.mapNotNull { faq ->
+                            val icon = when (faq.starter) {
+                                "routine" -> HomeGlyph.Flow
+                                "wifi" -> HomeGlyph.Network
+                                "troubleshoot" -> HomeGlyph.Debugger
+                                else -> return@mapNotNull null
+                            }
+                            if (faq.answer.isBlank()) null else icon to faq.question
+                        }
+                    }
                     suggestions.chunked(if (paired) 3 else 1).forEach { group ->
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
                             group.forEach { (glyph, question) ->
