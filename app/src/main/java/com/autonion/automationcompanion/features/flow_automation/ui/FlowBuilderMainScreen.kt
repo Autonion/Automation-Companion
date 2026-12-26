@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.flow_automation.ui
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -57,6 +58,7 @@ fun FlowBuilderMainScreen(
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("flow_builder")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Flow Builder",
             tips = listOf(
@@ -66,6 +68,7 @@ fun FlowBuilderMainScreen(
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Flow,
             tutorial = Tutorial.FLOW_BUILDER,
+            onShowWalkthrough = { startWalkthrough("flow_builder") },
             onDismiss = { onboardingPrefs.markTipSeen("flow_builder"); showTip = false }
         )
     }

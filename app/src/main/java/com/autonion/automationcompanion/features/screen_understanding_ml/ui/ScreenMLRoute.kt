@@ -70,6 +70,7 @@ fun ScreenMLRoute(onBack: () -> Unit) {
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("screen_ml")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "UI Recognition AI",
             tips = listOf(
@@ -79,6 +80,7 @@ fun ScreenMLRoute(onBack: () -> Unit) {
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Recognition,
             tutorial = Tutorial.SCREEN_UNDERSTANDING,
+            onShowWalkthrough = { startWalkthrough("screen_ml") },
             onDismiss = { onboardingPrefs.markTipSeen("screen_ml"); showTip = false }
         )
     }

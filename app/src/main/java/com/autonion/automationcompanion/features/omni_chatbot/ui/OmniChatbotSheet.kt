@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.omni_chatbot.ui
 
 import android.text.format.DateFormat
+import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughRegistry
 import androidx.activity.compose.BackHandler
 import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
 import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
@@ -115,7 +116,6 @@ fun OmniChatbotScaffold(
 ) {
     val isExpanded by viewModel.isExpanded.collectAsState()
     val walkthrough by viewModel.activeWalkthrough.collectAsState()
-    val stepIndex by viewModel.currentStepIndex.collectAsState()
     val isWalkthroughActive = walkthrough != null
 
     // Routes where the FAB should be hidden (they have their own bottom input bars / FABs)
@@ -183,15 +183,9 @@ fun OmniChatbotScaffold(
         }
 
         // ── Companion Floating Widget (visible during walkthroughs) ──
-        if (isWalkthroughActive && !isExpanded) {
-            walkthrough?.let { script ->
-                CompanionFloatingBar(
-                    walkthrough = script,
-                    stepIndex = stepIndex,
-                    onPrevious = { viewModel.previousWalkthroughStep() },
-                    onNext = { viewModel.nextWalkthroughStep() },
-                    onDismiss = { viewModel.dismissWalkthrough() }
-                )
+        walkthrough?.let { script ->
+            key(script.featureId) {
+                WalkthroughReader(script, visible = !isExpanded, onDismiss = viewModel::dismissWalkthrough)
             }
         }
     }
@@ -1599,10 +1593,10 @@ private fun ChatBubble(
             }
 
             // Suggested Walkthrough Button
-            message.suggestedWalkthroughId?.let { featureId ->
+            message.suggestedWalkthroughId?.let(WalkthroughRegistry::getScript)?.let { guide ->
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(
-                    onClick = { onStartWalkthrough(featureId) },
+                    onClick = { onStartWalkthrough(guide.featureId) },
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = AccentBlue
                     ),
@@ -1617,7 +1611,7 @@ private fun ChatBubble(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Take a Walkthrough", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Walkthrough · " + guide.featureName, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
 

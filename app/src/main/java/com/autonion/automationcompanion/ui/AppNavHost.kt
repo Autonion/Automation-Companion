@@ -104,9 +104,10 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
     val crossDeviceManager = remember {
         com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.getInstance(context)
     }
-    val omniViewModel = remember {
+    // Keep the active walkthrough and its step when the window rotates or folds.
+    val omniViewModel = viewModel {
         OmniChatbotViewModel(
-            context = context,
+            context = context.applicationContext,
             intentClassifier = intentClassifier,
             crossDeviceManager = crossDeviceManager
         )

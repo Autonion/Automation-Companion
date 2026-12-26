@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -38,6 +39,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("gesture_recording")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Gesture Recording",
             tips = listOf(
@@ -47,6 +49,7 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Gesture,
             tutorial = Tutorial.GESTURE,
+            onShowWalkthrough = { startWalkthrough("gesture_recording") },
             onDismiss = { onboardingPrefs.markTipSeen("gesture_recording"); showTip = false }
         )
     }

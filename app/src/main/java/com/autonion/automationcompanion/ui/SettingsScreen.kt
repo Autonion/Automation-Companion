@@ -21,10 +21,13 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.BuildConfig
 import com.autonion.automationcompanion.ui.components.*
 import com.autonion.automationcompanion.features.settings.*
+import com.autonion.automationcompanion.features.omni_chatbot.ui.WalkthroughReader
 
 @Composable
 internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    var showGuides by rememberSaveable { mutableStateOf(false) }
+    if (showGuides) WalkthroughReader(onDismiss = { showGuides = false })
     // Keep the active subpage and the file picker registrations across pane changes.
     var backupPage by rememberSaveable { mutableStateOf(BackupPage.Export) }
     val details = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -73,8 +76,10 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             val feedback: @Composable () -> Unit = {
                 PanelTitle("Help & feedback")
                 AppPanel {
+                    PanelRow(HomeGlyph.Book, "Walkthroughs", "Step-by-step screenshot guides",
+                        { showGuides = true }, compact = tabletop)
                     PanelRow(null, "Video tutorials", "Watch feature demos on YouTube",
-                        { selection = "tutorials" }, selected = split && selection == "tutorials", compact = tabletop,
+                        { selection = "tutorials" }, divider = true, selected = split && selection == "tutorials", compact = tabletop,
                         leading = { WorkspaceIcon(WorkspaceGlyph.Play, Modifier.size(30.dp)) })
                     PanelRow(HomeGlyph.Mail, "Email the developer", "Report a bug privately", email, true, compact = tabletop)
                     PanelRow(HomeGlyph.Ticket, "Open a GitHub issue", "Public issue tracker", github, true, compact = tabletop)

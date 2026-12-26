@@ -7,6 +7,7 @@ import android.content.Intent
 import android.util.Log
 import android.view.KeyEvent
 import com.autonion.automationcompanion.features.omni_chatbot.companion.FeatureMatcher
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
 import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughRegistry
 import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughScript
 import androidx.lifecycle.ViewModel
@@ -186,9 +187,6 @@ class OmniChatbotViewModel(
     // ─── Companion Walkthrough State ──────────────────────────
     private val _activeWalkthrough = MutableStateFlow<WalkthroughScript?>(null)
     val activeWalkthrough: StateFlow<WalkthroughScript?> = _activeWalkthrough.asStateFlow()
-
-    private val _currentStepIndex = MutableStateFlow(0)
-    val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
 
     private val _navigationEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val navigationEvent: SharedFlow<String> = _navigationEvent
@@ -1259,8 +1257,14 @@ class OmniChatbotViewModel(
             return
         }
 
+        if (script.featureId == "semantic_automation" && !AssistedRecording.supported) {
+            addMessage(OmniChatMessage(
+                text = "Record with assistance needs Android 11 or later. You can still build a flow manually.",
+                isUser = false, mode = ResponseMode.SYSTEM
+            ))
+            return
+        }
         _activeWalkthrough.value = script
-        _currentStepIndex.value = 0
         _walkthroughFromOmniChat = fromOmniChat
         collapse() // Hide the chat sheet
 
@@ -1268,59 +1272,17 @@ class OmniChatbotViewModel(
         // not when triggered from a feature's own info button.
         if (fromOmniChat) {
             addMessage(OmniChatMessage(
-                text = "\uD83E\uDDED Starting guided walkthrough: ${script.featureName}\n${script.description}",
+                text = "${script.featureName}\n${script.example.title}",
                 isUser = false,
                 mode = ResponseMode.COMPANION
             ))
         }
 
-        // Navigate to the first step's route — but only if we're not already there.
-        // Without this check, pressing the walkthrough icon from inside the feature
-        // re-pushes the same route, causing an abrupt slide-in animation.
-        val firstStep = script.steps.firstOrNull()
-        firstStep?.targetRoute?.let { route ->
-            val current = _currentRoute.value
-            if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                _navigationEvent.tryEmit(route)
-            }
-        }
-
-        Log.d(TAG, "Walkthrough started: ${script.featureId} (${script.steps.size} steps)")
-    }
-
-    /** Advance to the next walkthrough step. */
-    fun nextWalkthroughStep() {
-        val script = _activeWalkthrough.value ?: return
-        val nextIndex = _currentStepIndex.value + 1
-        if (nextIndex >= script.steps.size) {
-            // Reached the end
-            dismissWalkthrough()
-            return
-        }
-        _currentStepIndex.value = nextIndex
-
-        // Navigate if the step has a target route and we're not already there
-        script.steps[nextIndex].targetRoute?.let { route ->
-            val current = _currentRoute.value
-            if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                _navigationEvent.tryEmit(route)
-            }
-        }
-    }
-
-    /** Go back to the previous walkthrough step. */
-    fun previousWalkthroughStep() {
-        val currentIndex = _currentStepIndex.value
-        if (currentIndex > 0) {
-            _currentStepIndex.value = currentIndex - 1
-
-            val script = _activeWalkthrough.value ?: return
-            script.steps[currentIndex - 1].targetRoute?.let { route ->
-                val current = _currentRoute.value
-                if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                    _navigationEvent.tryEmit(route)
-                }
-            }
+        // Opening a guide can bring its feature into view. Reading the example never
+        // navigates the underlying screen or executes an action on the user's behalf.
+        val current = _currentRoute.value
+        if (current == null || !current.contains(script.route.substringAfterLast("/"))) {
+            _navigationEvent.tryEmit(script.route)
         }
     }
 
@@ -1329,12 +1291,11 @@ class OmniChatbotViewModel(
         val wasActive = _activeWalkthrough.value != null
         val wasFromOmniChat = _walkthroughFromOmniChat
         _activeWalkthrough.value = null
-        _currentStepIndex.value = 0
         _walkthroughFromOmniChat = false
 
         if (wasActive && wasFromOmniChat) {
             addMessage(OmniChatMessage(
-                text = "Walkthrough complete! Feel free to ask me anything else. \uD83D\uDE0A",
+                text = "Walkthrough closed. What else would you like to know?",
                 isUser = false,
                 mode = ResponseMode.COMPANION
             ))

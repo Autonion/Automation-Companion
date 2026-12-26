@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.visual_trigger.ui
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,7 @@ fun VisualTriggerRoute(
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("visual_trigger")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Visual Trigger",
             tips = listOf(
@@ -57,6 +59,7 @@ fun VisualTriggerRoute(
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Visual,
             tutorial = Tutorial.VISUAL_TRIGGERS,
+            onShowWalkthrough = { startWalkthrough("visual_trigger") },
             onDismiss = { onboardingPrefs.markTipSeen("visual_trigger"); showTip = false }
         )
     }

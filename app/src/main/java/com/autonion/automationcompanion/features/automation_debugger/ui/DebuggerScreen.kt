@@ -52,6 +52,7 @@ fun DebuggerScreen(
             ),
             icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Debugger,
             tutorial = Tutorial.DEBUGGER,
+            onShowWalkthrough = { startWalkthrough("debugger") },
             onDismiss = { onboardingPrefs.markTipSeen("debugger"); showTip = false }
         )
     }

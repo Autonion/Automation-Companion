@@ -138,6 +138,12 @@ fun FlowListScreen(
                                     TutorialMenuItem(Tutorial.RECORD_WITH_ASSISTANCE) { more = false }
                                 }
                                 DropdownMenuItem({ Text("Take a walkthrough") }, { more = false; startWalkthrough("flow_builder") })
+                                if (AssistedRecording.supported) {
+                                    DropdownMenuItem({ Text("Assisted recording example") }, {
+                                        more = false
+                                        startWalkthrough("semantic_automation")
+                                    })
+                                }
                             }
                         }
                     }

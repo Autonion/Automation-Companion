@@ -1,389 +1,123 @@
 package com.autonion.automationcompanion.features.omni_chatbot.ui
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.NavigateBefore
-import androidx.compose.material.icons.automirrored.filled.NavigateNext
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.autonion.automationcompanion.features.omni_chatbot.companion.StepType
-import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughScript
+import androidx.compose.ui.unit.*
+import com.autonion.automationcompanion.features.omni_chatbot.companion.GuideDevice
+import com.autonion.automationcompanion.ui.components.*
 import kotlin.math.roundToInt
 
-// ─── Colors ──────────────────────────────────────────────
-private val CompanionPurple = Color(0xFF7C4DFF)
-private val CompanionBlue = Color(0xFF448AFF)
-private val CompanionTeal = Color(0xFF00BFA5)
-private val BubbleBg = Color(0xFF1A1D2E)
-private val BubbleBorder = Color.White.copy(alpha = 0.1f)
-
-/**
- * A compact, draggable "Shimeji-style" companion widget.
- *
- * Consists of a small mascot avatar bubble that can be dragged anywhere on screen.
- * Tapping it toggles a compact speech bubble with the current walkthrough instruction.
- * Designed to be non-intrusive and not block screen content.
- *
- * @param walkthrough   The active walkthrough script.
- * @param stepIndex     Current step index (0-based).
- * @param onPrevious    Called when the user taps "Previous".
- * @param onNext        Called when the user taps "Next".
- * @param onDismiss     Called when the user taps close/stop.
- */
 @Composable
-fun CompanionFloatingBar(
-    walkthrough: WalkthroughScript,
-    stepIndex: Int,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val step = walkthrough.steps.getOrNull(stepIndex) ?: return
-    val totalSteps = walkthrough.steps.size
-    val isFirstStep = stepIndex == 0
-    val isLastStep = stepIndex == totalSteps - 1
-
-    // Whether the speech bubble is expanded
-    var isBubbleExpanded by remember { mutableStateOf(true) }
-
-    val density = LocalDensity.current
-
-    // Subtle breathing animation for the mascot
-    val infiniteTransition = rememberInfiniteTransition(label = "companionBreath")
-    val breathScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "breathe"
-    )
-
-    // Step change: auto-expand bubble and animate text
-    LaunchedEffect(stepIndex) {
-        isBubbleExpanded = true
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-    ) {
-        val maxX = with(density) { (maxWidth - 48.dp).toPx().coerceAtLeast(0f) }
-        val maxY = with(density) { (maxHeight - 48.dp).toPx().coerceAtLeast(0f) }
-        var offsetX by remember(maxX) { mutableFloatStateOf((maxX - with(density) { 16.dp.toPx() }).coerceAtLeast(0f)) }
-        var offsetY by remember(maxY) { mutableFloatStateOf((maxY - with(density) { 132.dp.toPx() }).coerceAtLeast(0f)) }
-
-        // ── Speech Bubble (positioned relative to mascot) ──
-        AnimatedVisibility(
-            visible = isBubbleExpanded,
-            enter = fadeIn(tween(200)) + scaleIn(
-                tween(250),
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
-            ),
-            exit = fadeOut(tween(150)) + scaleOut(
-                tween(200),
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
-            ),
-            modifier = Modifier.offset {
-                IntOffset(
-                    // Bubble positioned to the left of the mascot
-                    (offsetX - with(density) { 232.dp.toPx() }).roundToInt()
-                        .coerceAtLeast(with(density) { 8.dp.toPx().roundToInt() }),
-                    // Bubble positioned above the mascot
-                    (offsetY - with(density) { 52.dp.toPx() }).roundToInt()
-                        .coerceAtLeast(with(density) { 8.dp.toPx().roundToInt() })
-                )
-            }
-        ) {
-            SpeechBubble(
-                featureName = walkthrough.featureName,
-                instruction = step.instruction,
-                highlightHint = step.highlightHint,
-                stepType = step.stepType,
-                stepIndex = stepIndex,
-                totalSteps = totalSteps,
-                isFirstStep = isFirstStep,
-                isLastStep = isLastStep,
-                onPrevious = onPrevious,
-                onNext = onNext,
-                onDismiss = onDismiss,
-                onCollapse = { isBubbleExpanded = false }
-            )
-        }
-
-        // ── Mascot Avatar (draggable) ──
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                .size(48.dp)
-                .shadow(8.dp, CircleShape)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(CompanionPurple, CompanionBlue)
-                    )
-                )
-                .clickable { isBubbleExpanded = !isBubbleExpanded }
-                .pointerInput(maxX, maxY) {
-                    detectDragGestures { change, dragAmount ->
+internal fun CompanionFloatingBar(state: GuideReaderState, close: () -> Unit) {
+    val script = checkNotNull(state.guide)
+    val step = state.step
+    val mini = state.view == GuideView.Minimized
+    val count = "${state.index + 1} / ${state.topic.steps.size}"
+    // Store placement as fractions so resizing, rotating or minimizing keeps the handle reachable.
+    var horizontal by rememberSaveable { mutableFloatStateOf(1f) }
+    var vertical by rememberSaveable { mutableFloatStateOf(-1f) }
+    Workspace(Modifier.fillMaxSize().safeDrawingPadding(), includeFlatFold = true) { size ->
+        size.GuidePane {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(10.dp)) {
+                var measured by remember { mutableStateOf(IntSize.Zero) }
+                val right = (constraints.maxWidth - measured.width).coerceAtLeast(0).toFloat()
+                val bottom = (constraints.maxHeight - measured.height).coerceAtLeast(0).toFloat()
+                val clearance = with(LocalDensity.current) { if (maxHeight >= 480.dp) 78.dp.toPx() else 0f }
+                fun origin() = Offset(horizontal * right,
+                    if (vertical < 0) (bottom - clearance).coerceAtLeast(0f) else bottom * vertical)
+                val drag = Modifier.pointerInput(right, bottom, clearance) {
+                    detectDragGestures { change, delta ->
                         change.consume()
-                        offsetX = (offsetX + dragAmount.x)
-                            .coerceIn(0f, maxX)
-                        offsetY = (offsetY + dragAmount.y)
-                            .coerceIn(0f, maxY)
+                        val next = origin() + delta
+                        if (right > 0f) horizontal = (next.x / right).coerceIn(0f, 1f)
+                        if (bottom > 0f) vertical = (next.y / bottom).coerceIn(0f, 1f)
                     }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                when (step.stepType) {
-                    StepType.NAVIGATE -> Icons.Default.Explore
-                    StepType.OBSERVE -> Icons.Default.Visibility
-                    StepType.ACTION -> Icons.Default.TouchApp
-                },
-                contentDescription = "Companion",
-                modifier = Modifier
-                    .size(24.dp)
-                    .scale(breathScale),
-                tint = Color.White
-            )
-        }
-
-        // ── Step counter badge on mascot ──
-        Box(
-            modifier = Modifier
-                .offset {
-                    IntOffset(
-                        (offsetX + with(density) { 28.dp.toPx() }).roundToInt(),
-                        (offsetY - with(density) { 4.dp.toPx() }).roundToInt()
-                    )
                 }
-                .clip(RoundedCornerShape(8.dp))
-                .background(CompanionTeal)
-                .padding(horizontal = 5.dp, vertical = 1.dp)
-                .clickable { isBubbleExpanded = !isBubbleExpanded },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "${stepIndex + 1}/$totalSteps",
-                color = Color.White,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-/**
- * Compact speech bubble with walkthrough instruction and mini controls.
- */
-@Composable
-private fun SpeechBubble(
-    featureName: String,
-    instruction: String,
-    highlightHint: String?,
-    stepType: StepType,
-    stepIndex: Int,
-    totalSteps: Int,
-    isFirstStep: Boolean,
-    isLastStep: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onDismiss: () -> Unit,
-    onCollapse: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = BubbleBg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
-        modifier = Modifier.widthIn(max = 230.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp)
-        ) {
-            // ── Header: Feature name + collapse/dismiss ──
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // Compact step-type dot
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (stepType) {
-                                StepType.NAVIGATE -> CompanionBlue
-                                StepType.OBSERVE -> CompanionTeal
-                                StepType.ACTION -> CompanionPurple
-                            }
-                        )
-                )
-                Spacer(Modifier.width(6.dp))
-
-                Text(
-                    text = featureName,
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                // Collapse button
-                Icon(
-                    Icons.Default.Remove,
-                    contentDescription = "Collapse",
-                    tint = Color.White.copy(alpha = 0.4f),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { onCollapse() }
-                )
-                Spacer(Modifier.width(4.dp))
-
-                // Dismiss
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "Stop walkthrough",
-                    tint = Color.White.copy(alpha = 0.4f),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { onDismiss() }
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // ── Instruction text ──
-            AnimatedContent(
-                targetState = stepIndex,
-                transitionSpec = {
-                    (fadeIn(tween(200)) + slideInHorizontally(tween(200)) { it / 3 })
-                        .togetherWith(fadeOut(tween(120)) + slideOutHorizontally(tween(120)) { -it / 3 })
-                },
-                label = "instructionAnim"
-            ) { animatedStepIndex ->
-                // AnimatedContent needs us to use the target state for correct transitions
-                key(animatedStepIndex) {
-                    Text(
-                        text = instruction,
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            // ── Highlight hint ──
-            highlightHint?.let { hint ->
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.AdsClick,
-                        contentDescription = null,
-                        tint = CompanionTeal.copy(alpha = 0.6f),
-                        modifier = Modifier.size(10.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = hint,
-                        color = CompanionTeal.copy(alpha = 0.6f),
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // ── Mini controls ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Previous
-                if (!isFirstStep) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.NavigateBefore,
-                        contentDescription = "Previous",
-                        tint = Color.White.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable { onPrevious() }
-                            .padding(3.dp)
-                    )
+                val position = Modifier.absoluteOffset {
+                    val p = origin()
+                    IntOffset(p.x.roundToInt(), p.y.roundToInt())
+                }.onSizeChanged { measured = it }
+                if (mini) {
+                    Surface(onClick = { state.view = GuideView.Floating },
+                        modifier = position.widthIn(max = 245.dp).then(drag),
+                        color = guidePanel, contentColor = panels.ink, shadowElevation = 8.dp,
+                        shape = RoundedCornerShape(30.dp), border = BorderStroke(1.dp, panels.edge)) {
+                        Row(Modifier.heightIn(min = 54.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GuideIcon(script, Modifier.size(22.dp))
+                            Text(script.featureName, Modifier.weight(1f, fill = false), fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(count, color = panels.sub, fontSize = 13.sp)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Resume walkthrough", Modifier.size(18.dp))
+                        }
+                    }
                 } else {
-                    Spacer(Modifier.width(22.dp))
-                }
-
-                // Progress dots
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    for (i in 0 until totalSteps) {
-                        Box(
-                            modifier = Modifier
-                                .size(if (i == stepIndex) 6.dp else 4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (i == stepIndex) CompanionTeal
-                                    else if (i < stepIndex) CompanionPurple.copy(alpha = 0.5f)
-                                    else Color.White.copy(alpha = 0.15f)
-                                )
-                        )
+                    val short = maxHeight < 400.dp
+                    Surface(modifier = position.widthIn(max = 370.dp).fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp), color = guidePanel, contentColor = panels.ink,
+                        border = BorderStroke(1.dp, panels.edge), shadowElevation = 9.dp) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).heightIn(min = 48.dp).then(drag),
+                                    verticalArrangement = Arrangement.Center) {
+                                    Spacer(Modifier.align(Alignment.CenterHorizontally).size(42.dp, 4.dp)
+                                        .background(panels.edge, RoundedCornerShape(2.dp)))
+                                    Text(script.featureName, Modifier.padding(top = 5.dp),
+                                        fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton({ state.view = GuideView.Minimized }) {
+                                    Icon(Icons.Rounded.Remove, "Minimize walkthrough")
+                                }
+                                IconButton(close) { Icon(Icons.Rounded.Close, "Close walkthrough") }
+                            }
+                            key(step) {
+                                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                                    .clickable(onClickLabel = "Expand walkthrough") { state.view = GuideView.Step },
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (step.device != GuideDevice.Phone) GuideDeviceLabel(step)
+                                    GuideScreenshot(step, Modifier.fillMaxWidth().height(if (short) 92.dp else 116.dp)
+                                        .clickable(onClickLabel = "See full screenshot") { state.preview = true })
+                                    Text(step.title, fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
+                                    Text(step.instruction, fontSize = 14.sp, lineHeight = 20.sp, color = panels.sub)
+                                }
+                            }
+                            Row(Modifier.padding(vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (state.index > 0) {
+                                    IconButton({ state.select(state.index - 1) }) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Previous step")
+                                    }
+                                }
+                                FilledTonalButton({ state.view = GuideView.Index }, Modifier.weight(1.15f).heightIn(min = 50.dp),
+                                    contentPadding = PaddingValues(4.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(guideAccent.copy(.12f), guideAccent)) {
+                                    Icon(Icons.AutoMirrored.Rounded.List, "All steps", Modifier.size(18.dp))
+                                    Text("  $count", fontSize = 14.sp)
+                                }
+                                GuideNext(state, close, Modifier.weight(1f))
+                            }
+                        }
                     }
-                }
-
-                // Next / Finish
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isLastStep) CompanionTeal.copy(alpha = 0.9f)
-                            else CompanionPurple.copy(alpha = 0.8f)
-                        )
-                        .clickable { onNext() }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isLastStep) "Done ✓" else "Next →",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
             }
         }
