@@ -17,7 +17,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal data class WindowStamp(val id: Int, val generation: Long, val bounds: Rect, val width: Int, val height: Int)
-internal class RecorderWindowChanged(message: String = "The screen changed. Find the control again.") : IllegalStateException(message)
+internal open class RecorderWindowChanged(message: String = "The screen changed. Find the control again.") : IllegalStateException(message)
+internal class StopPlacementChanged : RecorderWindowChanged("Finish moving Stop and try again.")
 internal data class RecorderControl(val selector: RecordedSelector, val bounds: Rect, val node: AccessibilityNodeInfo,
                                     val rowName: String? = null, val fieldPath: List<Int>? = null) {
     val isTextField get() = node.isEditable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -499,7 +500,7 @@ internal object RecorderWindow {
             // Only the actual, stationary Stop window can be handled separately by playback.
             if (bar != null && bar.id >= 0 && other.id == bar.id && other.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
                 !other.isActive && !other.isFocused && !other.isInPictureInPictureMode) {
-                if (!bar.matches(other)) throw RecorderWindowChanged("Finish moving Stop and try again.")
+                if (!bar.matches(other)) throw StopPlacementChanged()
                 continue
             }
             if ((other.type == -1 || other.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&

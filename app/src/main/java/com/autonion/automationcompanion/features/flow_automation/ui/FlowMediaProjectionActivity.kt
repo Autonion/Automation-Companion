@@ -132,7 +132,9 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                         putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, true)
                         putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID, nodeId)
                         intent.getStringExtra("EXTRA_FLOW_ML_JSON")?.let { putExtra("EXTRA_FLOW_ML_JSON", it) }
-                        intent.getStringExtra("EXTRA_FLOW_NODE_MODE")?.let { putExtra("EXTRA_FLOW_NODE_MODE", it) }
+                        intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE)?.let {
+                            putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE, it)
+                        }
                         intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false).let { if (it) putExtra("EXTRA_CLEAR_ON_START", true) }
                     }
                     androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
@@ -215,7 +217,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                     showDialog = showMediaProjectionDisclosure,
                     title = "Screen Capture Required",
                     description = if (intent.action == ACTION_RECORD_CROP) {
-                        "The Visual Trigger editor uses a capture of the selected app. Saving stores its image and target regions with this flow on your device. Finish recording to end sharing."
+                        "Android will share the display so Trace can capture the selected app. Text (OCR) reads words on this device and saves the line you choose. Image Match saves your selected crop. Finish recording to end sharing."
                     } else if (intent.action == ACTION_START_VISUAL_OVERLAY) {
                         "Use Capture image to select a region for this flow. Saved target images are stored locally. You can also choose to keep the full screenshot."
                     } else if (requiresFullScreenCapture) {

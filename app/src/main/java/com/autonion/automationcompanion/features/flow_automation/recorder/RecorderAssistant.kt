@@ -334,6 +334,7 @@ internal class RecorderAssistant(
             if (state.highlighted) add(ReplyKind.REJECT)
             add(ReplyKind.PICK)
             add(ReplyKind.IMAGE)
+            add(ReplyKind.OCR)
             add(ReplyKind.RESCAN)
             if (state.canAddCondition) add(ReplyKind.CONDITION)
         }
@@ -341,6 +342,7 @@ internal class RecorderAssistant(
             """Interpret a follow-up in the current Flow Builder step. Never start a new task.
             Return only JSON {"kind":"UNKNOWN"} or one of ${allowed.joinToString()} in kind.
             REJECT rules out this suggestion. PICK lets the user point. IMAGE opens the image editor.
+            OCR lets the user select visible words as a tap target, not type a message or read text into a variable.
             RESCAN reads this screen again. CONDITION opens the condition editor. If uncertain use UNKNOWN.""".trimIndent(),
             text, buildJsonObject { put("step", json.encodeToJsonElement(state)); put("reply", text) }.toString())
         val kind = runCatching { json.parseToJsonElement(responseBody(response)).jsonObject["kind"]?.jsonPrimitive?.content }.getOrNull()

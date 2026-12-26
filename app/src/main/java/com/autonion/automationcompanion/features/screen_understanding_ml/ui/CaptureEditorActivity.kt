@@ -12,14 +12,14 @@ import com.autonion.automationcompanion.ui.theme.AppTheme
 
 class CaptureEditorActivity : ComponentActivity() {
     private lateinit var model: CaptureEditorViewModel
-    private var pickedId: String? = null
+    private var pickedTarget: String? = null
     private val ownsCaptureSession get() = !intent.hasExtra("PRESET_ID") && !intent.hasExtra(RecorderNodeEditor.SESSION)
 
     private var recording: kotlinx.coroutines.DisposableHandle? = null
 
     override fun onDestroy() {
         recording?.dispose()
-        if (isFinishing) RecorderNodeEditor.finish(intent.getStringExtra(RecorderNodeEditor.SESSION), pickedId)
+        if (isFinishing) RecorderNodeEditor.finish(intent.getStringExtra(RecorderNodeEditor.SESSION), pickedTarget)
         super.onDestroy()
     }
 
@@ -34,7 +34,8 @@ class CaptureEditorActivity : ComponentActivity() {
                 CaptureEditorScreen(model,
                     onCancel = { finish() },
                     onSaved = {
-                        if (model.pickingTarget) pickedId = model.selected?.anchor?.id
+                        if (model.pickingOcr) pickedTarget = model.selected?.anchor?.text
+                        else if (model.pickingTarget) pickedTarget = model.selected?.anchor?.id
                         else Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
                         if (ownsCaptureSession) moveTaskToBack(true)
                         finish()

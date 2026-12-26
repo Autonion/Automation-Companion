@@ -1,6 +1,7 @@
 package com.autonion.automationcompanion.features.screen_understanding_ml.ui
 
 import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderNodeEditor
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOcr
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -10,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLMode
 import com.autonion.automationcompanion.features.screen_understanding_ml.core.*
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.PresetRepository
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.CaptureMetadataStore
@@ -38,12 +40,24 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
     private var original: AutomationPreset? = null
     private val undo = ArrayDeque<List<AutomationStep>>()
     private val ocrEngine = lazy { OcrEngine() }
+    private val detector = lazy { PerceptionLayer(application) }
     private val ocrLock = Mutex()
+    // Converting recognition results allocates new target IDs. Keep them stable across tabs.
+    private var pageOcr: Deferred<List<UIElement>>? = null
     private val analyses = mutableMapOf<String, List<UIElement>>()
-    private val textAnalyses = java.util.concurrent.ConcurrentHashMap<String, OcrResult>()
+    private val textAnalyses = java.util.concurrent.ConcurrentHashMap<String, List<UIElement>>()
     private var analysisVersion = 0
     private var analysisJob: Job? = null
     private var pageJob: Job? = null
+
+    init {
+        // A native detection can outlive cancellation. Release the editor's engines
+        // after the last worker exits, without blocking the main thread on inference.
+        viewModelScope.coroutineContext.job.invokeOnCompletion {
+            if (detector.isInitialized()) detector.value.close()
+            if (ocrEngine.isInitialized()) ocrEngine.value.close()
+        }
+    }
 
     var steps by mutableStateOf<List<AutomationStep>>(emptyList(), neverEqualPolicy()); private set
     internal var pages by mutableStateOf<List<CapturePage>>(emptyList()); private set
@@ -62,6 +76,7 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
     var dirty by mutableStateOf(false); private set
     var canUndo by mutableStateOf(false); private set
     var pickingTarget = false; private set
+    var pickingOcr = false; private set
     var standaloneEdit = false; private set
     var flowMode = false; private set
     var a11yOnly = false; private set
@@ -81,6 +96,8 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         standaloneEdit = intent.hasExtra("PRESET_ID")
         flowMode = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
         a11yOnly = intent.getBooleanExtra("A11Y_ONLY_MODE", false)
+        pickingOcr = pickingTarget && !a11yOnly &&
+            intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE) == ScreenMLMode.OCR.name
         viewModelScope.launch {
             try {
                 original = if (standaloneEdit) withContext(Dispatchers.IO) {
@@ -122,8 +139,13 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
                 if (imagePath != null && pages.none { it.path == imagePath }) {
                     pages = pages + CapturePage(imagePath, imagePath, 0f, 0f, metadataPath)
                 }
-                mode = saved.get<String>("mode")?.let(EditorDisplayMode::valueOf)
-                    ?: if (standaloneEdit) EditorDisplayMode.SELECTED else EditorDisplayMode.ELEMENTS
+                mode = saved.get<String>("mode")?.let(EditorDisplayMode::valueOf) ?: when {
+                    standaloneEdit -> EditorDisplayMode.SELECTED
+                    flowMode && !a11yOnly &&
+                        intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE) == ScreenMLMode.OCR.name ->
+                        EditorDisplayMode.TEXT
+                    else -> EditorDisplayMode.ELEMENTS
+                }
                 selectedId = saved["selectedId"]
                 dirty = saved["dirty"] ?: false
                 navigate(saved["page"] ?: if (standaloneEdit) 0 else pages.lastIndex.coerceAtLeast(0))
@@ -140,6 +162,8 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         pageIndex = index.coerceIn(pages.indices)
         saved["page"] = pageIndex
         pageJob?.cancel()
+        pageOcr?.cancel()
+        pageOcr = null
         analysisVersion++
         analysisJob?.cancel()
         bitmap = null
@@ -162,12 +186,15 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
             }
             loading = false
             elements = analyses[current.key].orEmpty()
-            textElements = textAnalyses[current.key]?.textElements().orEmpty()
+            textElements = textAnalyses[current.key].orEmpty()
             scanIfNeeded()
         }
     }
 
     fun chooseMode(value: EditorDisplayMode) {
+        if (pickingOcr && value != EditorDisplayMode.TEXT) return
+        if (value == mode && scanning) return
+        if (value == EditorDisplayMode.TEXT && pageAccessibilityOnly) return
         mode = value
         saved["mode"] = value.name
         scanIfNeeded()
@@ -178,22 +205,36 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         val source = bitmap ?: return
         val metadata = captureMetadata
         val accessibilityOnly = pageAccessibilityOnly
-        if (loading || mode == EditorDisplayMode.SELECTED) return
+        if (loading) return
         val requested = mode
-        if (requested == EditorDisplayMode.ELEMENTS && analyses.containsKey(current.key)) return
-        if (requested == EditorDisplayMode.TEXT && textAnalyses.containsKey(current.key)) return
         analysisJob?.cancel()
         val version = ++analysisVersion
+        scanning = false
+        if (requested == EditorDisplayMode.SELECTED) return
+        if (requested == EditorDisplayMode.ELEMENTS && analyses.containsKey(current.key)) return
+        if (requested == EditorDisplayMode.TEXT) {
+            textAnalyses[current.key]?.let {
+                textElements = it
+                return
+            }
+        }
+        // Both tabs may need the same pass. Switching tabs must not discard an
+        // in-flight ML Kit request or start another recognition of the same frame.
+        val recognition = pageOcr?.takeUnless { it.isCancelled } ?: viewModelScope.async(
+            Dispatchers.Default, start = CoroutineStart.LAZY
+        ) {
+            ocrLock.withLock {
+                textAnalyses[current.key] ?: ocrEngine.value.recognizeText(source).textElements()
+                    .also { textAnalyses[current.key] = it }
+            }
+        }.also { pageOcr = it }
         analysisJob = viewModelScope.launch {
             scanning = true
             try {
                 withContext(Dispatchers.Default) {
-                    suspend fun recognize(): OcrResult = ocrLock.withLock {
-                        textAnalyses[current.key] ?: ocrEngine.value.recognizeText(source).also { textAnalyses[current.key] = it }
-                    }
                     if (requested == EditorDisplayMode.TEXT) {
-                        val result = recognize()
-                        withContext(Dispatchers.Main) { textElements = result.textElements() }
+                        val lines = recognition.await()
+                        withContext(Dispatchers.Main) { textElements = lines }
                     } else {
                         val accessibility = metadata?.accessibilityElements.orEmpty()
                         val capturedText = metadata?.textNodes.orEmpty()
@@ -204,16 +245,28 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
                                     it.text, source = "accessibility")
                             }
                         } else {
-                            val detector = PerceptionLayer(getApplication())
-                            val visual = try { detector.detect(source) } finally { detector.close() }
-                            val combined = AccessibilityAugmenter.Snapshot(accessibility, capturedText).merge(visual)
+                            val snapshot = AccessibilityAugmenter.Snapshot(accessibility, capturedText)
+                            if (accessibility.isEmpty() && capturedText.isEmpty()) {
+                                // Without any labels, visual matches always need OCR.
+                                recognition.start()
+                            } else if (flowMode && accessibility.isNotEmpty()) {
+                                // Let the user select a named control while visual detection
+                                // fills gaps. Never offer a page-sized web container early.
+                                val ready = snapshot.merge(emptyList()).filter {
+                                    !it.text.isNullOrBlank() && it.bounds.height() < source.height * .45f
+                                }
+                                if (ready.isNotEmpty()) withContext(Dispatchers.Main) { elements = ready }
+                            }
+                            val visual = detector.value.detect(source)
+                            ensureActive()
+                            val combined = snapshot.merge(visual)
                             // A browser can expose only its toolbar and a single large page container.
                             val sparse = combined.count { it.bounds.height() < source.height * .45f } < 8 ||
                                 combined.none { it.bounds.centerY() in source.height * .3f..source.height * .85f }
                             if (!sparse && combined.none { it.text.isNullOrBlank() }) combined else try {
-                                val result = recognize()
-                                val enriched = OcrMatching.enrich(combined, result)
-                                if (sparse) OcrMatching.withUncoveredLines(enriched, result.textElements(), source.height)
+                                val lines = recognition.await()
+                                val enriched = OcrMatching.enrichWithText(combined, lines)
+                                if (sparse) OcrMatching.withUncoveredLines(enriched, lines, source.height)
                                 else enriched
                             }
                             catch (failure: Exception) {
@@ -224,7 +277,7 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
                         withContext(Dispatchers.Main) {
                             analyses[current.key] = detected
                             elements = detected
-                            textElements = textAnalyses[current.key]?.textElements().orEmpty()
+                            textElements = textAnalyses[current.key].orEmpty()
                         }
                     }
                 }
@@ -245,6 +298,15 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
     }
 
     fun add(element: UIElement) {
+        if (pickingOcr) {
+            if (element.source != "ocr" || element.text.isNullOrBlank()) return
+            try {
+                if (TraceOcr.uniqueLine(element.text, textElements.map { it.text.orEmpty() }) == null) return
+            } catch (e: IllegalStateException) {
+                error = e.message
+                return
+            }
+        }
         // A new scan assigns new IDs to the same saved target.
         pageSteps.firstOrNull { it.anchor.id == element.id ||
             (it.anchor.source == element.source && it.anchor.bounds == element.bounds)
@@ -367,8 +429,4 @@ class CaptureEditorViewModel(application: Application, private val saved: SavedS
         }
     }
 
-    override fun onCleared() {
-        if (ocrEngine.isInitialized()) ocrEngine.value.close()
-        super.onCleared()
-    }
 }

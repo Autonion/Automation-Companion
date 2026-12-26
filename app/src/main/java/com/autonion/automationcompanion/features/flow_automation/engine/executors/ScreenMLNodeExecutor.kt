@@ -64,7 +64,7 @@ class ScreenMLNodeExecutor(
         val mlNode = node as? ScreenMLNode
             ?: return NodeResult.Failure("Expected ScreenMLNode but got ${node::class.simpleName}")
 
-        if (mlNode.recordedSelector != null) return RecordedTapRunner.run(mlNode,
+        if (mlNode.recordedSelector != null || mlNode.recordedOcr != null) return RecordedTapRunner.run(mlNode, screenCaptureProvider,
             chatAfterTap = context.graph?.messageAfterChat(mlNode), context = context, missKey = context.graph?.missKey(mlNode))
         mlNode.recordedTextSource?.let { source ->
             context.remove(mlNode.outputContextKey)
@@ -272,20 +272,19 @@ class ScreenMLNodeExecutor(
 
             try {
                 var dispatched = false
+                // Subsequent actions already have a post-dispatch settling delay.
+                if (steps.isNotEmpty()) kotlinx.coroutines.delay(500)
                 for (step in steps.sortedBy { it.orderIndex }) {
                     Log.d(TAG, "Executing step ${step.orderIndex}")
                     
-                    // Allow UI to settle
-                    kotlinx.coroutines.delay(500)
-
-                    val isOcrStep = step.anchor.label.equals("Text", ignoreCase = true)
+                    val isOcrStep = step.anchor.source == "ocr" || step.anchor.label.equals("Text", ignoreCase = true)
 
                     val foundElement: com.autonion.automationcompanion.features.screen_understanding_ml.model.UIElement? = if (isOcrStep) {
                         // OCR text step — find text on current screen
                         findTextOnScreen(step, provider, screenW, screenH, ocrEngine)
                     } else {
                         // ML element step — use hybrid matching with retry
-                        findElementOnScreen(step, provider, perceptionLayer.value, screenW, screenH)
+                        findElementOnScreen(step, provider, perceptionLayer, screenW, screenH)
                     }
 
                     if (foundElement != null) {
@@ -340,7 +339,7 @@ class ScreenMLNodeExecutor(
     private suspend fun findElementOnScreen(
         step: com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationStep,
         provider: ScreenCaptureProvider,
-        perceptionLayer: PerceptionLayer,
+        perceptionLayer: Lazy<PerceptionLayer>,
         screenW: Float,
         screenH: Float
     ): com.autonion.automationcompanion.features.screen_understanding_ml.model.UIElement? {
@@ -384,8 +383,10 @@ class ScreenMLNodeExecutor(
                     check(provider.isActive()) { "Screen sharing stopped" }
                     return live.single()
                 }
-                val detected = perceptionLayer.detectWithAccessibilityAugmentation(bitmap)
-                if (anchorText.isNullOrBlank()) detected else perceptionLayer.enrichWithOcr(detected, bitmap)
+                // A live card match above needs no visual model at all.
+                val detector = perceptionLayer.value
+                val detected = detector.detectWithAccessibilityAugmentation(bitmap)
+                if (anchorText.isNullOrBlank()) detected else detector.enrichWithOcr(detected, bitmap)
             } finally {
                 bitmap.recycle()
             }
@@ -513,12 +514,10 @@ class ScreenMLNodeExecutor(
             DebugLogger.info(ctx, LogCategory.FLOW_BUILDER, "A11y Steps Started", "Playing back ${steps.size} automation steps via Accessibility", TAG)
 
             var dispatched = false
+            if (steps.isNotEmpty()) kotlinx.coroutines.delay(500)
             for (step in steps.sortedBy { it.orderIndex }) {
                 Log.d(TAG, "Executing A11y step ${step.orderIndex}")
                 
-                // Allow UI to settle
-                kotlinx.coroutines.delay(500)
-
                 val foundElement = findElementViaA11y(step, timeout = 5000L)
 
                 if (foundElement != null) {

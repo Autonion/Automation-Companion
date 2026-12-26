@@ -77,6 +77,7 @@ internal class RecorderOverlay(
     private var capture: ScreenCaptureProvider? = null
     private var requestingGrant = false
     private var capturingImage = false
+    private var pickingOcr = false
     private var restoreRequested = false
     private var launchCommit: (() -> Unit)? = null
     private var launchVerified = false
@@ -910,7 +911,7 @@ internal class RecorderOverlay(
             finally {
                 if (active === this@RecorderOverlay && currentCoroutineContext().isActive) {
                     job = null
-                    if (lesson != null) capture?.suspendFrames()
+                    if (lesson != null || pickingOcr) capture?.suspendFrames()
                     if (!requestingGrant) {
                         dock.visibility = View.VISIBLE
                         render()
@@ -1056,8 +1057,9 @@ internal class RecorderOverlay(
         panel.addView(option, option.rowParams())
     }
 
-    private fun formatOptions(image: () -> Unit, element: () -> Unit) {
+    private fun formatOptions(image: () -> Unit, ocr: () -> Unit, element: () -> Unit) {
         formatOption("Screen Understanding", "Use the control’s label or ID.", R.drawable.flow_element, element)
+        formatOption("Text (OCR)", "Find visible words on this device, even without a label.", R.drawable.flow_scan, ocr)
         formatOption("Image Match", "Match a crop by appearance.", R.drawable.flow_image, image)
     }
 
@@ -1069,6 +1071,12 @@ internal class RecorderOverlay(
             work {
                 if (plan != null) plan.pickImage(::requestImage)
                 else requestImage(choice.match ?: selected, snapshot?.stamp)
+            }
+        }, ocr = {
+            formatChoice = null
+            work {
+                if (plan != null) plan.pickImage(::requestOcr)
+                else requestOcr(choice.match ?: selected, snapshot?.stamp)
             }
         }, element = {
             formatChoice = null
@@ -1318,7 +1326,8 @@ internal class RecorderOverlay(
         }
     }
 
-    private suspend fun inspectShown(screen: ScreenLesson, words: String? = null, crop: Boolean = false) {
+    private suspend fun inspectShown(screen: ScreenLesson, words: String? = null, crop: Boolean = false,
+                                     ocr: Boolean = false) {
         conversation?.closeKeyboard()
         val previous = screen.target
         hidePanel()
@@ -1338,9 +1347,10 @@ internal class RecorderOverlay(
         val scan = RecorderWindow.scan(current, readText = read)
         status = ""
         screen.test = null
-        if (crop) {
+        if (crop || ocr) {
+            check(!field && !read) { "Choose a field or text source for this step." }
             screen.forgetTarget()
-            requestImage(previous?.control, scan.stamp)
+            if (ocr) requestOcr(previous?.control, scan.stamp) else requestImage(previous?.control, scan.stamp)
             return
         }
         if (read) {
@@ -1367,7 +1377,7 @@ internal class RecorderOverlay(
         val control = picked?.takeIf { it.selector.identifiable }
         screen.target = ShownTarget(current, fresh.stamp, control)
         if (control == null) {
-            status = if (field) "Point to an editable text field." else "No stable label or ID here. Crop the image to match."
+            status = if (field) "Point to an editable text field." else "No stable label or ID here. Choose visible text or an image."
         }
     }
 
@@ -1396,6 +1406,10 @@ internal class RecorderOverlay(
             }
         }
         work {
+            if (ConversationReplies.wantsOcr(words)) {
+                inspectShown(screen, ocr = true)
+                return@work
+            }
             val approved = screen.lastStep
             if (approved?.conditionTarget != null && approved.targetWatch == null && screen.target == null &&
                 screen.intent == null && !recoveryAdded && (words.startsWith("if ") || words.contains("missing"))) {
@@ -1454,6 +1468,12 @@ internal class RecorderOverlay(
         conversation?.closeKeyboard()
         hidePanel()
         val fresh = chosen.revalidate(request, returning)
+        if (fresh.ocr != null) {
+            val provider = checkNotNull(capture) { "Share the screen and select the text again." }
+            check(TraceOcr.observe(fresh.ocr, provider, fresh.stamp, WatchCheck.CONFIRM) {}) {
+                "The selected text isn’t visible. Show it again or select another line."
+            }
+        }
         if (fresh.image != null) {
             val executor = VisualTriggerNodeExecutor(checkNotNull(capture) { "Share the screen and select the image again." })
             check(executor.observeImage(fresh.image, fresh.stamp, WatchCheck.CONFIRM) { error("Unexpected dispatch") }) {
@@ -1519,15 +1539,19 @@ internal class RecorderOverlay(
         if (request?.askLimit == true) {
             label("How many taps do you want? Enter a number or reply “until stopped”.")
             primary("Until stopped") { screenReply(screen, "until stopped") }
-        } else if (target != null && target.control == null && target.image == null && target.text == null) {
-            primary("Image Match · Crop image") { work { inspectShown(screen, crop = true) } }
+        } else if (target != null && target.control == null && target.image == null && target.text == null && target.ocr == null) {
+            if (request?.action !in setOf(ShownAction.READ, ShownAction.TYPE, ShownAction.PASTE)) {
+                button("Text (OCR) · Select a line") { work { inspectShown(screen, ocr = true) } }
+                primary("Image Match · Crop image") { work { inspectShown(screen, crop = true) } }
+            }
             button("Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
             return
         } else if (target != null && request != null && target.control != null && !target.elementApproved &&
             request.action !in setOf(ShownAction.TYPE, ShownAction.PASTE)) {
             label(target.name + "   /   " + appName(target.pkg)).copyStyle(progress = true)
             label("How should the flow find this target?")
-            formatOptions(image = { work { inspectShown(screen, crop = true) } }, element = {
+            formatOptions(image = { work { inspectShown(screen, crop = true) } },
+                ocr = { work { inspectShown(screen, ocr = true) } }, element = {
                 screen.target = target.copy(elementApproved = true)
                 status = ""
                 render()
@@ -1553,7 +1577,7 @@ internal class RecorderOverlay(
                 val preset = kotlinx.serialization.json.Json.decodeFromString<com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset>(target.image.visionPresetJson)
                 val preview = BitmapFactory.decodeFile(preset.regions.single().templatePath, BitmapFactory.Options().apply { inSampleSize = 2 })
                 targetCard(target.name, "Image Match · " + appName(target.pkg), preview)
-            } else targetCard(target.name, "Screen Understanding")
+            } else targetCard(target.name, if (target.ocr != null) "Text (OCR)" else "Screen Understanding")
             if (request.watch?.mode == TargetWatch.Mode.EACH) label("While this flow runs, wait for it to disappear before another tap.")
             if (!screen.askStart && screen.currentApp() != target.pkg)
                 label("This adds an app launch for " + appName(target.pkg) + ".")
@@ -1637,8 +1661,10 @@ internal class RecorderOverlay(
                 render()
             }
             if (target != null) button("Point again") { screen.forgetTarget(); work { inspectShown(screen) } }
-            if (request?.action !in setOf(ShownAction.READ, ShownAction.TYPE, ShownAction.PASTE))
+            if (request?.action !in setOf(ShownAction.READ, ShownAction.TYPE, ShownAction.PASTE)) {
+                button("Text (OCR) · Select a line") { work { inspectShown(screen, ocr = true) } }
                 button("Image Match · Crop image") { work { inspectShown(screen, crop = true) } }
+            }
             screen.test?.let { (node, stamp) ->
                 button("Try once now") { work {
                     screen.test = null
@@ -1719,7 +1745,7 @@ internal class RecorderOverlay(
             label(status)
             label(service.getString(R.string.flow_recorder_restore_the_selected_app_to_full))
             val retryLabel = if (approvedImageJson == null) R.string.flow_recorder_retry_image_capture else R.string.flow_recorder_resume_crop
-            button(service.getString(retryLabel)) { work { captureApprovedImage() } }
+            button(if (pickingOcr) "Retry text capture" else service.getString(retryLabel)) { work { captureApprovedImage() } }
             button(service.getString(R.string.flow_recorder_cancel_capture)) {
                 retryImage = false
                 cropAfterGrant = null
@@ -1847,8 +1873,9 @@ internal class RecorderOverlay(
                     val live = plan?.canPickElement ?: (hint.isNotBlank() && !sending)
                     val node = chooseNativeNode(live) ?: return@work
                     when {
+                        live && node is ScreenMLNode && (plan?.canUseImage ?: (canCaptureImage && (message == null || typing || intermediate))) ->
+                            formatChoice = FormatChoice(plan?.proposedControl ?: selected)
                         live && node is ScreenMLNode && plan != null -> plan.selectOnScreen()
-                        // Stay in the same job so the orb stays off screen between the two editors.
                         live && node is ScreenMLNode -> selectElement(intermediate)
                         live && node is VisualTriggerNode -> requestImage(plan?.proposedControl ?: selected, null)
                         else -> manualStep = node
@@ -2098,6 +2125,7 @@ internal class RecorderOverlay(
             primary(when (proposal.kind) {
                 ReplyKind.PICK -> "Show me"
                 ReplyKind.IMAGE -> "Select an image"
+                ReplyKind.OCR -> "Select text (OCR)"
                 ReplyKind.CONDITION -> "Describe a condition"
                 ReplyKind.REJECT -> "Reject and look again"
                 else -> "Check this screen"
@@ -2213,7 +2241,7 @@ internal class RecorderOverlay(
             if (result != ReplyKind.UNKNOWN) {
                 suggestedReply = RecorderReply(result)
                 status = "Did you mean this? You can correct me or use More."
-            } else status = "I’m not sure what to change. Try “show me”, “use an image” or “help”."
+            } else status = "I’m not sure what to change. Try “show me”, “use OCR”, “use an image” or “help”."
         }
     }
 
@@ -2266,6 +2294,12 @@ internal class RecorderOverlay(
                 guide == null && !pending && canCaptureImage && (message == null || typing || intermediate)
                     && stepIndex < targets.size -> work { requestImage(item, scan?.stamp) }
                 else -> explain("An image can’t replace this step. Choose a target first.")
+            }
+            ReplyKind.OCR -> when {
+                guide?.canUseImage == true -> work { guide.pickImage(::requestOcr) }
+                guide == null && !pending && canCaptureImage && (message == null || typing || intermediate)
+                    && stepIndex < targets.size -> work { requestOcr(item, scan?.stamp) }
+                else -> explain("Choose a tap target before using Text (OCR).")
             }
             ReplyKind.SEARCH_ONLY -> {
                 if (!context.canStopAfterSearch) return explain("Review the search in Flow Builder.")
@@ -2349,7 +2383,7 @@ internal class RecorderOverlay(
                 if (text.isEmpty()) render() else work { interpretCondition(editor, text, direct = true) }
             }
             ReplyKind.HELP, ReplyKind.UNKNOWN -> explain(buildString {
-                append("Try “show me” or “use an image”.")
+                append("Try “show me”, “use OCR” or “use an image”.")
                 if (context.highlighted) append(" Say “wrong one” to look again.")
                 if (context.canEditQuery) append(" Say “search for …” to change the query.")
                 if (context.canEditText) append(" Say “type …” to change the text.")
@@ -3150,31 +3184,39 @@ internal class RecorderOverlay(
     }
 
     private suspend fun testStep(node: FlowNode, stamp: WindowStamp, after: Long): NodeResult {
-        return if (node is VisualTriggerNode && node.visionPresetJson.isNotEmpty()) {
+        val result = if (node is VisualTriggerNode && node.visionPresetJson.isNotEmpty()) {
             RecorderWindow.verify(pkg, stamp)
-            VisualTriggerNodeExecutor(capture).execute(node, FlowContext()).also {
-                if (it == NodeResult.Success && focusImageId == node.id) {
-                    focusImageId = null
-                    fieldWasFocused = true
-                    plan?.fieldImageTapped()
-                }
-            }
+            VisualTriggerNodeExecutor(capture).execute(node, FlowContext())
         } else if (node is InputNode) {
             RecorderWindow.verify(pkg, stamp)
             com.autonion.automationcompanion.features.flow_automation.engine.executors.InputExecutor().execute(node, FlowContext())
         } else RecordedTapRunner.run(node, capture, stamp, after)
+        if (result == NodeResult.Success && focusImageId == node.id) {
+            focusImageId = null
+            fieldWasFocused = true
+            plan?.fieldImageTapped()
+        }
+        return result
     }
 
     private fun imageButton(control: RecorderControl?, stamp: WindowStamp?, recommended: Boolean = false) {
         if (!canCaptureImage) return
+        button("Text (OCR) · Select a line") { work { requestOcr(control, stamp) } }
         if (recommended && (needsField || plan?.selectingField == true))
             label(service.getString(R.string.flow_recorder_an_image_can_focus_the_field))
         val item = button(if (assistant != null) service.getString(R.string.flow_recorder_image_visual_trigger) else service.getString(R.string.flow_recorder_open_visual_trigger)) { work { requestImage(control, stamp) } }
         if (recommended) primaryAction = item
     }
 
-    private suspend fun requestImage(control: RecorderControl?, expected: WindowStamp?) {
+    private suspend fun requestOcr(control: RecorderControl?, expected: WindowStamp?) =
+        requestCapture(control, expected, ocr = true)
+
+    private suspend fun requestImage(control: RecorderControl?, expected: WindowStamp?) =
+        requestCapture(control, expected, ocr = false)
+
+    private suspend fun requestCapture(control: RecorderControl?, expected: WindowStamp?, ocr: Boolean) {
         restoreRequested = false
+        pickingOcr = ocr
         val approved = control?.let { it.selector to Rect(it.bounds) }
         val provider = capture
         clearSelection()
@@ -3239,12 +3281,24 @@ internal class RecorderOverlay(
         }
         val appArea = RecorderWindow.imageBounds(pkg, scan.stamp)
         val screen = RecordedTapRunner.displayFrame(provider, pkg, scan.stamp, appArea, after)
-        if (lesson != null) provider.suspendFrames()
+        if (lesson != null || pickingOcr) provider.suspendFrames()
         restoreRequested = false
         editorOpen = true
         try {
-            val path = RecorderNodeEditor.open(service, screen, null, if (lesson != null) "Image target" else hint.ifBlank { "Image target" },
-                proposedBounds?.let(::Rect)?.takeIf { it.intersect(appArea) })
+            val result = RecorderNodeEditor.open(service, screen, null, when {
+                pickingOcr -> "Choose text"
+                lesson != null -> "Image target"
+                else -> hint.ifBlank { "Image target" }
+            }, proposedBounds?.let(::Rect)?.takeIf { it.intersect(appArea) }, ocrOnly = pickingOcr)
+            if (pickingOcr) {
+                if (result == null) {
+                    awaitTarget()
+                    plan?.restoreSelection()
+                    status = "Text selection canceled."
+                } else commitOcrWhenReady(result)
+                return false
+            }
+            val path = result
             val json = path?.takeUnless { it == RecorderNodeEditor.RECAPTURE }?.let {
                 val result = File(it)
                 try { result.readText().also(trackCapture) } finally { result.delete() }
@@ -3280,6 +3334,30 @@ internal class RecorderOverlay(
             editorOpen = false
             if (job == null && active === this@RecorderOverlay) render()
         }
+    }
+
+    private suspend fun commitOcrWhenReady(line: String) {
+        RecorderWindow.awaitForeground(pkg, forImage = true)
+        val stamp = RecorderWindow.scan(pkg).stamp
+        val target = RecordedOcr(pkg, line)
+        if (lesson != null) {
+            lesson.target = ShownTarget(pkg, stamp, ocr = target)
+            status = ""
+            return
+        }
+        val focusField = needsField || plan?.selectingField == true
+        val node = ScreenMLNode(label = if (focusField) "Focus input field · OCR" else "Tap text · OCR",
+            mode = ScreenMLMode.OCR, recordedOcr = target,
+            recordedSearchResult = searchResult || plan?.pickingResult == true)
+        val before = intermediate
+        if (needsField || choosingRecipient) intermediate = true
+        try {
+            commit(node, stamp)
+        } catch (e: Exception) {
+            intermediate = before
+            throw e
+        }
+        if (focusField) focusImageId = node.id
     }
 
     private suspend fun commitImageWhenReady() {

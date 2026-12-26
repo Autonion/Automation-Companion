@@ -170,7 +170,9 @@ class FlowExecutionEngine(
             val timeout = node.timeoutMs.coerceAtMost(Long.MAX_VALUE - recoveryMs) + recoveryMs
             if (node is StartNode && node.confirmOpenScreen) {
                 if (context.graph?.let { graph -> graph.outgoingEdges(node.id).singleOrNull()
-                    ?.let { graph.nodeById(it.toNodeId) as? VisualTriggerNode }?.watch } != null)
+                    ?.let { graph.nodeById(it.toNodeId) }?.takeIf {
+                        it is VisualTriggerNode || it is ScreenMLNode && it.recordedOcr != null
+                    }?.targetWatch } != null)
                     screenCaptureProvider?.suspendFrames()
                 confirmScreen(requireNotNull(node.appPackageName)) { isPaused }
                 NodeResult.Success

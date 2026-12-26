@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowCaptureFrames
 import com.autonion.automationcompanion.features.flow_automation.engine.NodeResult
+import com.autonion.automationcompanion.features.flow_automation.engine.WatchCheck
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import kotlinx.coroutines.*
 import com.autonion.automationcompanion.features.visual_trigger.service.AwaitGestureCompletion
@@ -93,6 +94,24 @@ internal object RecordedTapRunner {
                 swipe(swipe.packageName, stamp, swipe.direction)
             }
             is ScreenMLNode -> {
+                node.recordedOcr?.let { target ->
+                    val stamp = RecorderWindow.scan(target.packageName, expected).stamp
+                    val provider = checkNotNull(frames) { "Share the screen to find the selected text." }
+                    // Live Updates may compact Stop while the first frame arrives.
+                    // Only a pre-tap mismatch of our own Stop window can restart the
+                    // two reads. Keep the original app stamp and discard both frames.
+                    val found = try {
+                        TraceOcr.observe(target, provider, stamp, WatchCheck.TAP) {}
+                    } catch (_: StopPlacementChanged) {
+                        delay(150)
+                        RecorderWindow.verify(target.packageName, stamp)
+                        TraceOcr.observe(target, provider, stamp, WatchCheck.TAP) {}
+                    }
+                    if (!found) {
+                        throw MissingTarget(target.packageName, stamp, "The selected text is missing.")
+                    }
+                    return
+                }
                 val selector = requireNotNull(node.recordedSelector)
                 check(selector.identifiable) { "Choose a control with a stable label or ID." }
                 val searchToOpen = context?.graph?.searchFieldAfter(node) ?: node.reopenSearch
@@ -545,6 +564,10 @@ internal object RecordedTapRunner {
             lineTo(area.exactCenterX() + dx, area.exactCenterY() + dy)
         }
         dispatch(path, 350L, "The swipe was interrupted.")
+    }
+
+    internal suspend fun tapText(x: Float, y: Float) {
+        dispatch(Path().apply { moveTo(x, y) }, 50L, "The tap on the selected text was interrupted.")
     }
 
     private suspend fun dispatch(path: Path, duration: Long, failure: String) {

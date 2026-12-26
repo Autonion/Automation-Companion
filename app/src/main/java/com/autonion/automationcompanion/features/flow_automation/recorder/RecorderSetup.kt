@@ -48,7 +48,8 @@ internal fun RecorderSetup(editor: FlowEditorViewModel, initialPrompt: String, r
     val previous = replaceId?.let(graph::nodeById)
     val selector = (previous as? ScreenMLNode)?.recordedSelector ?: (previous as? InputNode)?.recordedField
     val visual = previous as? VisualTriggerNode
-    var pkg by rememberSaveable { mutableStateOf(selector?.packageName ?: (previous as? ScreenMLNode)?.recordedTextSource?.packageName ?: visual?.assistedPackage ?: visual?.recordedImage?.packageName
+    var pkg by rememberSaveable { mutableStateOf(selector?.packageName ?: (previous as? ScreenMLNode)?.recordedTextSource?.packageName
+        ?: (previous as? ScreenMLNode)?.recordedOcr?.packageName ?: visual?.assistedPackage ?: visual?.recordedImage?.packageName
         ?: RecorderHints.packageFor(prompt, labels) ?: start.appPackageName.orEmpty()) }
     var hint by rememberSaveable { mutableStateOf(selector?.title ?: RecorderHints.control(prompt)) }
     var picking by rememberSaveable { mutableStateOf(false) }

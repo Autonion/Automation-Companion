@@ -10,10 +10,15 @@ internal fun FlowGraph.replaceRecordedTarget(previous: FlowNode, selection: Flow
         previous is InputNode -> previous.copy(recordedField = requireNotNull(target))
         previous is ScreenMLNode && previous.recordedTextSource != null ->
             previous.copy(recordedTextSource = requireNotNull((selection as? ScreenMLNode)?.recordedTextSource))
-        previous is ScreenMLNode && target != null -> {
+        previous is ScreenMLNode && target != null && previous.recordedOcr == null -> {
             val message = previous.recordedMessage
             previous.copy(recordedSelector = target,
                 recordedMessage = if (message != null && !message.send) message.copy(field = target) else message)
+        }
+        previous is ScreenMLNode && selection is ScreenMLNode &&
+            (selection.recordedOcr != null || previous.recordedOcr != null && target != null) -> {
+            require(previous.recordedMessage == null && previous.recordedSearchQuery == null && previous.reopenSearch == null)
+            previous.copy(mode = selection.mode, recordedSelector = target, recordedOcr = selection.recordedOcr)
         }
         previous is ScreenMLNode && selection is VisualTriggerNode -> {
             require(previous.recordedMessage == null && previous.recordedSearchQuery == null && previous.reopenSearch == null) {
@@ -22,7 +27,7 @@ internal fun FlowGraph.replaceRecordedTarget(previous: FlowNode, selection: Flow
             selection.copy(outputContextKey = previous.outputContextKey, ifMissing = previous.ifMissing,
                 recordedSearchResult = previous.recordedSearchResult, watch = previous.watch)
         }
-        previous is VisualTriggerNode && selection is ScreenMLNode && target != null ->
+        previous is VisualTriggerNode && selection is ScreenMLNode && (target != null || selection.recordedOcr != null) ->
             selection.copy(outputContextKey = previous.outputContextKey, ifMissing = previous.ifMissing,
                 recordedSearchResult = previous.recordedSearchResult, watch = previous.watch)
         previous is VisualTriggerNode && selection is VisualTriggerNode ->

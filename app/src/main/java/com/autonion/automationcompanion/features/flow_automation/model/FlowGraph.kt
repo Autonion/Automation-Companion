@@ -118,7 +118,8 @@ data class FlowGraph(
         require(nodeById(target.id) == target) { "The source step changed." }
         val key = resultKey(target)
         if (branch.whenResult !in setOf(BranchWhen.MISSING, BranchWhen.FOUND)) {
-            require(target is ScreenMLNode && (target.recordedTextSource != null || target.mode == ScreenMLMode.OCR) ||
+            require(target is ScreenMLNode && (target.recordedTextSource != null ||
+                target.mode == ScreenMLMode.OCR && target.recordedOcr == null) ||
                 target is ClipboardNode && target.operation == ClipboardOperation.READ) { "Choose a step that produces text for this condition." }
         }
         val condition = when (branch.whenResult) {
@@ -370,7 +371,10 @@ data class FlowGraph(
         val capturesScreen = reachable.any {
             it is VisualTriggerNode || (it is ScreenMLNode && it.needsMediaProjection())
         }
-        return (switchesApps && capturesScreen) || reachable.any { it is VisualTriggerNode && (it.recordedImage != null || it.assistedPackage != null) }
+        return (switchesApps && capturesScreen) || reachable.any {
+            it is VisualTriggerNode && (it.recordedImage != null || it.assistedPackage != null) ||
+                it is ScreenMLNode && it.recordedOcr != null
+        }
     }
 
     /** Create an updated copy with a new/replaced node. */

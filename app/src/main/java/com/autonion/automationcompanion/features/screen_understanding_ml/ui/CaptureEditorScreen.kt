@@ -98,7 +98,7 @@ internal fun CaptureEditorScreen(
         }
     }
     BackHandler { cancel() }
-    CaptureWorkspace("Screen Understanding", Icons.Default.ScreenshotMonitor, model.name,
+    CaptureWorkspace(if (model.pickingOcr) "Text (OCR)" else "Screen Understanding", Icons.Default.ScreenshotMonitor, model.name,
         model.canUndo && !model.saving, model::undo, ::cancel, { fitRevision++ },
         model.pageIndex, model.pages.size, { model.select(null); model.navigate(it) },
         editing || showRunSettings,
@@ -117,7 +117,11 @@ internal fun CaptureEditorScreen(
                     }
                 }
             }
-            if (model.loading || model.scanning) CircularProgressIndicator(Modifier.size(32.dp), color = Color(c.accent))
+            // Once the capture is visible keep every pixel selectable and avoid
+            // continuously redrawing the screenshot while recognition runs.
+            if (model.loading) {
+                CircularProgressIndicator(Modifier.size(32.dp), color = Color(c.accent))
+            }
         }, footer = {
             when {
                 editing -> ApplyRow({ finishEdit(false) }, enabled = selected?.anchor?.let { !it.requiresText || !it.text.isNullOrBlank() } == true) { finishEdit(true) }
@@ -145,13 +149,15 @@ internal fun CaptureEditorScreen(
                 val modes = EditorDisplayMode.entries.filterNot { model.pageAccessibilityOnly && it == EditorDisplayMode.TEXT }
                 val labels = modes.map { when (it) {
                     EditorDisplayMode.ELEMENTS -> "Elements"
-                    EditorDisplayMode.TEXT -> "Text"
+                    EditorDisplayMode.TEXT -> if (model.flowMode) "Text (OCR)" else "Text"
                     EditorDisplayMode.SELECTED -> "Selected · ${model.steps.size}"
                 } }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val compact = maxWidth < 308.dp
                     Column(verticalArrangement = Arrangement.spacedBy(if (roomy) 14.dp else 7.dp)) {
-                        Segments(labels, modes.indexOf(model.mode), labels.dropLast(1) + "Selected elements", compact = compact) { model.chooseMode(modes[it]) }
+                        if (model.pickingOcr) {
+                            CaptureTitle("Choose a line of text", "Trace will look for the same words on this device during replay.")
+                        } else Segments(labels, modes.indexOf(model.mode), labels.dropLast(1) + "Selected elements", compact = compact) { model.chooseMode(modes[it]) }
                         if (model.mode == EditorDisplayMode.SELECTED && !model.pickingTarget) {
                             if (model.steps.isEmpty()) CaptureTitle("No targets yet", "Choose Elements or Text and tap a target.")
                             model.steps.forEachIndexed { index, step ->
@@ -178,11 +184,26 @@ internal fun CaptureEditorScreen(
                 }
                 if (model.mode != EditorDisplayMode.SELECTED || model.pickingTarget) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(selected?.actionType?.editorIcon ?: Icons.Default.TouchApp, null,
+                        val scanStatus = when {
+                            !model.scanning -> null
+                            model.mode == EditorDisplayMode.TEXT -> "Reading text…"
+                            model.elements.isNotEmpty() -> "Finding more targets…"
+                            else -> "Finding targets…"
+                        }
+                        val icon = selected?.actionType?.editorIcon
+                            ?: if (scanStatus != null) Icons.Default.DocumentScanner else Icons.Default.TouchApp
+                        Icon(icon, null,
                             Modifier.size(44.dp).background(Color(c.tint), RoundedCornerShape(15.dp)).padding(10.dp), tint = Color(c.accent))
-                        CaptureTitle(selected?.targetName ?: if (model.scanning) "Finding targets…" else "Select a target",
-                            selected?.let { "${it.anchor.label} · ${it.actionType.editorLabel}" } ?: "Tap a control or pinch to zoom.",
-                            Modifier.weight(1f).padding(horizontal = 10.dp))
+                        CaptureTitle(if (model.pickingOcr) selected?.anchor?.text ?: scanStatus ?: "Select text"
+                            else selected?.targetName ?: scanStatus ?: "Select a target",
+                            when {
+                                model.pickingOcr && !model.scanning && model.textElements.isEmpty() ->
+                                    "No readable text here. Go back and try Image Match."
+                                selected != null -> scanStatus ?: "${selected.anchor.label} · ${selected.actionType.editorLabel}"
+                                model.mode == EditorDisplayMode.TEXT -> "Tap a line of text or pinch to zoom."
+                                else -> "Tap a control or pinch to zoom."
+                            },
+                            Modifier.weight(1f).padding(horizontal = 10.dp).semantics { liveRegion = LiveRegionMode.Polite })
                         if (!model.pickingTarget) CaptureIcon("Target settings", Icons.Default.Tune, selected != null, Color(c.accent), ::edit)
                     }
                     if (roomy && selected != null && !model.pickingTarget) {

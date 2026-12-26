@@ -216,6 +216,13 @@ data class VisualTriggerNode(
     override val nodeType: FlowNodeType = FlowNodeType.VISUAL_TRIGGER
 }
 
+@Serializable
+data class RecordedOcr(val packageName: String, val text: String) {
+    init {
+        require(packageName.isNotBlank() && text.isNotBlank())
+    }
+}
+
 /**
  * Screen understanding node with three detection sub-modes:
  *
@@ -254,14 +261,16 @@ data class ScreenMLNode(
     val reopenSearch: com.autonion.automationcompanion.features.flow_automation.recorder.RecordedSearchField? = null,
     val firstLineOnly: Boolean = false,
     val recordedSearchOpener: Boolean = false,
-    val watch: TargetWatch? = null
+    val watch: TargetWatch? = null,
+    /** A line selected by the user. Replay finds it again inside this app only. */
+    val recordedOcr: RecordedOcr? = null
 ) : FlowNode() {
     override val nodeType: FlowNodeType = FlowNodeType.SCREEN_ML
 }
 
 /** Returns true if this node's mode requires MediaProjection screen capture. */
 fun ScreenMLNode.needsMediaProjection(): Boolean =
-    recordedSelector == null && recordedTextSource == null && mode != ScreenMLMode.UI_ATTRIBUTE
+    recordedOcr != null || (recordedSelector == null && recordedTextSource == null && mode != ScreenMLMode.UI_ATTRIBUTE)
 
 /**
  * Simple delay node that pauses execution for a fixed duration.
@@ -386,7 +395,7 @@ data class InputNode(
 fun FlowNode.configurationWarning(): String? {
     return when (this) {
         is LaunchAppNode -> if (appPackageName.isBlank()) "No app selected" else null
-        is ScreenMLNode -> if (recordedTextSource == null && recordedSelector == null && automationStepsJson.isBlank()) "No screen elements captured" else null
+        is ScreenMLNode -> if (recordedTextSource == null && recordedSelector == null && recordedOcr == null && automationStepsJson.isBlank()) "No screen elements captured" else null
         is VisualTriggerNode -> if (visionPresetJson.isBlank() && templateImagePath.isBlank()) "No image template captured" else null
         is GestureNode -> if (recordedBackPackage == null && recordedSwipe == null && recordedActionsJson.isBlank()) "No gesture recorded" else null
         is InputNode -> {
@@ -417,7 +426,7 @@ internal val FlowNode.targetWatch: TargetWatch? get() = when (this) {
     else -> null
 }
 
-fun FlowNode.isRecordedTap() = (this is ScreenMLNode && recordedSelector != null) ||
+fun FlowNode.isRecordedTap() = (this is ScreenMLNode && (recordedSelector != null || recordedOcr != null)) ||
     (this is VisualTriggerNode && (recordedImage != null || assistedPackage != null))
 
 internal fun FlowNode.isRecordedInteraction() = isRecordedTap() || (this is InputNode && recordedField != null) ||

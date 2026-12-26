@@ -86,7 +86,9 @@ For a message step, check the recipient, text and any repeat settings. Entering 
 
 You can start without a prompt or a model. Choose Show me on screen and navigate to the app yourself. Tap Trace → Point on screen, then touch the target. The point picker selects without tapping the app. Choose Tap once or describe the action in the reply field. The recorder only adds steps you approve.
 
-Use Screen Understanding for a control with a stable label or ID. Image Match uses a crop you select after approving screen capture. For text entry, choose an editable field. Avoid private content and respect protected screens.
+Use Screen Understanding for a control with a stable label or ID. For an icon or picture, use Image Match to select a crop. For text entry, choose an editable field. Avoid private content and respect protected screens.
+
+If visible words aren’t detected as controls, choose **Text (OCR)** in Trace’s match options or reply “use OCR”. Approve Android screen sharing, tap one unique line in the capture and save the target. Trace reads the text on your device. Replay looks for the same line in the selected app each time, even if it moved. Duplicate matches stop the tap. Use Image Match if several labels are identical. OCR cannot read protected screens or select an unrelated app’s overlay.
 
 In a new flow, choose Review start and decide how to reach this screen on replay. You can prepare the screen yourself, open the app from Start, or teach the navigation steps. Save the step. Navigate to another screen if needed, then tap Add next step or describe the next action. Add condition and Finish and review flow are separate choices. Pointing to a second target does not require opening More.
 

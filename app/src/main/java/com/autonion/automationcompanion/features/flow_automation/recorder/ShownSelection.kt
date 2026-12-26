@@ -96,7 +96,7 @@ internal fun RecorderSnapshot.shownControl(point: Point?, words: String, orbY: I
 internal suspend fun ShownTarget.revalidate(request: ShownIntent?, returning: Boolean = false): ShownTarget {
     val scan = if (returning) RecorderWindow.scan(pkg, readText = text != null)
         else RecorderWindow.reviewedScan(pkg, stamp, readText = text != null)
-    if (image != null) return copy(stamp = scan.stamp)
+    if (image != null || ocr != null) return copy(stamp = scan.stamp)
     if (text != null) {
         val live = scan.textAt(text.source)
         check(live != null && live.text == text.text) { "The text changed. Select it again." }

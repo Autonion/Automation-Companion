@@ -10,6 +10,7 @@ import com.autonion.automationcompanion.AccessibilityRouter
 import com.autonion.automationcompanion.features.flow_automation.engine.executors.VisualTriggerNodeExecutor
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.recorder.*
+import com.autonion.automationcompanion.features.screen_understanding_ml.core.OcrEngine
 import kotlinx.coroutines.*
 
 /** No screen contents are inspected while the user navigates to a prepared starting page. */
@@ -50,12 +51,25 @@ internal suspend fun confirmScreen(pkg: String, paused: () -> Boolean) = withCon
 internal suspend fun runScreenWatch(
     node: FlowNode, frames: ScreenCaptureProvider?, paused: () -> Boolean
 ): NodeResult {
+    val engine = if ((node as? ScreenMLNode)?.recordedOcr != null) OcrEngine() else null
+    return try {
+        watchUntilDone(node, frames, paused, engine)
+    } finally {
+        engine?.close()
+    }
+}
+
+private suspend fun watchUntilDone(
+    node: FlowNode, frames: ScreenCaptureProvider?, paused: () -> Boolean, engine: OcrEngine?
+): NodeResult {
     val gate = AppearanceGate(requireNotNull(node.targetWatch))
     val image = node as? VisualTriggerNode
     val selector = (node as? ScreenMLNode)?.recordedSelector
-    val pkg = checkNotNull(selector?.packageName ?: image?.assistedPackage)
+    val ocr = (node as? ScreenMLNode)?.recordedOcr
+    val usesCapture = image != null || ocr != null
+    val pkg = checkNotNull(ocr?.packageName ?: selector?.packageName ?: image?.assistedPackage)
     require(node.missingTargetCondition == null)
-    if (image != null) checkNotNull(frames) { "Share the screen to match the image." }
+    if (usesCapture) checkNotNull(frames) { "Share the screen to match the target." }
     else require(selector?.identifiable == true && node is ScreenMLNode && node.recordedMessage == null &&
         node.recordedSearchQuery == null && node.recordedTextSource == null)
     val vision = image?.let { VisualTriggerNodeExecutor(frames) }
@@ -64,7 +78,7 @@ internal suspend fun runScreenWatch(
         currentCoroutineContext().ensureActive()
         if (paused()) {
             gate.interrupted()
-            if (image != null) frames?.suspendFrames()
+            if (usesCapture) frames?.suspendFrames()
             delay(200)
             continue
         }
@@ -76,7 +90,7 @@ internal suspend fun runScreenWatch(
         catch (_: IllegalStateException) { null }
         if (scan == null) {
             gate.interrupted()
-            if (image != null) frames?.suspendFrames()
+            if (usesCapture) frames?.suspendFrames()
             // Retry the full shareability check once after a fold. The handoff itself
             // cannot establish absence or authorize a tap.
             val before = previous
@@ -91,14 +105,19 @@ internal suspend fun runScreenWatch(
         var waitMs = 550L
         try {
             val check = gate.nextCheck(SystemClock.elapsedRealtime())
-            val visible = withTimeout(6000) {
+            // Tapping text requires a second fresh frame and recognition pass to verify
+            // the line hasn't moved. On large displays one pass can take over 3 seconds.
+            val timeoutMs = if (ocr != null && check == WatchCheck.TAP) 12_000L else 6_000L
+            val visible = withTimeout(timeoutMs) {
                 fun beforeDispatch() {
                     coroutineContext.ensureActive()
                     if (paused()) throw RecorderWindowChanged()
                     RecorderWindow.verify(pkg, scan.stamp)
                     dispatching = true
                 }
-                if (image != null) {
+                if (ocr != null) {
+                    TraceOcr.observe(ocr, requireNotNull(frames), scan.stamp, check, engine, ::beforeDispatch)
+                } else if (image != null) {
                     requireNotNull(vision).observeImage(image, scan.stamp, check, ::beforeDispatch)
                 } else {
                     val target = requireNotNull(selector)
@@ -121,7 +140,7 @@ internal suspend fun runScreenWatch(
                 gate.observe(visible)
                 // Count capture time toward the poll period while waiting for
                 // disappearance. Keep the full gap between two verified misses.
-                if (image != null && check == WatchCheck.PRESENCE && visible) {
+                if (usesCapture && check == WatchCheck.PRESENCE && visible) {
                     waitMs = (waitMs - (SystemClock.elapsedRealtime() - pollStarted)).coerceAtLeast(100L)
                 }
             }
@@ -135,7 +154,7 @@ internal suspend fun runScreenWatch(
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {
-            if (dispatching || image == null || frames?.isActive() != true) throw e
+            if (dispatching || !usesCapture || frames?.isActive() != true) throw e
             frames.suspendFrames()
             if (!RecorderWindow.awaitResize(pkg, scan.stamp)) throw e
             previous = null

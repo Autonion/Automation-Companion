@@ -23,7 +23,7 @@ internal class RecorderSession(
 
 /** A reply edits one open recording. It can never start a new task or run a model-generated action. */
 internal enum class ReplyKind {
-    REJECT, RESCAN, PICK, IMAGE, EDIT_QUERY, EDIT_TEXT, ADD_DRAFT, SEARCH_ONLY, RECIPIENT, TARGET, CONDITION,
+    REJECT, RESCAN, PICK, IMAGE, OCR, EDIT_QUERY, EDIT_TEXT, ADD_DRAFT, SEARCH_ONLY, RECIPIENT, TARGET, CONDITION,
     CHOOSE, SAVE_ONLY, CONFIRM_SAVE, PAUSE, RESUME, CLARIFY, SKIP, UNDO, FINISH, MODEL, MORE, HELP, UNKNOWN
 }
 
@@ -72,6 +72,8 @@ internal sealed interface RetryReply {
 
 /** Local interpretation keeps literals (especially messages) out of classification requests. */
 internal object ConversationReplies {
+    private val ocr = Regex("""(?i)(?:please )?(?:(?:use|try|select|pick|choose|switch to|save)(?: it| this| that)?(?: as)? )?(?:text \(ocr\)|ocr|text recognition|text ocr)(?: instead| again)?[.!?]?""")
+    fun wantsOcr(value: String) = ocr.matches(value.trim())
     // Match whole instructions so that quoted titles and requests to skip only ads stay literal.
     private val resultsOnly = Regex(
         """(?:please )?(?:(?:just|only)(?: show| list)? (?:me )?(?:the )?(?:search )?results|(?:show |list )?(?:me )?(?:the )?(?:search )?results (?:only|are enough|are fine|will do)|(?:just search|search only|stop (?:at (?:the )?results|after (?:the )?search(?:ing)?)|save just the steps up to the search))""")
@@ -145,6 +147,7 @@ internal object ConversationReplies {
         }
         if (condition.containsMatchIn(words)) return reply(ReplyKind.CONDITION,
             text.replaceFirst(Regex("""(?i)^(?:add (?:a )?condition|condition)[: ,]+"""), ""))
+        if (wantsOcr(words)) return reply(ReplyKind.OCR)
         if (asImage.matches(words) || context.highlighted &&
             Regex("""(?:use|save) (?:the |this )?(?:album cover|cover|thumbnail|icon|button) as (?:an? )?image(?: instead)?""").matches(words))
             return reply(ReplyKind.IMAGE)

@@ -166,7 +166,7 @@ internal data class BranchDescription(
     fun checkSource(node: FlowNode) {
         if (!tapWhenFound) return
         val singleTap = when (node) {
-            is ScreenMLNode -> node.recordedSelector != null
+            is ScreenMLNode -> node.recordedSelector != null || node.recordedOcr != null
             is VisualTriggerNode -> if (node.visionPresetJson.isBlank()) node.recordedImage != null else {
                 val preset = Json.decodeFromString<VisionPreset>(node.visionPresetJson)
                 preset.regions.singleOrNull()?.action == VisionAction.Click

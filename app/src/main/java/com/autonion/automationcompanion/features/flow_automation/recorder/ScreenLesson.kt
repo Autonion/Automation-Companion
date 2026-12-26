@@ -96,8 +96,8 @@ internal data class ShownIntent(
 
 internal data class ShownTarget(val pkg: String, val stamp: WindowStamp,
     val control: RecorderControl? = null, val image: VisualTriggerNode? = null,
-    val text: VisibleText? = null, val elementApproved: Boolean = false) {
-    val name get() = image?.let { "Selected image" } ?: text?.let { "Selected text" } ?: control?.selector?.title?.take(96).orEmpty()
+    val text: VisibleText? = null, val elementApproved: Boolean = false, val ocr: RecordedOcr? = null) {
+    val name get() = ocr?.text ?: image?.let { "Selected image" } ?: text?.let { "Selected text" } ?: control?.selector?.title?.take(96).orEmpty()
 }
 
 internal data class PendingScreen(val target: ShownTarget, val intent: ShownIntent, val instruction: String)
@@ -155,6 +155,7 @@ internal class ScreenLesson(
     fun makeStep(chosen: ShownTarget, request: ShownIntent, prepared: Boolean, after: LaunchAppNode?): DemonstratedStep {
         if (request.action == ShownAction.TAP || request.action == ShownAction.FIND) {
             chosen.control?.let { RecorderScope.check(instruction, listOf(it.selector.title)) }
+            chosen.ocr?.let { RecorderScope.check(instruction, listOf(it.text)) }
         }
         val node = when (request.action) {
             ShownAction.READ -> ScreenMLNode(label = request.description, mode = ScreenMLMode.UI_ATTRIBUTE,
@@ -166,6 +167,8 @@ internal class ScreenLesson(
                     InputSource.FromContext(checkNotNull(sourceKey) { "Show me the text to read first." })
                 else InputSource.Static(request.value))
             else -> chosen.image?.copy(watch = request.watch, label = request.description) ?:
+                chosen.ocr?.let { ScreenMLNode(label = request.description + " · OCR", mode = ScreenMLMode.OCR,
+                    recordedOcr = it, watch = request.watch) } ?:
                 ScreenMLNode(label = request.description + " · " + chosen.name.take(34), mode = ScreenMLMode.UI_ATTRIBUTE,
                     recordedSelector = requireNotNull(chosen.control).selector, watch = request.watch)
         }

@@ -119,6 +119,8 @@ internal fun NodeConfigPanel(
                 val target = when (node) {
                     is ScreenMLNode -> node.recordedSelector?.let { selector ->
                         "Selected element · " + selector.title + "\n" + selector.packageName
+                    } ?: node.recordedOcr?.let {
+                        "Text (OCR) · “${it.text}”\n${it.packageName}"
                     }
                     is VisualTriggerNode -> node.recordedImage?.let {
                         "Exact image match in ${it.packageName}\nSearch region (${node.searchRegionX}, ${node.searchRegionY}), ${node.searchRegionWidth} × ${node.searchRegionHeight}"
@@ -1122,15 +1124,10 @@ private fun ScreenMLNodeConfig(node: ScreenMLNode, onUpdate: (FlowNode) -> Unit,
     val isDark = isSystemInDarkTheme()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
-    // ── Mode selector ──
-    var selectedMode by remember(node.id) { mutableStateOf(node.mode) }
-
     Text("Detection Mode", color = editorColors.panelDimText, fontSize = 12.sp)
     Spacer(Modifier.height(4.dp))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         listOf(
@@ -1139,17 +1136,14 @@ private fun ScreenMLNodeConfig(node: ScreenMLNode, onUpdate: (FlowNode) -> Unit,
             ScreenMLMode.OCR
         ).forEach { mode ->
             FilterChip(
-                selected = selectedMode == mode,
-                onClick = {
-                    selectedMode = mode
-                    onUpdate(node.copy(mode = mode))
-                },
+                selected = node.mode == mode,
+                onClick = { if (node.mode != mode) onUpdate(node.copy(mode = mode)) },
                 label = {
                     Text(
                         when (mode) {
-                            ScreenMLMode.OBJECT_DETECTION -> "🔲 Elements"
-                            ScreenMLMode.UI_ATTRIBUTE -> "🧩 UI Attribute"
-                            ScreenMLMode.OCR -> "📝 OCR"
+                            ScreenMLMode.OBJECT_DETECTION -> "Elements"
+                            ScreenMLMode.UI_ATTRIBUTE -> "UI Attribute"
+                            ScreenMLMode.OCR -> "Text (OCR)"
                         },
                         fontSize = 11.5.sp
                     )
@@ -1162,12 +1156,6 @@ private fun ScreenMLNodeConfig(node: ScreenMLNode, onUpdate: (FlowNode) -> Unit,
                 )
             )
         }
-    }
-
-    if (selectedMode == ScreenMLMode.UI_ATTRIBUTE) {
-        Spacer(Modifier.height(2.dp))
-        Text("✓ Screen recording only for capture • Flow execution runs directly via Accessibility",
-            color = editorColors.accentTealText, fontSize = 11.sp)
     }
 
     Spacer(Modifier.height(10.dp))
@@ -1217,19 +1205,21 @@ private fun ScreenMLNodeConfig(node: ScreenMLNode, onUpdate: (FlowNode) -> Unit,
         colors = ButtonDefaults.buttonColors(containerColor = NodeColors.ScreenMLAmber),
         shape = RoundedCornerShape(12.dp)
     ) {
-        val btnText = if (node.mode == ScreenMLMode.UI_ATTRIBUTE) {
-            if (node.automationStepsJson.isEmpty()) "Capture UI Attributes" else "Re-capture UI Attributes"
-        } else {
-            if (node.automationStepsJson.isEmpty()) "Capture & Detect Screen" else "Re-capture Screen"
+        val capture = if (node.automationStepsJson.isEmpty()) "Capture" else "Re-capture"
+        val btnText = when (node.mode) {
+            ScreenMLMode.UI_ATTRIBUTE -> "$capture UI Attributes"
+            ScreenMLMode.OCR -> "$capture Text (OCR)"
+            ScreenMLMode.OBJECT_DETECTION -> if (node.automationStepsJson.isEmpty()) "Capture & Detect Screen" else "Re-capture Screen"
         }
         Text(btnText, color = Color.Black, fontWeight = FontWeight.SemiBold)
     }
     Spacer(Modifier.height(4.dp))
     Text(
-        if (node.mode == ScreenMLMode.UI_ATTRIBUTE)
-            "Captures accessibility elements directly without MediaProjection"
-        else
-            "Use the Elements or Text tab in the editor to choose detection mode",
+        when (node.mode) {
+            ScreenMLMode.UI_ATTRIBUTE -> "Use Accessibility to find controls during playback."
+            ScreenMLMode.OCR -> "Read visible text on the device. Tap a line in the capture to target it."
+            ScreenMLMode.OBJECT_DETECTION -> "Find controls in the capture or switch to Text (OCR) to select a line."
+        },
         color = editorColors.panelDimText,
         fontSize = 11.sp
     )

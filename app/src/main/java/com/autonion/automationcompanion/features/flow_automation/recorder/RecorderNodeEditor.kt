@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
+import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLMode
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.CaptureMetadataStore
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.UIElement
 import com.autonion.automationcompanion.features.screen_understanding_ml.ui.CaptureEditorActivity
@@ -39,7 +40,7 @@ internal object RecorderNodeEditor {
     }
 
     suspend fun open(context: Context, bitmap: Bitmap, elements: List<UIElement>?, title: String,
-                     proposed: android.graphics.Rect? = null): String? {
+                     proposed: android.graphics.Rect? = null, ocrOnly: Boolean = false): String? {
         val token = UUID.randomUUID().toString()
         val file = File(context.cacheDir, "node_editor_$token.png")
         var metadata: String? = null
@@ -49,7 +50,9 @@ internal object RecorderNodeEditor {
                 file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 if (elements != null) metadata = CaptureMetadataStore.saveForImage(file, elements, emptyList(), true)
             }
-            val intent = if (elements != null) Intent(context, CaptureEditorActivity::class.java).apply {
+            val intent = if (ocrOnly) Intent(context, CaptureEditorActivity::class.java).apply {
+                putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE, ScreenMLMode.OCR.name)
+            } else if (elements != null) Intent(context, CaptureEditorActivity::class.java).apply {
                 putExtra("A11Y_ONLY_MODE", true)
                 putExtra(CaptureMetadataStore.EXTRA_METADATA_PATH, metadata)
             } else Intent(context, VisionEditorActivity::class.java).apply {

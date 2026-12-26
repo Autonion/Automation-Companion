@@ -497,7 +497,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
 
     private fun pkgForRecovery(node: FlowNode, fallback: String): String = when (node) {
         is VisualTriggerNode -> node.assistedPackage ?: node.recordedImage?.packageName
-        is ScreenMLNode -> node.recordedSelector?.packageName ?: node.recordedTextSource?.packageName
+        is ScreenMLNode -> node.recordedSelector?.packageName ?: node.recordedTextSource?.packageName ?: node.recordedOcr?.packageName
         is InputNode -> node.recordedField?.packageName
         else -> null
     } ?: fallback
@@ -953,7 +953,7 @@ class FlowEditorViewModel(application: Application, private val savedState: andr
                 val intent = android.content.Intent(app, com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity::class.java).apply {
                     action = com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity.ACTION_START_SCREEN_ML
                     putExtra(com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity.EXTRA_NODE_ID, node.id)
-                    putExtra("EXTRA_FLOW_NODE_MODE", node.mode.name)
+                    putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE, node.mode.name)
                     if (node.automationStepsJson.isNotEmpty()) {
                         putExtra("EXTRA_FLOW_ML_JSON", node.automationStepsJson)
                     } else {
