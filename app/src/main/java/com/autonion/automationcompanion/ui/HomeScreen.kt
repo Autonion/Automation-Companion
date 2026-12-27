@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,9 +35,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.FoldingFeature
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.autonion.automationcompanion.BuildConfig
+import com.autonion.automationcompanion.core.backup.BackupManager
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(onOpen: (String) -> Unit, onConnectAI: () -> Unit, onChat: () -> Unit) {
@@ -136,6 +144,7 @@ private fun HomeFeed(
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                if (pane == HomePane.Whole) BackupReminder(onOpen, Modifier.padding(horizontal = gutter))
                 if (!compactNotices && pane == HomePane.Whole) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
                     Modifier.fillMaxWidth().padding(horizontal = gutter))
                 Column(Modifier.padding(horizontal = gutter)) {
@@ -181,9 +190,43 @@ private fun HomeFeed(
                     }
                     if (!compactNotices && pane == HomePane.First) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
                         Modifier.fillMaxWidth().padding(top = 8.dp))
+                    // Keep the two feature groups level and the action clear of the hinge.
+                    if (pane == HomePane.Second) BackupReminder(onOpen, Modifier.padding(top = 8.dp))
                     if (pane != HomePane.First) HomeFooter()
                     Spacer(Modifier.height(20.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupReminder(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { OnboardingPreferences.getInstance(context) }
+    if (prefs.backupTipDismissed) return
+
+    var hasSavedItems by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LifecycleStartEffect(context) {
+        val check = scope.launch {
+            hasSavedItems = try {
+                withContext(Dispatchers.IO) { BackupManager(context).hasSavedAutomations() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A failed storage check should never prevent Home from opening.
+                false
+            }
+        }
+        onStopOrDispose { check.cancel() }
+    }
+    if (!hasSavedItems) return
+    AppPanel(modifier.padding(vertical = 6.dp), tinted = true) {
+        PanelRow(HomeGlyph.Backup, "Back up your automations", "Save a file you can restore later.",
+            { onOpen(AutomationRoutes.BACKUP_RESTORE) }, compact = true) {
+            IconButton(onClick = prefs::dismissBackupTip) {
+                Icon(Icons.Default.Close, "Dismiss backup reminder", Modifier.size(20.dp), tint = panels.sub)
             }
         }
     }

@@ -24,19 +24,22 @@ import com.autonion.automationcompanion.features.settings.*
 import com.autonion.automationcompanion.features.omni_chatbot.ui.WalkthroughReader
 
 @Composable
-internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
-    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit, initialBackupPage: BackupPage? = null) {
+    var selection by rememberSaveable { mutableStateOf(if (initialBackupPage != null) "backup" else null) }
     var showGuides by rememberSaveable { mutableStateOf(false) }
     if (showGuides) WalkthroughReader(onDismiss = { showGuides = false })
     // Keep the active subpage and the file picker registrations across pane changes.
-    var backupPage by rememberSaveable { mutableStateOf(BackupPage.Export) }
+    var backupPage by rememberSaveable { mutableStateOf(initialBackupPage ?: BackupPage.Export) }
     val details = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val (email, github) = rememberBugReportActions()
     val release = remember { WhatsNewRepository.getCurrentRelease() }
     val fold = separatingFold()
     AdaptivePanels(hinge = fold, hingeGap = 24.dp) { pane ->
         val split = pane != HomePane.Whole
-        val close: () -> Unit = { if (selection != null) selection = null else onBack() }
+        val close: () -> Unit = {
+            if (selection == null || (selection == "backup" && initialBackupPage != null)) onBack()
+            else selection = null
+        }
         if (!split) BackHandler(selection != null, close)
         if (pane == HomePane.First || (!split && selection == null)) {
             val tabletop = pane == HomePane.First && fold?.orientation == FoldingFeature.Orientation.HORIZONTAL

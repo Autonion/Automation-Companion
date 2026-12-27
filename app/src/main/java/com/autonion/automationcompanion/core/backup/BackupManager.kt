@@ -50,6 +50,17 @@ class BackupManager(private val context: Context) {
         BackupManifest.FEATURE_FLOW_ASSETS to "flow_assets"
     )
 
+    // Only saved automation records count. Don't read their contents, scan assets,
+    // or count drafts, cached captures, chat history and debugger logs.
+    internal suspend fun hasSavedAutomations(): Boolean {
+        for ((feature, directory) in directories) {
+            if (feature == BackupManifest.FEATURE_FLOW_ASSETS) continue
+            val files = File(context.filesDir, directory).listFiles().orEmpty()
+            if (files.any { it.extension == "json" && it.isFile }) return true
+        }
+        return AppDatabase.get(context).backupDao().hasRules()
+    }
+
     // The folder can also contain private drafts, undo history and in-flight captures.
     // An assets-only backup must respect the same ownership rules as a flow backup.
     private fun savedFlowAssets(): Set<String> = buildSet {

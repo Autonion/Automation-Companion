@@ -864,8 +864,9 @@
     ]
   },
   {
-    "question": "How to backup my flows and recorded gestures?",
-    "answer": "Use Backup & Restore from the Home menu. Select the flows and presets you want to include. Check whether the archive contains saved text, screenshots or image crops. For one saved flow, use its export action. Save important drafts first.",
+    "question": "How do I back up my flows and recorded gestures?",
+    "answer": "Save important drafts first. Open Settings → Backup & restore → Back up. Tap Choose data to select what to include, then tap Done. Backups can contain typed text, screenshots and image crops. Consider turning on Password protection. Tap Save backup and keep the .atnbak file somewhere private that you can access if you lose your phone.",
+    "aliases": ["How to backup my flows and recorded gestures?", "back up my automations", "backup my automations", "back up my data", "create a backup", "backup and restore"],
     "tags": [
       "backup",
       "export",
@@ -873,6 +874,12 @@
       "data",
       "flows"
     ]
+  },
+  {
+    "question": "How do I restore a backup?",
+    "answer": "Tap Restore from a backup on the welcome screen, or go to Settings → Backup & restore → Restore. Tap Choose backup file and select your .atnbak file. Enter its password if prompted. Existing items are kept. Restored rules can run if they are enabled and have the required permissions.",
+    "aliases": ["restore a backup", "restore my backup", "restore my data", "restore my automations", "import a backup"],
+    "tags": ["restore", "backup", "import", "atnbak"]
   },
   {
     "question": "What is 'System Context' in automations?",

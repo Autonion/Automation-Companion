@@ -93,7 +93,9 @@ fun OnboardingScreen(
                         if (!folded) StepHeader(pager.currentPage, pager.pageCount)
                         HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
                             when (page) {
-                                0 -> WelcomePage(animateLogo = pager.currentPage == 0, showLogo = !folded)
+                                0 -> WelcomePage(animateLogo = pager.currentPage == 0, showLogo = !folded) {
+                                    finish(AutomationRoutes.RESTORE)
+                                }
                                 1 -> AIOverviewPage()
                                 2 -> QuickStartPage(onPick = { finish(it) })
                             }
@@ -180,7 +182,7 @@ private fun WelcomeLogo(animate: Boolean) {
 }
 
 @Composable
-private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean) {
+private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean, onRestore: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,6 +193,12 @@ private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean) {
         PageHeading("Welcome to Autonion", centered = true)
         Spacer(Modifier.height(7.dp))
         PageSummary("Replay taps and swipes on your phone, and send commands to your connected PC.", centered = true)
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onRestore) {
+            Icon(Icons.Default.Restore, null, Modifier.size(20.dp), tint = brandViolet)
+            Spacer(Modifier.width(8.dp))
+            Text("Restore from a backup", color = brandViolet, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 

@@ -25,6 +25,7 @@ object OnboardingPreferences {
     private const val KEY_HAS_CREATED_AUTOMATION = "has_created_first_automation"
     private const val KEY_LAST_SEEN_WHATS_NEW_VERSION = "last_seen_whats_new_version"
     private const val KEY_TIP_PREFIX = "has_seen_tip_"
+    private const val BACKUP_TIP = "backup_restore"
 
     @Volatile
     private var instance: OnboardingPreferences? = null
@@ -34,6 +35,7 @@ object OnboardingPreferences {
     // Compose State backed properties for real-time reactivity
     private val _hasConnectedAI = androidx.compose.runtime.mutableStateOf(false)
     private val _hasCreatedFirstAutomation = androidx.compose.runtime.mutableStateOf(false)
+    private val _backupTipDismissed = androidx.compose.runtime.mutableStateOf(false)
 
     fun getInstance(context: Context): OnboardingPreferences {
         if (!::prefs.isInitialized) {
@@ -44,6 +46,7 @@ object OnboardingPreferences {
                     // Sync initial values from SharedPreferences
                     _hasConnectedAI.value = prefs.getBoolean(KEY_HAS_CONNECTED_AI, false)
                     _hasCreatedFirstAutomation.value = prefs.getBoolean(KEY_HAS_CREATED_AUTOMATION, false)
+                    _backupTipDismissed.value = hasTipBeenSeen(BACKUP_TIP)
                 }
             }
         }
@@ -105,6 +108,13 @@ object OnboardingPreferences {
 
     // ─── Per-Feature Tips ─────────────────────────────────
 
+    val backupTipDismissed: Boolean get() = _backupTipDismissed.value
+
+    fun dismissBackupTip() {
+        markTipSeen(BACKUP_TIP)
+        _backupTipDismissed.value = true
+    }
+
     /**
      * Check if the first-visit tip for a specific feature has been shown.
      *
@@ -132,6 +142,7 @@ object OnboardingPreferences {
             .filter { it.startsWith(KEY_TIP_PREFIX) }
             .forEach { editor.remove(it) }
         editor.apply()
+        _backupTipDismissed.value = false
     }
 
     /**
@@ -141,5 +152,6 @@ object OnboardingPreferences {
         prefs.edit().clear().apply()
         _hasConnectedAI.value = false
         _hasCreatedFirstAutomation.value = false
+        _backupTipDismissed.value = false
     }
 }

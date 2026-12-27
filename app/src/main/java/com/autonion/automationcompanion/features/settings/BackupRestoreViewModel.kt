@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.core.backup.BackupManager
 import com.autonion.automationcompanion.core.backup.BackupManifest
+import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -160,6 +161,9 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
                 }
             )
 
+            if (success && backupManager.lastExportWarnings.isEmpty()) {
+                OnboardingPreferences.getInstance(getApplication()).dismissBackupTip()
+            }
             _uiState.update {
                 it.copy(
                     isExporting = false,
@@ -214,6 +218,9 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
 
         when (result) {
             is BackupManager.ImportResult.Success -> {
+                if (result.imported > 0 && result.warnings.isEmpty()) {
+                    OnboardingPreferences.getInstance(getApplication()).dismissBackupTip()
+                }
                 _uiState.update {
                     it.copy(
                         isImporting = false,

@@ -38,6 +38,7 @@ import com.autonion.automationcompanion.features.system_context_automation.Syste
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
 import com.autonion.automationcompanion.features.settings.VerificationNotice
+import com.autonion.automationcompanion.features.settings.BackupPage
 import com.autonion.automationcompanion.ui.onboarding.OnboardingScreen
 import com.autonion.automationcompanion.ui.components.ParentalBlockScreen
 import androidx.compose.runtime.collectAsState
@@ -68,6 +69,8 @@ object AutomationRoutes {
     const val SEMANTIC_AUTOMATION = "feature/semantic_automation"
     const val MODEL_MANAGER = "feature/model_manager"
     const val SETTINGS = "settings"
+    const val BACKUP_RESTORE = "settings/backup_restore"
+    const val RESTORE = "$BACKUP_RESTORE?restore=true"
     const val WHATS_NEW = "settings/whats_new"
 }
 
@@ -341,9 +344,14 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
             )
         }
 
-        composable("settings/backup_restore") {
-            com.autonion.automationcompanion.features.settings.BackupRestoreScreen(
-                onBack = { navController.popBackStack() }
+        composable(
+            "${AutomationRoutes.BACKUP_RESTORE}?restore={restore}",
+            arguments = listOf(navArgument("restore") { type = NavType.BoolType; defaultValue = false })
+        ) { entry ->
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpen = { navController.navigate(it) },
+                initialBackupPage = if (entry.arguments?.getBoolean("restore") == true) BackupPage.Restore else BackupPage.Export
             )
         }
 
