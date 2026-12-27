@@ -28,6 +28,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
 import com.autonion.automationcompanion.features.omni_chatbot.companion.*
 import com.autonion.automationcompanion.ui.components.*
 import com.autonion.automationcompanion.ui.separatingFold
@@ -190,9 +191,8 @@ internal val guideHint: Color
 internal val guidePanel: Color
     @Composable get() = if (isSystemInDarkTheme()) Color(0xFF1A1C2F) else Color.White
 
-@Composable
-internal fun GuideIcon(script: WalkthroughScript, modifier: Modifier = Modifier) {
-    val glyph = when (script.featureId) {
+private val WalkthroughScript.homeGlyph: HomeGlyph?
+    get() = when (featureId) {
         "gesture_recording" -> HomeGlyph.Gesture
         "screen_ml" -> HomeGlyph.Recognition
         "visual_trigger" -> HomeGlyph.Visual
@@ -200,13 +200,23 @@ internal fun GuideIcon(script: WalkthroughScript, modifier: Modifier = Modifier)
         "system_context" -> HomeGlyph.SignalHub
         "debugger" -> HomeGlyph.Debugger
         "cross_device" -> HomeGlyph.Devices
-        else -> null
+        "semantic_automation" -> null
+        else -> HomeGlyph.Book
     }
-    if (glyph != null) HomeIcon(glyph, modifier) else WorkspaceIcon(WorkspaceGlyph.Trace, modifier)
+
+@Composable
+internal fun GuideIcon(script: WalkthroughScript, modifier: Modifier) {
+    val glyph = script.homeGlyph
+    if (glyph == null) TraceOrb(modifier, compactIdle = true) else HomeIcon(glyph, modifier)
 }
 
 @Composable
 internal fun GuideSymbol(script: WalkthroughScript) {
+    // Trace has its own shell. Give it the same space as the other framed icons.
+    if (script.homeGlyph == null) {
+        GuideIcon(script, Modifier.size(42.dp))
+        return
+    }
     Box(Modifier.size(42.dp).background(guideAccent.copy(.11f), RoundedCornerShape(14.dp)), Alignment.Center) {
         GuideIcon(script, Modifier.size(25.dp))
     }

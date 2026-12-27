@@ -1,6 +1,5 @@
 package com.autonion.automationcompanion.features.settings
 
-import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
@@ -20,6 +19,8 @@ import com.autonion.automationcompanion.BuildConfig
 import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.core.tutorials.TutorialStatus
 import com.autonion.automationcompanion.core.tutorials.TutorialVideo
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
 import com.autonion.automationcompanion.ui.components.*
 
 @Composable
@@ -64,9 +65,8 @@ internal fun VideoTutorialsContent(onBack: (() -> Unit)?) {
 private fun TutorialRow(topic: Tutorial, video: TutorialVideo) {
     val watch = openTutorialVideo(video)
     @Composable
-    fun row(glyph: HomeGlyph?, title: String, detail: String, otherIcon: WorkspaceGlyph? = null) {
-        PanelRow(glyph, title, detail, onClick = watch, divider = true,
-            leading = { if (otherIcon != null) WorkspaceIcon(otherIcon, Modifier.size(30.dp)) },
+    fun row(glyph: HomeGlyph?, title: String, detail: String, leading: (@Composable () -> Unit)? = null) {
+        PanelRow(glyph, title, detail, onClick = watch, divider = true, leading = leading,
             trailing = { Icon(Icons.Default.PlayCircle, null, Modifier.size(24.dp), tint = panels.soft) })
     }
     when (topic) {
@@ -78,10 +78,14 @@ private fun TutorialRow(topic: Tutorial, video: TutorialVideo) {
         Tutorial.FLOW_BUILDER -> row(HomeGlyph.Flow, "Flow Builder", "Connect steps on the canvas")
         Tutorial.RECORD_WITH_ASSISTANCE -> row(null, "Record with assistance",
             if (video.status == TutorialStatus.EARLIER) "Semantic Automation is now in Flow Builder"
-            else "Review each step with Trace", WorkspaceGlyph.Trace)
+            else "Review each step with Trace") {
+            TraceOrb(Modifier.size(30.dp), compactIdle = true)
+        }
         Tutorial.SYSTEM_CONTEXT -> row(HomeGlyph.SignalHub, "System Context", "Start with a time, place or device event")
         Tutorial.CROSS_DEVICE -> row(HomeGlyph.Devices, "Cross-Device Sync", "Connect a desktop to your phone")
-        Tutorial.HARDWARE_REMOTE -> row(null, "Hardware Remote", "Use volume buttons as desktop shortcuts", WorkspaceGlyph.Remote)
+        Tutorial.HARDWARE_REMOTE -> row(null, "Hardware Remote", "Use volume buttons as desktop shortcuts") {
+            WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(30.dp))
+        }
         Tutorial.OMNI_CHAT -> row(HomeGlyph.Chat, "Omni-Chat", "Find answers and explore commands")
         Tutorial.DEBUGGER -> row(HomeGlyph.Debugger, "Debugger", "Check what happened during a run")
     }

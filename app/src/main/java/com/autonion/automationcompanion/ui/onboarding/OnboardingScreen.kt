@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
 import com.autonion.automationcompanion.ui.AutomationRoutes
 import com.autonion.automationcompanion.ui.components.AppPanel
 import com.autonion.automationcompanion.ui.components.AuroraBackground
@@ -51,8 +52,6 @@ import com.autonion.automationcompanion.ui.components.HomeIcon
 import com.autonion.automationcompanion.ui.components.PanelRow
 import com.autonion.automationcompanion.ui.components.Panes
 import com.autonion.automationcompanion.ui.components.Workspace
-import com.autonion.automationcompanion.ui.components.WorkspaceGlyph
-import com.autonion.automationcompanion.ui.components.WorkspaceIcon
 import com.autonion.automationcompanion.ui.components.panels
 import com.autonion.automationcompanion.ui.theme.KeyPurple
 import kotlinx.coroutines.launch
@@ -283,7 +282,7 @@ private fun QuickStartPage(onPick: (String) -> Unit) {
                 onClick = { onPick(AutomationRoutes.FLOW_BUILDER) }, divider = true)
             PanelRow(null, "Record with assistance", "Review steps with Trace in Flow Builder on Android 11 or later.",
                 onClick = { onPick(AutomationRoutes.SEMANTIC_AUTOMATION) }, divider = true,
-                leading = { WorkspaceIcon(WorkspaceGlyph.Trace, Modifier.size(30.dp)) })
+                leading = { TraceOrb(Modifier.size(30.dp), compactIdle = true) })
             PanelRow(HomeGlyph.Devices, "Cross-Device Sync", "Send commands to your PC.",
                 onClick = { onPick(AutomationRoutes.CROSS_DEVICE) }, divider = true)
         }

@@ -44,7 +44,6 @@ internal enum class WorkspaceGlyph(val primary: String, val accent: String) {
     Phone("M6 3h12v18H6z", "M11 17h2"),
     Moon("M13 3a9 9 0 1 0 8 10q-10 1-8-10", "M17 4v5M14.5 6.5h5"),
     Folder("M2.5 6q0-2 2-2h5l3 3h7q2 0 2 2v9q0 2-2 2h-15q-2 0-2-2Z", "M8 13h8"),
-    Trace("M5 3h14q3 0 3 6v6q0 6-5 6H7q-5 0-5-6V9q0-6 3-6Z", "M8 8v3M16 8v3M9 15q3 3 6 0")
 }
 
 @Composable
