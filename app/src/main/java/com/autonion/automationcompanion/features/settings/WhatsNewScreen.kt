@@ -29,9 +29,7 @@ fun WhatsNewScreen(
     }
     AdaptivePanels { pane ->
         val detail = pane == HomePane.Second
-        PanelPage(if (detail) "In this release" else "What’s new", onBack.takeUnless { detail }, actions = {
-            if (!detail) TutorialIcon(Tutorial.WHATS_NEW, panels.soft, release.versionName)
-        }) {
+        PanelPage(if (detail) "In this release" else "What’s new", onBack.takeUnless { detail }) {
             if (!detail) AppPanel(tinted = true) {
                 Box {
                     ContourWave(Modifier.align(Alignment.TopEnd).width(180.dp).height(48.dp))
@@ -40,6 +38,7 @@ fun WhatsNewScreen(
                         Text(release.headline, Modifier.padding(vertical = 8.dp), color = panels.ink,
                             fontSize = 21.sp, fontWeight = FontWeight.Bold)
                         Text(release.description, color = panels.sub, fontSize = 14.sp, lineHeight = 20.sp)
+                        TutorialIcon(Tutorial.WHATS_NEW, panels.soft, release.versionName)
                     }
                 }
             }

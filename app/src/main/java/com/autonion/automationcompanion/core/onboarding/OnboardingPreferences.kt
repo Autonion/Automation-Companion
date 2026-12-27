@@ -9,7 +9,7 @@ import android.content.SharedPreferences
  * Tracks:
  * - Whether the first-launch setup wizard has been completed
  * - Per-feature "first visit" tip dismissals
- * - Getting Started checklist dismissal
+ * - Getting started card dismissal
  * - Setup progress milestones (AI connected, first automation created)
  *
  * Uses SharedPreferences under "autonion_onboarding".
@@ -34,6 +34,7 @@ object OnboardingPreferences {
 
     // Compose State backed properties for real-time reactivity
     private val _hasConnectedAI = androidx.compose.runtime.mutableStateOf(false)
+    private val _gettingStartedDismissed = androidx.compose.runtime.mutableStateOf(false)
     private val _hasCreatedFirstAutomation = androidx.compose.runtime.mutableStateOf(false)
     private val _backupTipDismissed = androidx.compose.runtime.mutableStateOf(false)
 
@@ -45,6 +46,7 @@ object OnboardingPreferences {
                         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     // Sync initial values from SharedPreferences
                     _hasConnectedAI.value = prefs.getBoolean(KEY_HAS_CONNECTED_AI, false)
+                    _gettingStartedDismissed.value = prefs.getBoolean(KEY_CHECKLIST_DISMISSED, false)
                     _hasCreatedFirstAutomation.value = prefs.getBoolean(KEY_HAS_CREATED_AUTOMATION, false)
                     _backupTipDismissed.value = hasTipBeenSeen(BACKUP_TIP)
                 }
@@ -59,11 +61,14 @@ object OnboardingPreferences {
         get() = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
 
-    // ─── Getting Started Checklist ────────────────────────
+    // ─── Getting started ─────────────────────────────────
 
     var isGettingStartedDismissed: Boolean
-        get() = prefs.getBoolean(KEY_CHECKLIST_DISMISSED, false)
-        set(value) = prefs.edit().putBoolean(KEY_CHECKLIST_DISMISSED, value).apply()
+        get() = _gettingStartedDismissed.value
+        set(value) {
+            prefs.edit().putBoolean(KEY_CHECKLIST_DISMISSED, value).apply()
+            _gettingStartedDismissed.value = value
+        }
 
     var hasConnectedAI: Boolean
         get() = _hasConnectedAI.value
@@ -78,13 +83,6 @@ object OnboardingPreferences {
             prefs.edit().putBoolean(KEY_HAS_CREATED_AUTOMATION, value).apply()
             _hasCreatedFirstAutomation.value = value
         }
-
-    /**
-     * Returns true if all Getting Started checklist items are complete.
-     */
-    fun isChecklistComplete(): Boolean {
-        return hasConnectedAI && hasCreatedFirstAutomation
-    }
 
     // ─── What's New Release Card ──────────────────────────
 
@@ -151,6 +149,7 @@ object OnboardingPreferences {
     fun resetAll() {
         prefs.edit().clear().apply()
         _hasConnectedAI.value = false
+        _gettingStartedDismissed.value = false
         _hasCreatedFirstAutomation.value = false
         _backupTipDismissed.value = false
     }

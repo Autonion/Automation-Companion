@@ -311,7 +311,11 @@ class OmniChatbotViewModel(
         }
     }
 
-    fun expand() {
+    internal var startWithAssistantPicker = false
+        private set
+
+    fun expand(chooseAssistant: Boolean = false) {
+        startWithAssistantPicker = chooseAssistant
         refreshInferenceMode()
         _isExpanded.value = true
         if (_inferenceMode.value == com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM) {
@@ -373,7 +377,7 @@ class OmniChatbotViewModel(
      * Switch inference mode between on-device SLM and server LLM.
      */
     fun setInferenceMode(mode: InferenceMode) {
-        // Includes the welcome and Home shortcuts as well as the settings chips.
+        // Ask for consent only when the user chooses Cloud API.
         _requestCloudConsent.value = mode == InferenceMode.CLOUD_API && !CloudApiConsentManager.hasConsent(context)
         if (_requestCloudConsent.value) return
         inferencePreferences.mode = mode

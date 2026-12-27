@@ -1,7 +1,5 @@
 package com.autonion.automationcompanion.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.clickable
@@ -48,8 +46,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HomeScreen(onOpen: (String) -> Unit, onConnectAI: () -> Unit, onChat: () -> Unit) {
     val fold = separatingFold()
+    val unread = rememberReleaseNotice()
+    val tip = rememberHomeTip()
     AdaptivePanels(splitWide = false, hinge = fold) { pane ->
-        HomeFeed(pane, onOpen, onConnectAI, onChat,
+        HomeFeed(pane, onOpen, onConnectAI, onChat, unread, tip,
             book = pane != HomePane.Whole && fold?.orientation == FoldingFeature.Orientation.VERTICAL)
     }
 }
@@ -102,6 +102,8 @@ private fun HomeFeed(
     onOpen: (String) -> Unit,
     onConnectAI: () -> Unit,
     onChat: () -> Unit,
+    unread: Boolean,
+    tip: HomeTip?,
     book: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -123,7 +125,7 @@ private fun HomeFeed(
             else -> 16.dp
         }
         val titleColor = if (isSystemInDarkTheme()) Color(0xFFF4F4FD) else Color(0xFF1D2139)
-        val unread = rememberReleaseNotice()
+        val gettingStarted = tip == HomeTip.GettingStarted
         Column(Modifier.width(width).fillMaxHeight()) {
             if (book || pane != HomePane.Second) {
                 Row(Modifier.fillMaxWidth().padding(start = gutter, end = gutter, top = if (short) 0.dp else 8.dp,
@@ -131,21 +133,21 @@ private fun HomeFeed(
                     if (pane == HomePane.Second) Spacer(Modifier.weight(1f))
                     else Text("Autonion", Modifier.weight(1f).semantics { heading() }, color = if (isSystemInDarkTheme()) Color(0xFFB4C9E9) else Color(0xFF465485),
                         fontSize = if (width < 340.dp * fontScale) 22.sp else 27.sp, fontWeight = FontWeight.Bold)
-                    if (compactNotices) HomeNotices(onOpen, onConnectAI, unread, wide = false, compact = true)
+                    if (compactNotices) HomeNotices(onOpen, onConnectAI, unread, gettingStarted, compact = true)
                     if (!book || pane == HomePane.Second) {
                         IconButton(onClick = onChat) { HomeIcon(HomeGlyph.Chat, Modifier.size(42.dp), "Open Omni-Chat") }
                         IconButton(onClick = { onOpen(AutomationRoutes.SETTINGS) }) {
                             Box {
                                 Icon(Icons.Default.Settings, "Settings", tint = panels.ink, modifier = Modifier.size(26.dp))
-                                if (unread) Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(panels.soft, CircleShape))
+                                if (unread) ReleaseNoticeDot(Modifier.align(Alignment.TopEnd))
                             }
                         }
                     }
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                if (pane == HomePane.Whole) BackupReminder(onOpen, Modifier.padding(horizontal = gutter))
-                if (!compactNotices && pane == HomePane.Whole) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
+                if (pane == HomePane.Whole && tip == HomeTip.Backup) BackupReminder(onOpen, Modifier.padding(horizontal = gutter))
+                if (!compactNotices && pane == HomePane.Whole) HomeNotices(onOpen, onConnectAI, unread, gettingStarted,
                     Modifier.fillMaxWidth().padding(horizontal = gutter))
                 Column(Modifier.padding(horizontal = gutter)) {
                     StaggeredEntry(1) {
@@ -188,10 +190,10 @@ private fun HomeFeed(
                             }
                         }
                     }
-                    if (!compactNotices && pane == HomePane.First) HomeNotices(onOpen, onConnectAI, unread, width >= 800.dp * fontScale.coerceAtLeast(1f),
+                    if (!compactNotices && pane == HomePane.First) HomeNotices(onOpen, onConnectAI, unread, gettingStarted,
                         Modifier.fillMaxWidth().padding(top = 8.dp))
                     // Keep the two feature groups level and the action clear of the hinge.
-                    if (pane == HomePane.Second) BackupReminder(onOpen, Modifier.padding(top = 8.dp))
+                    if (pane == HomePane.Second && tip == HomeTip.Backup) BackupReminder(onOpen, Modifier.padding(top = 8.dp))
                     if (pane != HomePane.First) HomeFooter()
                     Spacer(Modifier.height(20.dp))
                 }
@@ -200,13 +202,17 @@ private fun HomeFeed(
     }
 }
 
+private enum class HomeTip { GettingStarted, Backup }
+
+// Share the saved-item check across both tips and both sides of a fold.
 @Composable
-private fun BackupReminder(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun rememberHomeTip(): HomeTip? {
     val context = LocalContext.current.applicationContext
     val prefs = remember(context) { OnboardingPreferences.getInstance(context) }
-    if (prefs.backupTipDismissed) return
+    val offerStart = !prefs.isGettingStartedDismissed && !prefs.hasCreatedFirstAutomation
+    if (prefs.backupTipDismissed && !offerStart) return null
 
-    var hasSavedItems by rememberSaveable { mutableStateOf(false) }
+    var hasSavedItems by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
     LifecycleStartEffect(context) {
         val check = scope.launch {
@@ -216,12 +222,25 @@ private fun BackupReminder(onOpen: (String) -> Unit, modifier: Modifier = Modifi
                 throw cancelled
             } catch (_: Exception) {
                 // A failed storage check should never prevent Home from opening.
-                false
+                null
+            }
+            // A saved flow, trigger or recognition preset also completes getting started.
+            if (hasSavedItems == true && !prefs.hasCreatedFirstAutomation) {
+                prefs.hasCreatedFirstAutomation = true
             }
         }
         onStopOrDispose { check.cancel() }
     }
-    if (!hasSavedItems) return
+    return when {
+        hasSavedItems == true && !prefs.backupTipDismissed -> HomeTip.Backup
+        hasSavedItems == false && offerStart -> HomeTip.GettingStarted
+        else -> null
+    }
+}
+
+@Composable
+private fun BackupReminder(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+    val prefs = OnboardingPreferences.getInstance(LocalContext.current)
     AppPanel(modifier.padding(vertical = 6.dp), tinted = true) {
         PanelRow(HomeGlyph.Backup, "Back up your automations", "Save a file you can restore later.",
             { onOpen(AutomationRoutes.BACKUP_RESTORE) }, compact = true) {
@@ -237,15 +256,12 @@ private fun HomeNotices(
     onOpen: (String) -> Unit,
     onConnectAI: () -> Unit,
     showNews: Boolean,
-    wide: Boolean,
+    showGettingStarted: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
-    val context = LocalContext.current
-    val prefs = remember(context) { OnboardingPreferences.getInstance(context) }
-    var dismissed by remember { mutableStateOf(prefs.isGettingStartedDismissed) }
-    val showChecklist = !dismissed && !prefs.isChecklistComplete()
-    if (!showNews && !showChecklist) return
+    if (!showNews && !showGettingStarted) return
+    val prefs = OnboardingPreferences.getInstance(LocalContext.current)
     var expanded by remember { mutableStateOf(false) }
     if (compact) {
         TextButton({
@@ -256,15 +272,14 @@ private fun HomeNotices(
         }
         if (!expanded) return
     }
-    val checklist: @Composable (Modifier) -> Unit = { card ->
+    val starter: @Composable (Modifier, Boolean) -> Unit = { card, inline ->
         GettingStartedCard(
+            inline = inline,
             isAIConnected = prefs.hasConnectedAI,
-            hasCreatedAutomation = prefs.hasCreatedFirstAutomation,
             onConnectAI = { expanded = false; onConnectAI() },
             onCreateAutomation = { expanded = false; onOpen(AutomationRoutes.GESTURE) },
             onDismiss = {
                 prefs.isGettingStartedDismissed = true
-                dismissed = true
                 expanded = false
             },
             modifier = card
@@ -272,27 +287,28 @@ private fun HomeNotices(
     }
     if (compact) {
         val content: @Composable () -> Unit = {
-            checklist(Modifier.verticalScroll(rememberScrollState()).padding(12.dp))
+            starter(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), false)
         }
         val fold = separatingFold()
         if (fold != null) FoldDialog(fold, { expanded = false }, dismissOutside = true, content)
         else androidx.compose.ui.window.Dialog({ expanded = false }) { content() }
         return
     }
-    FlowRow(
-        modifier = modifier.padding(vertical = 6.dp),
-        maxItemsInEachRow = if (wide) 2 else 1,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        if (showNews) {
-            WhatsNewCard(
-                versionName = BuildConfig.VERSION_NAME,
-                onNavigate = onOpen,
-                modifier = Modifier.weight(1f)
-            )
+    BoxWithConstraints(modifier.padding(vertical = 6.dp)) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val inline = maxWidth >= 540.dp * scale
+        // Keep both notices one row high when there's room for the two actions.
+        if (showNews && showGettingStarted && maxWidth >= 920.dp * scale) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                WhatsNewCard(BuildConfig.VERSION_NAME, onOpen, Modifier.weight(2f))
+                starter(Modifier.weight(3f), true)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (showNews) WhatsNewCard(BuildConfig.VERSION_NAME, onOpen)
+                if (showGettingStarted) starter(Modifier, inline)
+            }
         }
-        if (showChecklist) checklist(Modifier.weight(1f))
     }
 }
 

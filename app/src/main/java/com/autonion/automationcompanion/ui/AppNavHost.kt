@@ -188,10 +188,7 @@ private fun AppNavigationContent(navController: NavHostController, currentRoute:
                 HomeScreen(
                     onChat = { omniViewModel.expand() },
                     onOpen = { route -> navController.navigate(route) },
-                    onConnectAI = {
-                        omniViewModel.expand()
-                        omniViewModel.openSettingsWithMode(com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API)
-                    }
+                    onConnectAI = { omniViewModel.expand(chooseAssistant = true) }
                 )
             }
 

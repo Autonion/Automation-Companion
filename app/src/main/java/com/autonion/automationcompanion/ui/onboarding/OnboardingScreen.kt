@@ -8,12 +8,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -23,11 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -36,13 +30,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -52,21 +43,24 @@ import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.AutomationRoutes
+import com.autonion.automationcompanion.ui.components.AppPanel
 import com.autonion.automationcompanion.ui.components.AuroraBackground
 import com.autonion.automationcompanion.ui.components.FeatureArt
 import com.autonion.automationcompanion.ui.components.HomeGlyph
-import com.autonion.automationcompanion.ui.components.Workspace
+import com.autonion.automationcompanion.ui.components.HomeIcon
+import com.autonion.automationcompanion.ui.components.PanelRow
 import com.autonion.automationcompanion.ui.components.Panes
-import com.autonion.automationcompanion.ui.theme.KeyBlue
+import com.autonion.automationcompanion.ui.components.Workspace
+import com.autonion.automationcompanion.ui.components.WorkspaceGlyph
+import com.autonion.automationcompanion.ui.components.WorkspaceIcon
+import com.autonion.automationcompanion.ui.components.panels
 import com.autonion.automationcompanion.ui.theme.KeyPurple
-import com.autonion.automationcompanion.ui.theme.LightPrimaryContainer
 import kotlinx.coroutines.launch
 
 private val PrimaryFill = Brush.horizontalGradient(listOf(Color(0xFF6446C2), Color(0xFF495CB4)))
 private val brandViolet: Color
     @Composable get() = if (isSystemInDarkTheme()) Color(0xFFC4B7FF) else KeyPurple
 
-private val PanelShape = RoundedCornerShape(18.dp)
 private val ActionShape = RoundedCornerShape(14.dp)
 
 @Composable
@@ -195,7 +189,7 @@ private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean, onRestore: () -
         PageSummary("Replay taps and swipes on your phone, and send commands to your connected PC.", centered = true)
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = onRestore) {
-            Icon(Icons.Default.Restore, null, Modifier.size(20.dp), tint = brandViolet)
+            HomeIcon(HomeGlyph.Backup, Modifier.size(22.dp))
             Spacer(Modifier.width(8.dp))
             Text("Restore from a backup", color = brandViolet, fontWeight = FontWeight.SemiBold)
         }
@@ -240,14 +234,13 @@ private fun AIOverviewPage() {
         "Browse feature FAQs offline. Connect a model to ask questions and run simple commands."
     ) {
         val colors = MaterialTheme.colorScheme
-        OnboardingPanel {
-            Column(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh).padding(14.dp)) {
+        AppPanel {
+            Column(Modifier.fillMaxWidth().background(panels.tint).padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Default.AutoAwesome, Color.White, PrimaryFill, compact = true)
+                    HomeIcon(HomeGlyph.Chat, Modifier.size(32.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Omni-Chat", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Spacer(Modifier.weight(1f))
-                    Text("Example", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    Text("Omni-Chat", Modifier.weight(1f), color = panels.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Example", color = panels.sub, fontSize = 11.sp)
                 }
                 Spacer(Modifier.height(10.dp))
                 ChatBubble("How do I replay a swipe?", Modifier.align(Alignment.End), colors.primaryContainer, colors.onPrimaryContainer)
@@ -257,11 +250,11 @@ private fun AIOverviewPage() {
                     Modifier.padding(end = 28.dp), colors.surfaceContainerHighest, colors.onSurface
                 )
             }
-            InfoRow(Icons.Default.Code, "Cloud API", "Send prompts to a provider like Groq.")
-            RowDivider()
-            InfoRow(Icons.Default.Computer, "Ollama server", "Send requests to a server you choose.")
-            RowDivider()
-            InfoRow(Icons.Default.Smartphone, "On-device model", "Run a small model on your phone.")
+            PanelRow(HomeGlyph.Device, "On this device", "Run a small model on your phone.")
+            PanelRow(HomeGlyph.Devices, "Ollama on desktop",
+                "Use a local model through your paired Autonion Agent.", divider = true)
+            PanelRow(HomeGlyph.Cloud, "Cloud API",
+                "Send prompts to the provider you choose.", divider = true)
         }
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -282,87 +275,18 @@ private fun ChatBubble(text: String, modifier: Modifier, background: Color, cont
 
 @Composable
 private fun QuickStartPage(onPick: (String) -> Unit) {
-    val dark = isSystemInDarkTheme()
-    ToolPage("Pick your first tool", "Start here or open Flow Builder on Home to create a flow.") {
-        OnboardingPanel {
-            FeatureRow(Icons.Default.TouchApp, "Gesture Recording", "Record and replay taps and swipes.", if (dark) Color(0xFFA7CCFF) else KeyBlue) {
-                onPick(AutomationRoutes.GESTURE)
-            }
-            RowDivider()
-            FeatureRow(Icons.Default.AccountTree, "Flow Builder", "Link actions in a visual editor.", brandViolet) {
-                onPick(AutomationRoutes.FLOW_BUILDER)
-            }
-            RowDivider()
-            FeatureRow(Icons.Default.AutoAwesome, "Record with assistance", "Review steps in Flow Builder on Android 11 or later.", if (dark) Color(0xFFFFC382) else Color(0xFF875208)) {
-                onPick(AutomationRoutes.SEMANTIC_AUTOMATION)
-            }
-            RowDivider()
-            FeatureRow(Icons.Default.Devices, "Cross-Device Sync", "Send commands to your PC.", if (dark) Color(0xFF94DEBD) else Color(0xFF186448)) {
-                onPick(AutomationRoutes.CROSS_DEVICE)
-            }
+    ToolPage("Pick your first tool", "Try a tool now, or explore the options on Home.") {
+        AppPanel {
+            PanelRow(HomeGlyph.Gesture, "Gesture Recording", "Record and replay taps and swipes.",
+                onClick = { onPick(AutomationRoutes.GESTURE) })
+            PanelRow(HomeGlyph.Flow, "Flow Builder", "Link actions in a visual editor.",
+                onClick = { onPick(AutomationRoutes.FLOW_BUILDER) }, divider = true)
+            PanelRow(null, "Record with assistance", "Review steps with Trace in Flow Builder on Android 11 or later.",
+                onClick = { onPick(AutomationRoutes.SEMANTIC_AUTOMATION) }, divider = true,
+                leading = { WorkspaceIcon(WorkspaceGlyph.Trace, Modifier.size(30.dp)) })
+            PanelRow(HomeGlyph.Devices, "Cross-Device Sync", "Send commands to your PC.",
+                onClick = { onPick(AutomationRoutes.CROSS_DEVICE) }, divider = true)
         }
-    }
-}
-
-@Composable
-private fun OnboardingPanel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = PanelShape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(content = content)
-    }
-}
-
-@Composable
-private fun RowDivider() {
-    HorizontalDivider(modifier = Modifier.padding(start = 66.dp, end = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-@Composable
-private fun FeatureRow(icon: ImageVector, title: String, summary: String, tint: Color, onClick: () -> Unit) {
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val pressedBlue = if (isSystemInDarkTheme()) Color(0xFF263955) else LightPrimaryContainer
-    InfoRow(
-        icon, title, summary, tint = tint, navigates = true,
-        modifier = Modifier.background(if (pressed) pressedBlue else Color.Transparent)
-            .clickable(interactionSource = interactions, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
-    )
-}
-
-@Composable
-private fun InfoRow(
-    icon: ImageVector,
-    title: String,
-    summary: String,
-    modifier: Modifier = Modifier,
-    tint: Color = brandViolet,
-    navigates: Boolean = false
-) {
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconBadge(icon, tint, SolidColor(tint.copy(alpha = 0.12f)))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp)
-        }
-        if (navigates) {
-            Spacer(Modifier.width(6.dp))
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun IconBadge(icon: ImageVector, tint: Color, fill: Brush, compact: Boolean = false) {
-    Box(
-        Modifier.size(if (compact) 28.dp else 40.dp)
-            .background(fill, if (compact) CircleShape else RoundedCornerShape(10.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, null, Modifier.size(if (compact) 17.dp else 22.dp), tint = tint)
     }
 }
 

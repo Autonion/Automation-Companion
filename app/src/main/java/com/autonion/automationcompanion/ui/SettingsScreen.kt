@@ -7,6 +7,9 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,6 +36,7 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit, initia
     val details = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val (email, github) = rememberBugReportActions()
     val release = remember { WhatsNewRepository.getCurrentRelease() }
+    val unread = rememberReleaseNotice()
     val fold = separatingFold()
     AdaptivePanels(hinge = fold, hingeGap = 24.dp) { pane ->
         val split = pane != HomePane.Whole
@@ -46,7 +50,12 @@ internal fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit, initia
             val updates: @Composable () -> Unit = {
                 AppPanel(tinted = true) {
                     PanelRow(HomeGlyph.Notes, "What’s new", "Version " + release.versionName + "  ·  " +
-                        release.features.size + " updates", { onOpen(AutomationRoutes.WHATS_NEW) })
+                        release.features.size + " updates", { onOpen(AutomationRoutes.WHATS_NEW) }) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (unread) ReleaseNoticeDot()
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = panels.muted)
+                        }
+                    }
                 }
             }
             val automations: @Composable () -> Unit = {

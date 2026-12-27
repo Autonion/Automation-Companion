@@ -57,9 +57,17 @@ internal fun TutorialIcon(topic: Tutorial, tint: Color, release: String? = null)
     val watch = openTutorialVideo(video)
     val earlier = video.status == TutorialStatus.EARLIER
     var showNotice by remember(video) { mutableStateOf(false) }
-    val label = if (release == null) "Watch tutorial" else "Watch overview"
-    IconButton(onClick = { if (earlier) showNotice = true else watch() }) {
-        Icon(Icons.Default.PlayCircle, if (earlier) "$label · Earlier version" else label, tint = tint)
+    val onClick: () -> Unit = { if (earlier) showNotice = true else watch() }
+    if (release != null) {
+        TextButton(onClick = onClick, colors = ButtonDefaults.textButtonColors(contentColor = tint)) {
+            Icon(Icons.Default.PlayCircle, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (earlier) "Watch overview · Earlier version" else "Watch overview")
+        }
+    } else {
+        IconButton(onClick = onClick) {
+            Icon(Icons.Default.PlayCircle, if (earlier) "Watch tutorial · Earlier version" else "Watch tutorial", tint = tint)
+        }
     }
     if (showNotice) EarlierVideoNotice(release, { showNotice = false }, watch)
 }

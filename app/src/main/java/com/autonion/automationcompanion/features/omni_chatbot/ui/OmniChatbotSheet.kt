@@ -265,7 +265,9 @@ private fun OmniChatSheet(
     viewModel: OmniChatbotViewModel, onNavigate: (String) -> Unit,
     headerDrag: Modifier, compact: Boolean, editing: Boolean, short: Boolean
 ) {
-    var page by rememberSaveable { mutableStateOf(ChatPage.Messages) }
+    var page by rememberSaveable {
+        mutableStateOf(if (viewModel.startWithAssistantPicker) ChatPage.Models else ChatPage.Messages)
+    }
     var selectedTab by rememberSaveable { mutableIntStateOf(1) }
     val sheetBg = panels.sheet
 
