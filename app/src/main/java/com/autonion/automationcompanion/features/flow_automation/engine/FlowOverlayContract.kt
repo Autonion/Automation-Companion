@@ -15,8 +15,13 @@ object FlowOverlayContract {
     /** Boolean extra — tells the overlay it's being launched for flow node config. */
     const val EXTRA_FLOW_MODE = "extra_flow_mode"
 
+    const val EXTRA_EDITOR_TASK = "extra_editor_task"
+
     /** String extra — the flow node ID requesting the overlay. */
     const val EXTRA_FLOW_NODE_ID = "extra_flow_node_id"
+
+    /** Requested ScreenMLMode name. The editor returns the mode of the saved targets separately. */
+    const val EXTRA_FLOW_NODE_MODE = "EXTRA_FLOW_NODE_MODE"
 
     // ─── Broadcast actions sent FROM overlays back to ViewModel ─────────────────
 

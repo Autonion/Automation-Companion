@@ -1,14 +1,16 @@
 package com.autonion.automationcompanion
 
 import android.os.Bundle
+import com.autonion.automationcompanion.features.system_context_automation.location.LocationPermissionFlow
+import com.autonion.automationcompanion.core.age_signals.AgeCheck
+import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import com.autonion.automationcompanion.ui.AppNavHost
-import androidx.activity.compose.setContent
-import com.autonion.automationcompanion.ui.theme.AppTheme
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import com.autonion.automationcompanion.features.system_context_automation.wifi.engine.WiFiMonitorManager
-import com.autonion.automationcompanion.features.system_context_automation.battery.engine.BatteryServiceManager
 import com.autonion.automationcompanion.core.update.InAppUpdateManager
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,6 +18,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import android.widget.Toast
 
 class MainActivity : ComponentActivity() {
+
+    // The two-pane rule editor shares the same disclosures as the standalone lists.
+    internal val locationPermissions = LocationPermissionFlow(this)
+    internal val namedWifiPermissions = LocationPermissionFlow(this, namedWifi = true)
 
     private lateinit var inAppUpdateManager: InAppUpdateManager
 
@@ -36,7 +42,6 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Initialize WiFi monitoring for Android 7+
@@ -50,19 +55,18 @@ class MainActivity : ComponentActivity() {
             com.autonion.automationcompanion.features.semantic_automation.core.ExtensionBridgeServer.getInstance(this@MainActivity)
         }
 
-        // Fetch age signals for compliance (Texas SB 2420, Brazil, etc.) — non-blocking
-        // v0.0.4: Two-step flow — request access (triggers Play prompt) then fetch signals
-        lifecycleScope.launch(Dispatchers.Main) {
-            com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
-                .getInstance(this@MainActivity)
-                .requestAndFetchAgeSignals(this@MainActivity)
-        }
-
-        setContent {
-            AppTheme {
-                AppNavHost()
+        val ageSignals = AgeSignalsRepository.getInstance(this)
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.onForeground()
+                ageSignals.check(this@MainActivity, AgeCheck.FOREGROUND)
             }
-        }
+
+            override fun onStop(owner: LifecycleOwner) {
+                if (!isChangingConfigurations) ageSignals.forgetDetails()
+            }
+        })
+        setEdgeToEdgeContent { AppNavHost() }
 
         // ── Check for updates after UI is ready ──
         inAppUpdateManager.checkForUpdate()

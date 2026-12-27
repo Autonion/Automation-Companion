@@ -1,6 +1,10 @@
 package com.autonion.automationcompanion.automation.actions.ui
 
 import android.content.Context
+import android.media.AudioManager
+import androidx.compose.ui.platform.LocalContext
+import com.autonion.automationcompanion.automation.actions.volume.AndroidVolumeDevice
+import com.autonion.automationcompanion.automation.actions.volume.VolumeControl
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +26,31 @@ import com.autonion.automationcompanion.automation.actions.models.NotificationTy
 import com.autonion.automationcompanion.automation.actions.models.RingerMode
 import kotlin.math.roundToInt
 
+@Composable
+private fun VolumeSlider(
+    device: AndroidVolumeDevice, control: VolumeControl, value: Int, onChange: (Int) -> Unit
+) {
+    val range = remember(device, control) { runCatching { device.range(control) }.getOrNull() }
+    Column {
+        Text("${control.label} Volume: $value", style = MaterialTheme.typography.bodyMedium)
+        if (range == null || range.last <= range.first) {
+            Text("Volume unavailable or fixed", style = MaterialTheme.typography.bodySmall)
+        } else {
+            if (value !in range) {
+                Text("Outside this device’s range of ${range.first}–${range.last}. Choose a new level.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Slider(
+                value = value.coerceIn(range).toFloat(),
+                onValueChange = { onChange(it.roundToInt()) },
+                valueRange = range.first.toFloat()..range.last.toFloat(),
+                steps = range.last - range.first - 1,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
 /**
  * Updated Audio (Volume) action configuration UI.
  * Now includes alarm volume and ringer mode.
@@ -37,45 +66,15 @@ internal fun AudioActionConfig(
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ring Volume
-        Column {
-            Text("Ring Volume: ${action.ringVolume}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            Slider(
-                value = action.ringVolume.toFloat(),
-                onValueChange = { newValue ->
-                    onActionChanged(action.copy(ringVolume = newValue.roundToInt()))
-                },
-                valueRange = 0f..7f,
-                steps = 6,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Media Volume
-        Column {
-            Text("Media Volume: ${action.mediaVolume}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            Slider(
-                value = action.mediaVolume.toFloat(),
-                onValueChange = { newValue ->
-                    onActionChanged(action.copy(mediaVolume = newValue.roundToInt()))
-                },
-                valueRange = 0f..15f,
-                steps = 14,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Alarm Volume
-        Column {
-            Text("Alarm Volume: ${action.alarmVolume}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            Slider(
-                value = action.alarmVolume.toFloat(),
-                onValueChange = { newValue ->
-                    onActionChanged(action.copy(alarmVolume = newValue.roundToInt()))
-                },
-                valueRange = 0f..15f,
-                steps = 14,
-                modifier = Modifier.fillMaxWidth()
+        val context = LocalContext.current
+        val device = remember(context) { AndroidVolumeDevice(context.getSystemService(AudioManager::class.java)) }
+        VolumeSlider(device, VolumeControl.RING, action.ringVolume) { onActionChanged(action.copy(ringVolume = it)) }
+        VolumeSlider(device, VolumeControl.MEDIA, action.mediaVolume) { onActionChanged(action.copy(mediaVolume = it)) }
+        VolumeSlider(device, VolumeControl.ALARM, action.alarmVolume) { onActionChanged(action.copy(alarmVolume = it)) }
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            Text(
+                "Android may limit background volume changes. Check Automation Debugger for the levels applied.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 

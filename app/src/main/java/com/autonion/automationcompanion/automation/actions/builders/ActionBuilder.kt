@@ -3,6 +3,7 @@ package com.autonion.automationcompanion.automation.actions.builders
 import android.content.Context
 import com.autonion.automationcompanion.automation.actions.models.AutomationAction
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
+import com.autonion.automationcompanion.automation.actions.models.SmsRecipients
 
 /**
  * ActionBuilder converts user-configured actions (ConfiguredAction) into executable actions (AutomationAction).
@@ -43,12 +44,8 @@ object ActionBuilder {
                 }
 
                 is ConfiguredAction.SendSms -> {
-                    // Validation: SMS requires non-empty message and at least one contact
-                    if (config.message.isNotBlank() && config.contactsCsv.isNotBlank()) {
-                        AutomationAction.SendSms(config.message, config.contactsCsv)
-                    } else {
-                        null  // Filter out invalid SMS configurations
-                    }
+                    SmsRecipients.encode(config.contactsCsv)?.takeIf { config.message.isNotBlank() }
+                        ?.let { AutomationAction.SendSms(config.message, it) }
                 }
 
                 // ───────────── Display Actions ─────────────
@@ -110,7 +107,7 @@ object ActionBuilder {
             is ConfiguredAction.Brightness -> true
             is ConfiguredAction.Dnd -> true
             is ConfiguredAction.SendSms -> {
-                config.message.isNotBlank() && config.contactsCsv.isNotBlank()
+                config.message.isNotBlank() && SmsRecipients.encode(config.contactsCsv) != null
             }
             // Display actions: all have safe defaults
             is ConfiguredAction.AutoRotate -> true
@@ -129,7 +126,9 @@ object ActionBuilder {
      * Useful for disabling the save button when no actions are configured.
      */
     fun hasAnyValidAction(configuredActions: List<ConfiguredAction>): Boolean {
-        return configuredActions.any { isValid(it) }
+        // Never silently discard an incomplete SMS when another action is valid.
+        return configuredActions.any(::isValid) &&
+            configuredActions.none { it is ConfiguredAction.SendSms && !isValid(it) }
     }
 
     /**

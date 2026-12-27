@@ -11,5 +11,7 @@ data class Action(
     val duration: Long = 100,
     val delayBefore: Long = 0,
     val delayAfter: Long = 500,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    // Legacy presets have absolute points without a known source display.
+    val screen: GestureScreen? = null
 )

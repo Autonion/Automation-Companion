@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
+import kotlinx.coroutines.Job
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,6 +13,7 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.os.Build
 import android.util.Log
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.GestureScreen
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import android.view.accessibility.AccessibilityEvent
@@ -25,15 +29,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import com.autonion.automationcompanion.core.settings.ExclusionManager
 
 class AutomationService : AccessibilityService() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var isPlaying = false
+    private var playbackJob: Job? = null
+    private val isPlaying get() = playbackJob != null
     private var loopCount = 1
     private var currentLoop = 0
     private var infiniteLoop = false
@@ -54,6 +63,7 @@ class AutomationService : AccessibilityService() {
     private var appSpecificEngine: AppSpecificAutomationEngine? = null
 
     private var defaultFlags: Int = 0
+    private var remoteKeys: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -74,6 +84,23 @@ class AutomationService : AccessibilityService() {
         }
         
         AccessibilityRouter.onServiceConnected(this)
+        remoteKeys?.cancel()
+        remoteKeys = scope.launch {
+            HardwareButtonMapper.isActive.collect { active ->
+                try {
+                    val info = checkNotNull(serviceInfo)
+                    val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                    val flags = if (active) info.flags or flag else info.flags and flag.inv()
+                    if (flags != info.flags) {
+                        info.flags = flags
+                        serviceInfo = info
+                    }
+                } catch (error: RuntimeException) {
+                    Log.w("AutomationService", "Couldn’t update remote key filtering", error)
+                    if (active) HardwareButtonMapper.deactivate()
+                }
+            }
+        }
         setupBroadcastReceiver()
 
         // Start Cross-Device Automation Manager (Background Persistence)
@@ -85,8 +112,7 @@ class AutomationService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         // Only intercept if we actually handle it to preserve normal volume behavior when inactive
-        Log.d("AutomationService", "onKeyEvent received: ${event.keyCode} action: ${event.action}")
-        if (com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper.onKeyEvent(event)) {
+        if (HardwareButtonMapper.onKeyEvent(event)) {
             return true
         }
         return super.onKeyEvent(event)
@@ -106,8 +132,10 @@ class AutomationService : AccessibilityService() {
         val isExcluded = com.autonion.automationcompanion.core.settings.ExclusionManager.isExcluded(packageName)
         val isStrictMode = com.autonion.automationcompanion.core.settings.ExclusionManager.isStrictMode.value
         val info = serviceInfo ?: return
+        val restrictedFlags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         
         if (isExcluded) {
+            stopPlayback(reason = "This app is excluded from automation.")
             if (isStrictMode) {
                 Log.w("AutomationService", "Strict Mode: Disabling service due to excluded app $packageName")
                 // Notify user
@@ -120,9 +148,8 @@ class AutomationService : AccessibilityService() {
             }
 
             // Remove flags that might trigger detection
-            val newFlags = info.flags and 
-                    (android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()) and
-                    (android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv())
+            val newFlags = info.flags and (restrictedFlags or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR).inv()
             
             if (info.flags != newFlags) {
                 Log.i("AutomationService", "Entering restricted mode for excluded app: $packageName")
@@ -130,10 +157,11 @@ class AutomationService : AccessibilityService() {
                 serviceInfo = info
             }
         } else {
-            // Restore default flags if needed
-            if (info.flags != defaultFlags) {
+            // Restore the flags changed for exclusions, preserving a recorder's scoped editor session.
+            val restored = (info.flags and restrictedFlags.inv()) or (defaultFlags and restrictedFlags)
+            if (info.flags != restored) {
                 Log.i("AutomationService", "Restoring full access from $packageName")
-                info.flags = defaultFlags
+                info.flags = restored
                 serviceInfo = info
             }
         }
@@ -153,14 +181,14 @@ class AutomationService : AccessibilityService() {
         )
         notificationManager.createNotificationChannel(channel)
 
-        val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        val intent = Intent(this, com.autonion.automationcompanion.ui.components.AccessibilityDisclosureActivity::class.java)
         val pendingIntent = android.app.PendingIntent.getActivity(
             this, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = android.app.Notification.Builder(this, channelId)
             .setContentTitle("Automation Service Disabled")
-            .setContentText("Disabled for security ($triggerPackage). Tap to re-enable.")
+            .setContentText("Disabled for security ($triggerPackage). Tap to review Accessibility access.")
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
@@ -176,6 +204,7 @@ class AutomationService : AccessibilityService() {
             addAction(OverlayService.ACTION_LOOP_COUNT_CHANGED)
         }
 
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(playbackReceiver)
         LocalBroadcastManager.getInstance(this).registerReceiver(
             playbackReceiver,
             intentFilter
@@ -192,21 +221,18 @@ class AutomationService : AccessibilityService() {
             "AutomationService"
         )
 
-        isPlaying = true
         currentLoop = 0
-        scope.launch {
+        playbackJob = scope.launch {
             // Add initial delay to allow overlay window to settle after mode switch
             delay(500)
 
             while (isPlaying && (infiniteLoop || currentLoop < loopCount)) {
                 Log.d("AutomationService", "Loop $currentLoop started")
                 executeActions()
+                ensureActive()
                 currentLoop++
                 if (!infiniteLoop && currentLoop >= loopCount) {
-                    stopPlayback()
-                    // Send Intent to OverlayService to update UI
-                    val intent = Intent(OverlayService.ACTION_STOP)
-                    LocalBroadcastManager.getInstance(this@AutomationService).sendBroadcast(intent)
+                    stopPlayback(completed = true)
                     break
                 }
                 delay(100) // Small delay between loops
@@ -215,8 +241,11 @@ class AutomationService : AccessibilityService() {
         broadcastPlaybackState(true)
     }
 
-    private fun stopPlayback() {
-        isPlaying = false
+    private fun stopPlayback(completed: Boolean = false, reason: String? = null) {
+        // Service interrupts, teardown and the overlay's echoed Stop can all arrive while idle.
+        val job = playbackJob ?: return
+        playbackJob = null
+        job.cancel()
         Log.d("AutomationService", "Playback stopped")
         DebugLogger.info(
             this, LogCategory.GESTURE_RECORDING,
@@ -224,8 +253,9 @@ class AutomationService : AccessibilityService() {
             "Completed $currentLoop loop(s)",
             "AutomationService"
         )
-        scope.coroutineContext.cancelChildren()
-        broadcastPlaybackState(false)
+        if (reason != null) DebugLogger.warning(this, LogCategory.GESTURE_RECORDING,
+            "Playback stopped", reason, "AutomationService")
+        broadcastPlaybackState(false, completed, reason)
     }
 
     private suspend fun executeActions() {
@@ -239,15 +269,37 @@ class AutomationService : AccessibilityService() {
             "AutomationService"
         )
 
-        // Iterate over the list manually or use standard loop to avoid ambiguity if any
+        var step = 0
         for (i in actions.indices) {
             val action = actions[i]
-            if (!isPlaying) break
+            currentCoroutineContext().ensureActive()
             if (!action.isEnabled) continue
 
+            LocalBroadcastManager.getInstance(this).sendBroadcast(Intent(OverlayService.ACTION_PROGRESS)
+                .putExtra(OverlayService.EXTRA_CURRENT_LOOP, currentLoop + 1)
+                .putExtra(OverlayService.EXTRA_CURRENT_STEP, ++step))
             if (action.delayBefore > 0) delay(action.delayBefore)
+            // A fold can happen during the delay, before the overlay has received its new layout.
+            if (action.screen != null && action.screen != GestureScreen.current(this)) {
+                stopPlayback(reason = "Review the markers after the screen size changed.")
+                return
+            }
             Log.d("AutomationService", "Executing action: ${action.type}")
-            executeAction(action)
+            if (action.type != ActionType.WAIT && !canPlayHere()) {
+                stopPlayback(reason = "Open an unlocked app outside Settings and permission screens.")
+                return
+            }
+            val completed = try {
+                executeAction(action)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!completed) {
+                stopPlayback(reason = "Android blocked or interrupted the gesture. Check the screen before retrying.")
+                return
+            }
 
             // Respect user-configured delay; only add a minimal settling time if
             // the user explicitly set 0ms to allow near-simultaneous dispatch.
@@ -255,30 +307,36 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    private suspend fun executeAction(action: Action) {
-        when (action.type) {
-            ActionType.CLICK -> {
-                if (action.points.isNotEmpty()) {
-                    performClick(action.points[0], action.duration)
-                }
-            }
-            ActionType.SWIPE -> {
-                if (action.points.size >= 2) {
-                    performSwipe(action.points[0], action.points[1], action.duration)
-                }
-            }
-            ActionType.LONG_CLICK -> {
-                if (action.points.isNotEmpty()) {
-                    performLongClick(action.points[0], action.duration)
-                }
-            }
-            ActionType.WAIT -> {
-                delay(action.duration)
-            }
+    // Check again after every requested delay. A permission dialog or lock screen can
+    // appear after Play and must never receive the next point in a repeating preset.
+    private fun canPlayHere(): Boolean = runCatching {
+        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !getSystemService(android.os.PowerManager::class.java).isInteractive) return false
+        val focused = windows.firstOrNull { it.isFocused } ?: return false
+        if (focused.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) return false
+        val root = focused.root ?: return false
+        val pkg = try { root.packageName?.toString() } finally {
+            @Suppress("DEPRECATION")
+            root.recycle()
+        }
+        pkg != null && pkg.isNotBlank() && !ExclusionManager.isExcluded(pkg) &&
+            pkg !in setOf("android", "com.android.systemui", "com.android.settings",
+                "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+                "com.android.packageinstaller", "com.google.android.packageinstaller",
+                "com.coloros.safecenter", "com.oplus.safecenter", "com.oplus.securitypermission")
+    }.getOrDefault(false)
+
+    private suspend fun executeAction(action: Action): Boolean = when (action.type) {
+        ActionType.CLICK -> action.points.isNotEmpty() && performClick(action.points[0], action.duration)
+        ActionType.SWIPE -> action.points.size >= 2 && performSwipe(action.points[0], action.points[1], action.duration)
+        ActionType.LONG_CLICK -> action.points.isNotEmpty() && performLongClick(action.points[0], action.duration)
+        ActionType.WAIT -> {
+            delay(action.duration)
+            true
         }
     }
 
-    private suspend fun performClick(point: PointF, duration: Long) {
+    private suspend fun performClick(point: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Click at ${point.x}, ${point.y} with duration $duration")
         val clickPath = Path().apply {
             moveTo(point.x, point.y)
@@ -291,10 +349,10 @@ class AutomationService : AccessibilityService() {
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(clickPath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
-    private suspend fun performSwipe(start: PointF, end: PointF, duration: Long) {
+    private suspend fun performSwipe(start: PointF, end: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Swipe from ${start.x},${start.y} to ${end.x},${end.y} with duration $duration")
 
         // Straight line from start to end — exactly follows the user's set path
@@ -309,10 +367,10 @@ class AutomationService : AccessibilityService() {
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(swipePath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
-    private suspend fun performLongClick(point: PointF, duration: Long) {
+    private suspend fun performLongClick(point: PointF, duration: Long): Boolean {
         Log.d("AutomationService", "Performing Long Click at ${point.x}, ${point.y} with duration $duration")
         val clickPath = Path().apply {
             moveTo(point.x, point.y)
@@ -320,26 +378,26 @@ class AutomationService : AccessibilityService() {
         }
 
         // Use the action duration for long click (minimum 100ms)
-        val strokeDuration = if (duration < 100) 500 else duration
+        val strokeDuration = (if (duration < 100) 500 else duration).coerceAtMost(GestureDescription.getMaxGestureDuration())
 
         val gestureBuilder = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(clickPath, 0, strokeDuration))
 
-        dispatchGestureSuspending(gestureBuilder.build())
+        return withTimeoutOrNull(strokeDuration + 3000L) { dispatchGestureSuspending(gestureBuilder.build()) } == true
     }
 
     private suspend fun dispatchGestureSuspending(gesture: GestureDescription): Boolean {
-        return suspendCoroutine { continuation ->
+        return suspendCancellableCoroutine { continuation ->
             try {
                 val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         Log.d("AutomationService", "Gesture completed")
-                        continuation.resume(true)
+                        if (continuation.isActive) continuation.resume(true)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         Log.d("AutomationService", "Gesture cancelled")
-                        continuation.resume(false)
+                        if (continuation.isActive) continuation.resume(false)
                     }
                 }, null)
 
@@ -351,7 +409,7 @@ class AutomationService : AccessibilityService() {
                         "Gesture could not be dispatched to accessibility service",
                         "AutomationService"
                     )
-                    continuation.resume(false)
+                    if (continuation.isActive) continuation.resume(false)
                 }
             } catch (e: Exception) {
                 Log.e("AutomationService", "Error dispatching gesture", e)
@@ -361,15 +419,17 @@ class AutomationService : AccessibilityService() {
                     "Exception: ${e.message}",
                     "AutomationService"
                 )
-                continuation.resume(false)
+                if (continuation.isActive) continuation.resume(false)
             }
         }
     }
 
-    private fun broadcastPlaybackState(isPlaying: Boolean) {
+    private fun broadcastPlaybackState(isPlaying: Boolean, completed: Boolean = false, reason: String? = null) {
         val intent = Intent(
             if (isPlaying) "PLAYBACK_STARTED" else "PLAYBACK_STOPPED"
         )
+        intent.putExtra(OverlayService.EXTRA_FINISHED, completed)
+        if (reason != null) intent.putExtra(OverlayService.EXTRA_STOP_REASON, reason)
         LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
     }
 
@@ -378,13 +438,15 @@ class AutomationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(playbackReceiver)
         super.onDestroy()
         stopPlayback()
         scope.cancel()
         AccessibilityRouter.onServiceDestroyed()
         
-        // Stop Cross-Device Automation Manager
-        com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.getInstance(this).stop()
+        // The Agent connection belongs to the user's Cross-Device toggle.
+        com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
+            .getInstance(this).onAccessibilityDisconnected()
     }
 
     fun setLoopCount(count: Int) {

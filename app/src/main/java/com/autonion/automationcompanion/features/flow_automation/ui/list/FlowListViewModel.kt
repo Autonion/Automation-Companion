@@ -21,7 +21,11 @@ class FlowListViewModel(application: Application) : AndroidViewModel(application
     private val _flows = MutableStateFlow<List<FlowGraph>>(emptyList())
     val flows: StateFlow<List<FlowGraph>> = _flows.asStateFlow()
 
+    private val _drafts = MutableStateFlow<List<FlowGraph>>(emptyList())
+    val drafts = _drafts.asStateFlow()
+
     fun refresh() {
+        _drafts.value = repository.listDrafts()
         _flows.value = repository.listAll()
     }
 
@@ -30,13 +34,14 @@ class FlowListViewModel(application: Application) : AndroidViewModel(application
         refresh()
     }
 
+    fun discardDraft(flowId: String) {
+        repository.clearDraft(flowId)
+        refresh()
+    }
+
     fun renameFlow(flowId: String, newName: String) {
-        val flow = repository.load(flowId)
-        if (flow != null) {
-            val updatedFlow = flow.copy(name = newName)
-            repository.save(updatedFlow)
-            refresh()
-        }
+        repository.rename(flowId, newName)
+        refresh()
     }
 
     fun exportFlow(flowId: String, uri: Uri) {

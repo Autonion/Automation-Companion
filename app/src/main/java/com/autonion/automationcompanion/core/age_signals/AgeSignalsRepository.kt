@@ -1,256 +1,149 @@
 package com.autonion.automationcompanion.core.age_signals
 
-import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
-import com.google.android.play.agesignals.AgeSignalsAccessRequest
-import com.google.android.play.agesignals.AgeSignalsManagerFactory
-import com.google.android.play.agesignals.AgeSignalsRequest
-import com.google.android.play.agesignals.model.AgeSignalsStatus
-import com.google.android.play.agesignals.model.SignificantChangeStatus as PlaySignificantChangeStatus
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import com.autonion.automationcompanion.core.age_signals.AgeSignalResult.Reason
+import com.google.android.play.agesignals.AgeSignalsException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
+
+internal enum class AgeCheck { FOREGROUND, RETRY, REQUEST_SHARING }
 
 /**
- * Singleton repository for the Google Play Age Signals API (v0.0.4).
- *
- * Responsibilities:
- * - Two-step flow: [requestAgeAccess] → [fetchAgeSignals]
- * - Caches the latest result in memory ([StateFlow]) and on disk ([SharedPreferences])
- * - Exposes a single blocking predicate: [isParentallyBlocked]
- *
- * The ONLY scenario that blocks the user is when a parent/guardian explicitly
- * declined access ([SignificantChangeStatus.DECLINED]).
- * All other users (minors, adults, users outside regulated regions, users who choose
- * not to share signals) have full unrestricted access to the application.
+ * Play decides applicability for each user. No country, device location or locale is needed.
+ * Only an explicit significant-change decline restricts the main UI. A sharing refusal
+ * and an app approval revoked by Family Link are separate events.
  */
-object AgeSignalsRepository {
+internal class AgeSignalsRepository(
+    private val now: () -> Long = System::currentTimeMillis,
+    initialDecline: Long? = null,
+    private val saveDecline: (Long?) -> Unit = {}
+) {
+    private val request = Mutex()
+    private var declinedAt = initialDecline?.takeIf { recent(it) }
+    private val state = MutableStateFlow(AgeSignalState(restricted = declinedAt != null))
+    val ageSignalState = state.asStateFlow()
 
-    private const val TAG = "AgeSignalsRepo"
-    private const val PREFS_NAME = "autonion_age_signals"
-    private const val KEY_AGE_LOWER = "age_lower"
-    private const val KEY_AGE_UPPER = "age_upper"
-    private const val KEY_AGE_RANGE_SOURCE = "age_range_source"
-    private const val KEY_AGE_SHARING_STATUS = "age_sharing_status"
-    private const val KEY_SIGNIFICANT_CHANGE_STATUS = "significant_change_status"
-    private const val KEY_INSTALL_ID = "install_id"
-    private const val KEY_HAS_RESULT = "has_result"
-
-    @Volatile
-    private var initialized = false
-    private lateinit var prefs: SharedPreferences
-
-    private val _ageSignalState = MutableStateFlow<AgeSignalResult>(AgeSignalResult.Unavailable)
-
-    /** Observable age signal state for reactive UI consumption. */
-    val ageSignalState: StateFlow<AgeSignalResult> = _ageSignalState.asStateFlow()
-
-    fun getInstance(context: Context): AgeSignalsRepository {
-        if (!initialized) {
-            synchronized(this) {
-                if (!initialized) {
-                    prefs = context.applicationContext
-                        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    // Restore cached result (if any) so UI has data before network call
-                    restoreCachedResult()
-                    initialized = true
-                }
-            }
-        }
-        return this
+    init {
+        if (initialDecline != declinedAt) saveDecline(null)
     }
 
-    /**
-     * Step 1 of the v0.0.4 two-step flow.
-     *
-     * Calls `requestAgeSignalsAccess(Activity)` to trigger the Google Play-managed
-     * prompt for age signal sharing consent if applicable in the user's jurisdiction.
-     */
-    suspend fun requestAgeAccess(activity: Activity): AgeSharingStatus {
-        return try {
-            val manager = AgeSignalsManagerFactory.create(activity)
-            val accessRequest = AgeSignalsAccessRequest.builder()
-                .setActivity(activity)
-                .build()
-            val accessResult = manager.requestAgeSignalsAccess(accessRequest).await()
+    private fun recent(timestamp: Long): Boolean =
+        timestamp > 0 && now() - timestamp in 0 until DECLINE_LIFETIME_MS
 
-            val status = mapAgeSharingStatus(accessResult.ageSignalsStatus())
-            Log.d(TAG, "Age signals access request result: $status")
-            status
-        } catch (e: Exception) {
-            Log.d(TAG, "Age signals access request failed: ${e.message}")
-            AgeSharingStatus.UNSPECIFIED
+    fun check(activity: ComponentActivity, reason: AgeCheck) {
+        activity.lifecycleScope.launch {
+            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+            refresh(reason) { PlayAgeSignalsClient.forActivity(activity) }
+            // Play can finish an in-flight query after this activity has stopped.
+            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) forgetDetails()
         }
     }
 
-    /**
-     * Step 2 of the v0.0.4 two-step flow.
-     *
-     * Fetch age signals from Google Play.
-     */
-    suspend fun fetchAgeSignals(context: Context): AgeSignalResult {
-        return try {
-            val manager = AgeSignalsManagerFactory.create(context)
-            val request = AgeSignalsRequest.builder().build()
-            val playResult = manager.checkAgeSignals(request).await()
-
-            val ageSource = mapAgeRangeSource(playResult.ageRangeSource())
-            val sigStatus = mapSignificantChangeStatus(playResult.significantChangeStatus())
-
-            val result = AgeSignalResult.Available(
-                ageLower = playResult.ageLower() ?: 0,
-                ageUpper = playResult.ageUpper() ?: 0,
-                ageRangeSource = ageSource,
-                ageSharingStatus = AgeSharingStatus.SHARED,
-                significantChangeStatus = sigStatus,
-                installId = playResult.installId()
-            )
-            _ageSignalState.value = result
-            cacheResult(result)
-            Log.d(TAG, "Age signals fetched: age=${result.ageLower}-${result.ageUpper}, source=$ageSource, sigStatus=$sigStatus")
-            result
-        } catch (e: Exception) {
-            Log.d(TAG, "Age signals unavailable: ${e.message}")
-            val result = if (isServiceUnavailableError(e)) {
-                AgeSignalResult.Unavailable
-            } else {
-                AgeSignalResult.Error(e)
-            }
-            _ageSignalState.value = result
-            result
+    /** Drop all range and source information when the user leaves the main activity. */
+    fun forgetDetails() {
+        val current = state.value
+        if (current.result is AgeSignalResult.Shared) {
+            state.value = current.copy(result = AgeSignalResult.NotChecked)
         }
     }
 
-    /**
-     * Combined convenience method: performs request + fetch.
-     *
-     * Note: If age sharing is not active or declined, the user receives
-     * [AgeSignalResult.Unavailable] (unrestricted access).
-     */
-    suspend fun requestAndFetchAgeSignals(activity: Activity): AgeSignalResult {
-        val sharingStatus = requestAgeAccess(activity)
-
-        return if (sharingStatus == AgeSharingStatus.SHARED) {
-            fetchAgeSignals(activity)
-        } else {
-            // User did not share age signals or not in regulated region.
-            // App access is completely unrestricted.
-            val result = AgeSignalResult.Unavailable
-            _ageSignalState.value = result
-            result
-        }
-    }
-
-    /**
-     * Returns `true` ONLY when a parent/guardian has explicitly declined
-     * access via Google Play parental controls ([SignificantChangeStatus.DECLINED]).
-     *
-     * All other cases (including not sharing, minors, adults, errors, and users outside
-     * regulated regions) return `false` (unrestricted access).
-     */
-    fun isParentallyBlocked(): Boolean {
-        val current = _ageSignalState.value
-        return current is AgeSignalResult.Available &&
-                current.significantChangeStatus == SignificantChangeStatus.DECLINED
-    }
-
-    // ─── Internal Helpers ──────────────────────────────────
-
-    private fun mapAgeRangeSource(sourceValue: Int?): AgeRangeSource {
-        return when (sourceValue) {
-            1 -> AgeRangeSource.SELF_DECLARED
-            2 -> AgeRangeSource.ACCOUNT_SIGNALS
-            3 -> AgeRangeSource.SUPERVISED
-            4 -> AgeRangeSource.VERIFIED
-            else -> AgeRangeSource.UNKNOWN
-        }
-    }
-
-    private fun mapAgeSharingStatus(statusValue: Int?): AgeSharingStatus {
-        return when (statusValue) {
-            AgeSignalsStatus.SHARED -> AgeSharingStatus.SHARED
-            AgeSignalsStatus.NOT_SHARED -> AgeSharingStatus.NOT_SHARED
-            AgeSignalsStatus.VERIFICATION_REQUIRED -> AgeSharingStatus.VERIFICATION_REQUIRED
-            else -> AgeSharingStatus.UNSPECIFIED
-        }
-    }
-
-    private fun mapSignificantChangeStatus(statusValue: Int?): SignificantChangeStatus {
-        return when (statusValue) {
-            PlaySignificantChangeStatus.APPROVED -> SignificantChangeStatus.APPROVED
-            PlaySignificantChangeStatus.PENDING -> SignificantChangeStatus.PENDING
-            PlaySignificantChangeStatus.DECLINED -> SignificantChangeStatus.DECLINED
-            else -> SignificantChangeStatus.UNSPECIFIED
-        }
-    }
-
-    private fun isServiceUnavailableError(e: Exception): Boolean {
-        val message = e.message ?: ""
-        return message.contains("CANNOT_BIND_TO_SERVICE", ignoreCase = true) ||
-                message.contains("API_NOT_AVAILABLE", ignoreCase = true)
-    }
-
-    private fun cacheResult(result: AgeSignalResult.Available) {
-        prefs.edit()
-            .putBoolean(KEY_HAS_RESULT, true)
-            .putInt(KEY_AGE_LOWER, result.ageLower)
-            .putInt(KEY_AGE_UPPER, result.ageUpper)
-            .putString(KEY_AGE_RANGE_SOURCE, result.ageRangeSource.name)
-            .putString(KEY_AGE_SHARING_STATUS, result.ageSharingStatus.name)
-            .putString(KEY_SIGNIFICANT_CHANGE_STATUS, result.significantChangeStatus.name)
-            .putString(KEY_INSTALL_ID, result.installId)
-            .apply()
-    }
-
-    private fun restoreCachedResult() {
-        if (!prefs.getBoolean(KEY_HAS_RESULT, false)) return
+    suspend fun refresh(reason: AgeCheck, client: () -> AgeSignalsClient?) {
+        // A Play prompt can resume the Activity while its own request is still completing.
+        if (!request.tryLock()) return
         try {
-            val sigStatusName = prefs.getString(KEY_SIGNIFICANT_CHANGE_STATUS, null)
-            val sigStatus = sigStatusName?.let {
-                try { SignificantChangeStatus.valueOf(it) } catch (_: Exception) { SignificantChangeStatus.UNSPECIFIED }
-            } ?: SignificantChangeStatus.UNSPECIFIED
-
-            // If it was wrongfully saved as blocked from the previous code, discard it
-            if (sigStatus != SignificantChangeStatus.DECLINED) {
-                val sourceName = prefs.getString(KEY_AGE_RANGE_SOURCE, null)
-                val sharingName = prefs.getString(KEY_AGE_SHARING_STATUS, null)
-
-                val ageSource = sourceName?.let {
-                    try { AgeRangeSource.valueOf(it) } catch (_: Exception) { AgeRangeSource.UNKNOWN }
-                } ?: AgeRangeSource.UNKNOWN
-
-                val sharingStatus = sharingName?.let {
-                    try { AgeSharingStatus.valueOf(it) } catch (_: Exception) { AgeSharingStatus.SHARED }
-                } ?: AgeSharingStatus.SHARED
-
-                _ageSignalState.value = AgeSignalResult.Available(
-                    ageLower = prefs.getInt(KEY_AGE_LOWER, 0),
-                    ageUpper = prefs.getInt(KEY_AGE_UPPER, 0),
-                    ageRangeSource = ageSource,
-                    ageSharingStatus = sharingStatus,
-                    significantChangeStatus = sigStatus,
-                    installId = prefs.getString(KEY_INSTALL_ID, null)
-                )
-            } else {
-                _ageSignalState.value = AgeSignalResult.Available(
-                    ageLower = prefs.getInt(KEY_AGE_LOWER, 0),
-                    ageUpper = prefs.getInt(KEY_AGE_UPPER, 0),
-                    significantChangeStatus = SignificantChangeStatus.DECLINED
-                )
+            val previous = state.value
+            state.value = previous.copy(refreshing = true)
+            val result = try {
+                val play = client()
+                if (play == null) AgeSignalResult.Unavailable(Reason.NOT_PLAY_INSTALL)
+                else query(play, reason, previous.result)
+            } catch (_: TimeoutCancellationException) {
+                AgeSignalResult.Unavailable(Reason.TEMPORARY)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AgeSignalsException) {
+                AgeSignalResult.Unavailable(e.reason())
+            } catch (_: Exception) {
+                // SDK and package-manager messages can contain identifiers. Never log them.
+                AgeSignalResult.Unavailable(Reason.TEMPORARY)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to restore cached age signals", e)
+
+            val nextDecline = when (result) {
+                is AgeSignalResult.Shared -> if (result.change == ChangeApproval.DECLINED) now() else null
+                is AgeSignalResult.Unavailable -> declinedAt?.takeIf { recent(it) }
+                else -> null
+            }
+            if (declinedAt != nextDecline) {
+                declinedAt = nextDecline
+                saveDecline(nextDecline)
+            }
+            state.value = AgeSignalState(result, restricted = nextDecline != null)
+        } finally {
+            if (state.value.refreshing) state.value = state.value.copy(refreshing = false)
+            request.unlock()
         }
     }
 
-    /**
-     * Clears all cached age signal data.
-     */
-    fun clearCache() {
-        prefs.edit().clear().apply()
-        _ageSignalState.value = AgeSignalResult.Unavailable
+    private suspend fun query(
+        play: AgeSignalsClient,
+        reason: AgeCheck,
+        previous: AgeSignalResult
+    ): AgeSignalResult {
+        val mandatory = withTimeout(QUERY_TIMEOUT_MS) { play.mandatorySharing() }
+        if (!mandatory && reason != AgeCheck.REQUEST_SHARING) {
+            // Resuming from the consent prompt must not replace the user's response.
+            if (reason == AgeCheck.FOREGROUND && (previous == AgeSignalResult.NotShared ||
+                    (previous is AgeSignalResult.Shared && !previous.mandatory))) return previous
+            return AgeSignalResult.Optional
+        }
+
+        // Optional access can display Play's consent UI. Never retry that prompt automatically.
+        val access = if (mandatory) withTimeout(QUERY_TIMEOUT_MS) { play.requestAccess() }
+            else play.requestAccess()
+        return when (access) {
+            SharingAccess.SHARED -> {
+                val result = withTimeout(QUERY_TIMEOUT_MS) { play.readSignals(mandatory) }
+                if (result.lower == null && result.change == null) AgeSignalResult.NotShared else result
+            }
+            SharingAccess.NOT_SHARED -> AgeSignalResult.NotShared
+            SharingAccess.VERIFICATION_REQUIRED -> AgeSignalResult.VerificationRequired
+            SharingAccess.UNKNOWN -> AgeSignalResult.Unavailable(Reason.TEMPORARY)
+        }
+    }
+
+    companion object {
+        private const val QUERY_TIMEOUT_MS = 10_000L
+        // A failed refresh cannot clear a recent decline or keep an old one indefinitely.
+        internal const val DECLINE_LIFETIME_MS = 24L * 60 * 60 * 1000
+        private const val DECLINED_AT = "declined_at"
+        private var instance: AgeSignalsRepository? = null
+
+        @Synchronized
+        fun getInstance(context: Context): AgeSignalsRepository =
+            instance ?: fromPreferences(
+                context.applicationContext.getSharedPreferences("autonion_age_signals", Context.MODE_PRIVATE)
+            ).also { instance = it }
+
+        internal fun fromPreferences(prefs: SharedPreferences): AgeSignalsRepository {
+            // 0.0.4 stored ranges, identifiers and untimestamped decisions. Never restore them.
+            val old = prefs.all
+            val timestamp = old[DECLINED_AT] as? Long
+            fun storeOnlyDecline(value: Long?) {
+                val edit = prefs.edit().clear()
+                if (value != null) edit.putLong(DECLINED_AT, value)
+                edit.apply()
+            }
+            if (old.isNotEmpty() && (old.size > 1 || timestamp == null)) storeOnlyDecline(timestamp)
+            return AgeSignalsRepository(initialDecline = timestamp, saveDecline = ::storeOnlyDecline)
+        }
     }
 }

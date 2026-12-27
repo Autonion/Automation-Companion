@@ -2,6 +2,7 @@ package com.autonion.automationcompanion.features.omni_chatbot.knowledge
 
 import android.content.Context
 import android.util.Log
+import com.autonion.automationcompanion.features.omni_chatbot.companion.FeatureMatcher
 import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,10 +24,14 @@ class FAQRepository {
     data class FAQ(
         val question: String,
         val answer: String,
-        val tags: List<String>
+        val tags: List<String>,
+        val starter: String? = null,
+        val walkthrough: String? = null
     )
 
     private val _allFAQs = mutableListOf<FAQ>()
+    private val questions = mutableMapOf<String, FAQ>()
+    private val aliases = mutableMapOf<String, FAQ>()
     private val faqLock = Any()
     
     @Volatile
@@ -46,6 +51,7 @@ class FAQRepository {
 
             val start = System.currentTimeMillis()
             val loadedFaqs = mutableListOf<FAQ>()
+            val knownPhrases = mutableMapOf<String, FAQ>()
 
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
@@ -60,12 +66,23 @@ class FAQRepository {
                     }
                 }
 
-                loadedFaqs.add(FAQ(question, answer, tags))
+                val faq = FAQ(question, answer, tags, obj.optString("starter").ifBlank { null },
+                    obj.optString("walkthrough").ifBlank { null })
+                loadedFaqs.add(faq)
+                obj.optJSONArray("aliases")?.let { entries ->
+                    for (j in 0 until entries.length()) {
+                        knownPhrases[FeatureMatcher.helpKey(entries.getString(j))] = faq
+                    }
+                }
             }
 
             synchronized(faqLock) {
                 _allFAQs.clear()
                 _allFAQs.addAll(loadedFaqs)
+                questions.clear()
+                loadedFaqs.forEach { questions.putIfAbsent(normalizeQuestion(it.question), it) }
+                aliases.clear()
+                aliases.putAll(knownPhrases)
                 isLoaded = true
             }
 
@@ -84,21 +101,13 @@ class FAQRepository {
         _allFAQs.toList()
     }
 
-    /**
-     * Returns a static FAQ when the user's prompt exactly matches a known FAQ
-     * question, ignoring case and punctuation.
-     */
-    fun findExactQuestionMatch(prompt: String): FAQ? {
-        val normalizedPrompt = normalizeQuestion(prompt)
-        if (normalizedPrompt.isBlank()) return null
+    fun findExactQuestionMatch(prompt: String): FAQ? = synchronized(faqLock) {
+        questions[normalizeQuestion(prompt)]
+    }
 
-        val faqs = synchronized(faqLock) {
-            _allFAQs.toList()
-        }
-
-        return faqs.firstOrNull { faq ->
-            normalizeQuestion(faq.question) == normalizedPrompt
-        }
+    /** Use full questions or explicitly supported paraphrases. A tag alone is never an answer. */
+    fun findAnswer(prompt: String): FAQ? = findExactQuestionMatch(prompt) ?: synchronized(faqLock) {
+        aliases[FeatureMatcher.helpKey(prompt)]
     }
 
     private fun normalizeQuestion(value: String): String {

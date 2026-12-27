@@ -24,16 +24,20 @@ The Desktop Agent has 7 main navigation tabs in the left rail:
 ### How Pairing Works
 The Desktop Agent uses OTP-based device pairing to securely connect with Android devices:
 
-1. The Desktop Agent broadcasts its presence on the local network via mDNS (service type: _autonion._tcp) on port 4545.
-2. When an Android device discovers and taps on the Desktop Agent, a pairing request is received.
+1. The Desktop Agent broadcasts its presence on the local network via mDNS (service type _myautomation._tcp) with its TLS fingerprint and secure port, normally 4546.
+2. In Cross-Device Automation > Devices, tap **Choose desktop** if available and select your Agent. Otherwise, select it from the automatically discovered devices.
 3. The Desktop Agent displays a 6-digit PIN in a modal pairing dialog. The dialog shows:
    - The 6-digit PIN in large monospace font
    - A 120-second countdown timer
    - The requesting device's name and IP address
    - A "Decline" button to reject the request
-4. The user enters the PIN on their Android device.
+4. Compare the security code on the PC and phone. If they match, tick the confirmation on Android and enter the PIN. Cancel if the codes differ.
 5. If the PIN matches, a unique encrypted secret is generated, exchanged, and stored securely.
-6. The device is now "paired" and future connections are automatic — no PIN needed again.
+6. The phone reconnects automatically to the verified Agent. Re-pair after upgrading from a legacy pairing or changing the Agent certificate.
+
+### Share local AI models
+Run Ollama with an installed local model on your PC. Pair the PC in Cross-Device Sync. In Autonion Agent open Connect and turn on Share local AI models. On Android choose Server LLM in Assistant settings or Omni-Chat, select your paired PC and pick a model. Keep Ollama on localhost. In Ollama Settings turn off ‘Expose Ollama to the network’. If you previously changed OLLAMA_HOST, set it to 127.0.0.1:11434 and restart Ollama. You can also enter a trusted HTTPS Ollama base URL without the Agent. Saved HTTP addresses are blocked.
+Turning off sharing ends model access for all phones. Revoke a pairing in Connect to disconnect an individual phone. The pre-login helper has no Ollama access.
 
 ### Managing Paired Devices
 In the Connect tab:
@@ -130,20 +134,17 @@ Desktop flows can be triggered remotely from the Autonion Android app:
    - FAILED: An error occurred during execution
 6. The user can send a `stop_flow` request to halt execution at any time.
 
-## Pre-Login Mode (Background Service)
+## Windows unlock
 
-The Desktop Agent can run a background service that stays active even on the Windows lock screen (before the user logs in). This enables:
-- **Remote Desktop Unlock**: The Android app can trigger Unlock flows to unlock Windows remotely
-- **Pre-login Flow Execution**: Flows can run even before the desktop GUI is fully available
-- The Android app's Flows tab shows a "Pre-login Mode" banner when connected via background service only
+Use Autonion 1.2.0 with Agent 2.1.0. Install the Windows update over the existing installation and launch the Agent while signed in. Open Cross-Device Sync → Devices on the phone. Connect once while signed in so the phone can verify the separate unlock service. If you upgraded from a legacy pairing, compare the codes and pair again.
 
-## WebSocket Communication
+When Devices shows **Unlock service · Encrypted**, open Flows to run a previously configured unlock flow. This connection only handles unlock flows. Open the signed-in Agent for other flows, Hardware Remote, clipboard sync or Ollama. If verification fails, reconnect to the signed-in Agent first.
 
-The Desktop Agent runs a WebSocket server on port 4545 (or dynamic fallback).
-- Endpoint: `ws://<IP>:4545/automation`
-- Supports bidirectional communication with the Android app
-- Message types include: automation commands, status updates, flow management, clipboard sync, rule registration
-- Transaction IDs ensure correct command-response matching
+## Connections
+
+- The signed-in Agent advertises its secure WebSocket port over mDNS, normally TCP 4546. The phone verifies the Agent certificate.
+- The Windows helper uses a separate encrypted connection on TCP 4545 and its own credential. It does not accept a new pairing.
+- The desktop browser extension connects over loopback. Use **Choose desktop** on Android 17 to select the PC. Direct IP reconnection is for a previously paired Agent.
 
 ## Automation Features
 
@@ -155,9 +156,9 @@ When the Android app sends a cross-device command (e.g., "on my laptop open chro
 4. Sends status updates back to Android
 
 ### Clipboard Sync
-- Text copied on the Android device automatically appears on the Desktop clipboard, and vice versa
-- Only text content is supported (not images or files)
-- Works over local WiFi only
+- Turn on **Sync clipboard** in Cross-Device Sync → Devices while connected to the signed-in Agent. Android may ask you to enable Accessibility.
+- Text can travel in both directions. Android can also send supported clipboard images to Windows. Availability depends on clipboard access and image size.
+- Turn sync off before copying private content. A desktop switch alone cannot authorize Android clipboard reads.
 
 ### Rule-Based Triggers
 The Android app can register trigger rules that execute on the Desktop when specific conditions are met.
@@ -169,14 +170,14 @@ Recurring actions (e.g., "press next every 30 seconds") are handled by the Deskt
 The Android app includes a Hardware Remote feature that maps the phone's physical volume buttons to desktop keyboard commands via the WebSocket connection. This turns the phone into a wireless remote control for the PC.
 
 How it works:
-1. The user taps the remote icon in the Cross-Device top bar on the Android app.
+1. Open Cross-Device Sync → Devices → Hardware Remote or use the remote icon in the top bar.
 2. A configuration sheet opens with 6 mapping slots:
    - Volume Up: Single Tap, Double Tap, Long Press
    - Volume Down: Single Tap, Double Tap, Long Press
 3. Each slot can be mapped to a desktop key action: Enter, Space, Up/Down/Left/Right Arrow, Escape, or Backspace.
-4. When activated, a foreground service keeps the mappings alive even with the phone screen off.
+4. Enable Autonion Accessibility. For screen-off use, map a single tap and enable Screen-off controls. Tap Start Remote with the desktop connected. Screen-off controls use a silent audio stream until Stop or disconnect. Other media volume changes may also trigger a mapped single tap.
 5. Volume button presses are intercepted, the corresponding gesture is detected (single/double/long), and the mapped key command is sent to the Desktop Agent via WebSocket.
-6. The Desktop Agent executes the key press on the PC.
+6. The Desktop Agent executes the key press on the PC. Use Stop in the notification or Stop Remote in the app. If the desktop disconnects, reconnect and start the remote again.
 
 Use cases:
 - Presentation control: Volume Up → Next slide (Right Arrow), Volume Down → Previous slide (Left Arrow)
@@ -202,8 +203,8 @@ Installation:
 
 ### Desktop Agent not found by Android app
 - Ensure both devices are on the same WiFi network
-- Check that port 4545 is not blocked by Windows Firewall
-- Try manual IP entry on the Android app
+- Check the secure port shown in Connect, normally 4546, on the private network firewall
+- If already paired, try **Reconnect by IP address** with the Agent’s current private IPv4 address and secure port. Pair new desktops through discovery.
 - Restart the Desktop Agent
 
 ### Pairing PIN not appearing

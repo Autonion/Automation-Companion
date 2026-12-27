@@ -150,10 +150,12 @@ std::vector<FastMatch> FastMatcher::scan(const cv::Mat &rgb, const cv::Mat &gray
   std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), ranked);
   const cv::Rect bounds({}, gray.size());
   for (size_t i = 0; i < count; ++i) {
-    if (std::chrono::steady_clock::now() >= deadline) break;
+    // A cold first frame can spend the budget on preprocessing. Verify the
+    // strongest proposal at its nominated size before reporting a miss.
+    if (i > 0 && std::chrono::steady_clock::now() >= deadline) break;
     FastMatch best{{}, 0};
     for (double adjustment : {1.0, 0.95, 1.05}) {
-      if (std::chrono::steady_clock::now() >= deadline) break;
+      if (adjustment != 1.0 && std::chrono::steady_clock::now() >= deadline) break;
       auto &fine = prepare(working_scale * object_scale * adjustment);
       if (fine.gray.cols > gray.cols || fine.gray.rows > gray.rows ||
           (!fine.mask.empty() && cv::countNonZero(fine.mask) < 4)) continue;

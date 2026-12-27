@@ -24,12 +24,20 @@ import android.graphics.RectF
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationPreset
 import com.autonion.automationcompanion.features.screen_understanding_ml.model.AutomationStep
 import com.autonion.automationcompanion.features.flow_automation.data.FlowRepository
+import com.autonion.automationcompanion.features.flow_automation.model.EdgeCondition
+import com.autonion.automationcompanion.features.flow_automation.model.FlowEdge
+import com.autonion.automationcompanion.features.flow_automation.model.InputNode
 import com.autonion.automationcompanion.features.flow_automation.model.FlowGraph
 import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode
 import com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionPreset
 import com.autonion.automationcompanion.features.visual_trigger.models.VisionRegion
+import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.Action
+import com.autonion.automationcompanion.features.gesture_recording_playback.models.ActionType
+import com.autonion.automationcompanion.features.visual_trigger.data.VisionRepository
 import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -271,6 +279,92 @@ class BackupCompatibilityTest {
         assertArrayEquals(byteArrayOf(2), File(restoredRegion).readBytes())
     }
 
+    private fun assistedGraph(crop: File, frame: File? = null): FlowGraph {
+        val preset = VisionPreset(name = "Selection", captureImagePath = frame?.path, regions = listOf(
+            VisionRegion(1, 5, 5, 20, 20, templatePath = crop.path, sourceCapturePath = frame?.path, color = 0)))
+        return FlowGraph(name = "Result", nodes = listOf(
+            VisualTriggerNode(assistedPackage = "fixture", visionPresetJson = Json.encodeToString(preset))))
+    }
+
+    @Test fun recropCommitsNewRevisionAndKeepsUndoOnlyUntilEditorCloses() = Fixture().use { f ->
+        val repository = FlowRepository(f.source)
+        val assets = File(f.source.filesDir, "flow_assets").apply { mkdirs() }
+        val old = File(assets, "viz_flow_old.png").apply { writeText("old") }
+        val frame = File(assets, "viz_capture_flow_old.png").apply { writeText("frame") }
+        val crop = File(assets, "viz_flow_new.png").apply { writeText("new") }
+        val draft = assistedGraph(old, frame)
+        repository.beginEditing(draft)
+        repository.checkpoint(draft)
+        val draftFile = File(f.source.filesDir, "flow_drafts/${draft.id}.json")
+        val interrupted = draftFile.readBytes()
+        val saved = repository.save(draft.copy(nodes = assistedGraph(crop).nodes))
+        assertNull(repository.draft(draft.id))
+        assertTrue(old.isFile && frame.isFile)
+        // A process crash between publishing the saved graph and retiring its checkpoint.
+        draftFile.writeBytes(interrupted)
+        assertNull(FlowRepository(f.source).draft(draft.id))
+        assertEquals(saved, repository.load(draft.id))
+        repository.clearDraft(draft.id)
+        repository.pruneRecordedCrops(draft.id)
+        assertFalse(old.exists() || frame.exists())
+        assertTrue(crop.isFile)
+        assertTrue(repository.delete(draft.id))
+        assertFalse(crop.exists())
+    }
+
+    @Test fun backupExcludesAbandonedOrDraftOnlyFlowAssets() = Fixture().use { f ->
+        val repo = FlowRepository(f.source)
+        val assets = File(f.source.filesDir, "flow_assets").apply { mkdirs() }
+        val crop = File(assets, "viz_flow_test.png").apply { writeText("selected") }
+        val frame = File(assets, "viz_capture_flow_test.png").apply { writeText("frame") }
+        File(assets, "viz_flow_abandoned.png").writeText("private")
+        val saved = repo.save(assistedGraph(crop, frame))
+        val draft = assistedGraph(crop)
+        repo.checkpoint(draft)
+        assertTrue(repo.delete(saved.id))
+        assertTrue(crop.isFile)
+        assertFalse(frame.exists())
+        val output = File(f.root, "saved-only.atnbak")
+        val features = listOf(BackupManifest.FEATURE_FLOWS, BackupManifest.FEATURE_FLOW_ASSETS)
+        assertTrue(BackupManager(f.source).export(Uri.fromFile(output), features, null))
+        ZipFile(output).use { zip ->
+            assertFalse(zip.entries().asSequence().any { it.name.startsWith("flow_assets/") })
+        }
+        repo.clearDraft(draft.id)
+        assertFalse(crop.exists())
+    }
+
+    @Test fun importedInputBranchesTrackTheNewSourceId() = Fixture().use { f ->
+        val source = InputNode()
+        val target = InputNode()
+        val branch = FlowEdge(fromNodeId = source.id, toNodeId = target.id,
+            condition = EdgeCondition.IfNotImageFound(source.id), isFailurePath = true)
+        val graph = FlowGraph(name = "Field", nodes = listOf(source, target), edges = listOf(branch))
+        val repo = FlowRepository(f.source)
+        repo.save(graph)
+        val file = Uri.fromFile(File(f.root, "field.zip"))
+        assertTrue(repo.exportToUri(graph.id, file))
+        val imported = requireNotNull(FlowRepository(f.target).importFromUri(file))
+        val edge = imported.edges.single()
+        assertNotEquals(source.id, edge.fromNodeId)
+        assertEquals(EdgeCondition.IfNotImageFound(edge.fromNodeId), edge.condition)
+        assertTrue(edge.isFailurePath)
+    }
+
+    @Test fun missingPresetTemplatePreventsFlowExportAndImport() = Fixture().use { f ->
+        val node = assistedGraph(File("assets/missing.png"))
+        val repo = FlowRepository(f.source)
+        repo.save(node)
+        assertFalse(repo.exportToUri(node.id, Uri.fromFile(File(f.root, "out.zip"))))
+        val json = Json.encodeToString(node).toByteArray()
+        val input = File(f.root, "broken.zip")
+        input.writeBytes(archive(mapOf("flow.json" to json)))
+        assertNull(FlowRepository(f.target).importFromUri(Uri.fromFile(input)))
+        input.writeBytes(archive(mapOf("flows/${node.id}.json" to json)))
+        assertTrue(BackupManager(f.target).import(Uri.fromFile(input), null) is BackupManager.ImportResult.Error)
+        assertTrue(FlowRepository(f.target).listAll().isEmpty())
+    }
+
     @Test fun globalBackupRebasesVisionPathsForDestinationStorage() = Fixture().use { f ->
         val sourceImage = File(f.source.filesDir, "viz_capture.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val presetJson = """{"id":"vision","name":"Vision","captureImagePath":"${sourceImage.absolutePath}"}"""
@@ -312,6 +406,59 @@ class BackupCompatibilityTest {
             RectF(800f, 300f, 950f, 450f), "Unselected Lens description", source = "accessibility")),
         textNodes = listOf(CapturedTextNode("Search", 10f, 300f, 700f, 450f),
             CapturedTextNode("Unselected Lens description", 800f, 300f, 950f, 450f))))
+
+    @Test fun gestureNamesSurviveEditingDeletionAndBackupWithoutBecomingPaths() = Fixture().use { f ->
+        val dir = File(f.source.filesDir, "presets").apply { mkdirs() }
+        val legacyFile = File(dir, "Old.json").apply { writeText("[]") }
+        val names = listOf("/", "/x/y", "../outside", "Work/Home", "Work_Home", "a\\b", "测试".repeat(55))
+        val actions = listOf(Action(1, ActionType.WAIT, duration = 345))
+        PresetManager.savePreset(f.source, "Old", actions)
+        assertTrue(legacyFile.readText().startsWith("["))
+        for (name in names) {
+            assertTrue(PresetManager.createPreset(f.source, name))
+            PresetManager.savePreset(f.source, name, actions)
+            assertEquals(actions, PresetManager.loadPreset(f.source, name))
+        }
+        assertFalse(PresetManager.createPreset(f.source, " work/home "))
+        assertFalse(File(f.source.filesDir, "outside.json").exists())
+        assertEquals(names.size + 1, dir.listFiles()!!.size)
+        assertTrue(dir.listFiles()!!.all { it.isFile && (it == legacyFile || it.name.startsWith("gesture-")) })
+
+        val backup = Uri.fromFile(File(f.root, "names.atnbak"))
+        assertTrue(BackupManager(f.source).export(backup, listOf(BackupManifest.FEATURE_GESTURE_PRESETS), null))
+        assertTrue(PresetManager.createPreset(f.target, "WORK/home"))
+        repeat(2) {
+            assertTrue(BackupManager(f.target).import(backup, null) is BackupManager.ImportResult.Success)
+            val actual = PresetManager.listPresets(f.target)
+            val expected = names - "Work/Home" + listOf("Old", "WORK/home")
+            assertEquals(expected.sorted(), actual.sorted())
+            assertTrue(PresetManager.loadPreset(f.target, "WORK/home").isEmpty())
+            for (name in expected - "WORK/home") assertEquals(actions, PresetManager.loadPreset(f.target, name))
+        }
+        PresetManager.deletePreset(f.target, "/x/y")
+        assertFalse(PresetManager.presetExists(f.target, "/x/y"))
+        assertEquals(actions, PresetManager.loadPreset(f.target, "/"))
+    }
+
+    @Test fun otherPresetRepositoriesKeepPathsInDisplayNamesOnly() = Fixture().use { f ->
+        val flows = FlowRepository(f.source)
+        val vision = VisionRepository(f.source)
+        val recognition = PresetRepository(f.source)
+        for (name in listOf("/", "/x/y", "../outside", "Work/Home")) {
+            val graph = flows.save(FlowGraph(name = name))
+            assertEquals(name, flows.load(graph.id)?.name)
+            val image = VisionPreset(name = name)
+            runBlocking {
+                vision.savePreset(image)
+                assertEquals(name, vision.getPreset(image.id)?.name)
+            }
+            val screen = Gson().fromJson(legacy, AutomationPreset::class.java)
+                .copy(id = UUID.randomUUID().toString(), name = name)
+            recognition.savePreset(screen)
+            assertEquals(name, recognition.getPreset(screen.id)?.name)
+        }
+        assertFalse(File(f.source.filesDir, "outside.json").exists())
+    }
 
     @Test fun globalImportPreservesExistingSameNamePresetAsPromisedByUi() = Fixture().use { f ->
         File(f.target.filesDir, "presets").mkdirs()

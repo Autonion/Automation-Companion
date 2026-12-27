@@ -24,7 +24,7 @@ class RepeatNodeExecutor : NodeExecutor {
             ?: return NodeResult.Failure("Expected RepeatNode but got ${node::class.simpleName}")
 
         val label = if (repeatNode.repeatCount == 0) "infinite" else "${repeatNode.repeatCount}×"
-        Log.d(TAG, "Repeat node '${repeatNode.label}' configured for $label iterations")
+        Log.d(TAG, "Repeat node configured for $label iterations")
 
         return NodeResult.Success
     }

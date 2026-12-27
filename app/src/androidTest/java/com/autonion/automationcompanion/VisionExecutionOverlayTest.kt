@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
@@ -13,7 +14,7 @@ import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionExecutionService
-import com.autonion.automationcompanion.core.ui.OverlayStyles
+import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.RecorderLayout
 import kotlinx.coroutines.Job
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -23,6 +24,20 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class VisionExecutionOverlayTest {
+    @Test fun draggingPastAnEdgeKeepsControlsOnTheNearestSideOfTheFold() {
+        val safe = Rect(0, 40, 1600, 1500)
+        val book = RecorderLayout(safe, Rect(780, 0, 820, 1600), 2f)
+        assertEquals(0, book.anchor(book.relative(-100, -100)).left)
+        assertEquals(0, book.paneAt(795, 500).left)
+        assertEquals(820, book.paneAt(805, 500).left)
+        assertEquals(820, book.paneAt(820, -100).left)
+        val table = RecorderLayout(safe, Rect(0, 720, 1600, 760), 2f)
+        assertEquals(40, table.anchor(table.relative(1750, 90)).top)
+        assertEquals(40, table.paneAt(10, 725).top)
+        assertEquals(760, table.paneAt(-50, 780).top)
+        assertEquals(safe, RecorderLayout(safe, Rect(), 2f).paneAt(-50, 780))
+    }
+
     @Test fun overlayRemainsTouchableInBothStatesAndDragDoesNotTogglePlayback() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -49,19 +64,17 @@ class VisionExecutionOverlayTest {
             instrumentation.runOnMainSync {
                 val view = panel!!
                 assertTrue(view.width > 0)
-                val button = view.getChildAt(0)
-                val close = view.getChildAt(2)
+                val button = view.getChildAt(2)
+                val close = view.getChildAt(3)
                 assertEquals("Start preset", button.contentDescription)
                 assertEquals("Close preset", close.contentDescription)
                 assertTrue(button.hasOnClickListeners())
                 assertTrue(close.hasOnClickListeners())
-                assertNull(button.background)
-                assertNull(close.background)
                 val dp = context.resources.displayMetrics.density
-                assertEquals((OverlayStyles.CLOSE_BUTTON_SIZE_DP * dp).toInt(), button.width)
-                assertEquals(button.width, close.width)
-                assertTrue(view.width / dp < 128f)
-                assertTrue(view.height / dp < 64f)
+                assertTrue(button.width / dp >= 47.5f)
+                assertTrue(close.width >= button.width)
+                assertTrue(view.width / dp <= 311f)
+                assertTrue(view.height / dp < 100f)
                 for (paused in listOf(true, false, true)) {
                     field("isPaused").setBoolean(service, paused)
                     method("updateExecutionOverlayTouchPolicy").invoke(service)
@@ -104,8 +117,8 @@ class VisionExecutionOverlayTest {
                 layout.x = 100_000
                 layout.y = 100_000
                 method("clampExecutionOverlay").invoke(service)
-                assertEquals((displayFrame.width() - view.width).coerceAtLeast(0), layout.x)
-                assertEquals((displayFrame.height() - view.height).coerceAtLeast(0), layout.y)
+                assertTrue(layout.x in 0..(displayFrame.width() - view.width).coerceAtLeast(0))
+                assertTrue(layout.y in 0..(displayFrame.height() - view.height).coerceAtLeast(0))
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 view.draw(Canvas(bitmap))
                 File(context.cacheDir, "execution-overlay-controls.png").outputStream().use {

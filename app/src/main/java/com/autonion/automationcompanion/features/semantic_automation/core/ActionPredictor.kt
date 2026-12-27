@@ -27,14 +27,6 @@ class ActionPredictor {
     fun predict(goal: SemanticGoal, uiState: ScreenUIState): ActionIntent? {
         Log.d(TAG, "Predicting action for task='${goal.task}' with ${uiState.elements.size} elements")
 
-        // Debug: log all visible elements so we can troubleshoot
-        uiState.elements.forEachIndexed { i, el ->
-            Log.d(TAG, "  [$i] type=${el.type} text='${el.text}' " +
-                "clickable=${el.isClickable} checkable=${el.isChecked != null} " +
-                "checked=${el.isChecked} editable=${el.isEditable} " +
-                "class=${el.className} bounds=${el.bounds}")
-        }
-
         if (uiState.elements.isEmpty()) {
             Log.w(TAG, "No UI elements visible — suggesting scroll")
             return ActionIntent(

@@ -62,7 +62,7 @@ class TaskPlanner {
         }
 
         val phase = determinePhase(completedActions)
-        Log.d(TAG, "Task='${goal.task}', phase=$phase, query='${goal.query}'")
+        Log.d(TAG, "Planning phase $phase")
 
         return when (phase) {
             Phase.FIND_SEARCH -> findSearchElement(uiState)

@@ -6,7 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.autonion.automationcompanion.core.backup.BackupManager
 import com.autonion.automationcompanion.core.backup.BackupManifest
+import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,11 +57,22 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
     private val _uiState = MutableStateFlow(BackupRestoreUiState())
     val uiState: StateFlow<BackupRestoreUiState> = _uiState.asStateFlow()
 
+    private var estimateJob: kotlinx.coroutines.Job? = null
+
     init {
         updateEstimatedSize()
     }
 
     // ─── Feature toggles ────────────────────────────────────────────────
+
+    fun selectAllCategories(selected: Boolean) {
+        _uiState.update {
+            it.copy(gesturePresets = selected, visionPresets = selected, visionImages = selected,
+                mlPresets = selected, flows = selected, flowAssets = selected,
+                systemContextDb = selected, excludedApps = selected)
+        }
+        updateEstimatedSize()
+    }
 
     fun toggleGesturePresets(enabled: Boolean) {
         _uiState.update { it.copy(gesturePresets = enabled) }
@@ -148,6 +161,9 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
                 }
             )
 
+            if (success && backupManager.lastExportWarnings.isEmpty()) {
+                OnboardingPreferences.getInstance(getApplication()).dismissBackupTip()
+            }
             _uiState.update {
                 it.copy(
                     isExporting = false,
@@ -202,6 +218,9 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
 
         when (result) {
             is BackupManager.ImportResult.Success -> {
+                if (result.imported > 0 && result.warnings.isEmpty()) {
+                    OnboardingPreferences.getInstance(getApplication()).dismissBackupTip()
+                }
                 _uiState.update {
                     it.copy(
                         isImporting = false,
@@ -266,10 +285,11 @@ class BackupRestoreViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun updateEstimatedSize() {
-        viewModelScope.launch(Dispatchers.IO) {
+        estimateJob?.cancel()
+        estimateJob = viewModelScope.launch(Dispatchers.IO) {
             val features = buildFeatureList(_uiState.value)
             val size = backupManager.estimateBackupSize(features)
-            _uiState.update { it.copy(estimatedSize = size) }
+            if (isActive) _uiState.update { it.copy(estimatedSize = size) }
         }
     }
 }

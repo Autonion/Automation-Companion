@@ -1,5 +1,5 @@
 [versions]
-agp = "9.3.2"
+agp = "9.5.3"
 biometric = "1.1.0"
 composeBom = "2026.08.00"
 gson = "2.14.0"
@@ -42,8 +42,8 @@ javaWebsocket = "1.5.3"
 securityCrypto = "1.1.0-alpha06"
 # Includes the native Gemma 4 architecture (absent in 0.1.1).
 llamaKotlinAndroid = "0.1.7"
-coreSplashScreen = "1.0.1"
-playAgeSignals = "0.0.4"
+coreSplashScreen = "1.2.0"
+playAgeSignals = "0.0.6"
 playAppUpdate = "2.1.0"
 coroutinesPlayServices = "1.7.3"
 desugarJdkLibs = "2.1.5"

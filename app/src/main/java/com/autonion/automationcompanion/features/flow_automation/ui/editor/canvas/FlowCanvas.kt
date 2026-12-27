@@ -2,6 +2,17 @@ package com.autonion.automationcompanion.features.flow_automation.ui.editor.canv
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import com.autonion.automationcompanion.ui.components.workspaceVector
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.panels.tool
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -10,9 +21,11 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -22,10 +35,10 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionState
 import com.autonion.automationcompanion.features.flow_automation.model.*
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorState
+import com.autonion.automationcompanion.features.flow_automation.ui.editor.flowAppLabel
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -59,30 +72,68 @@ fun FlowCanvas(
     onNodeDropForConnection: (String) -> Unit,
     onDragEndpoint: (Offset?) -> Unit = {},
     onEdgeCut: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    preview: Boolean = false
 ) {
     // Canvas transform state — kept as mutable state so gestures read latest values
     var zoom by remember { mutableFloatStateOf(state.canvasZoom) }
     var offset by remember { mutableStateOf(state.canvasOffset) }
+    LaunchedEffect(state.canvasOffset, state.canvasZoom) {
+        offset = state.canvasOffset
+        zoom = state.canvasZoom
+    }
 
     // Keep a ref to the LATEST graph & connection state so the gesture handler
-    // (keyed on Unit to avoid mid-drag restarts) always reads fresh data.
+    // (keyed on graph ID to avoid mid-drag restarts) always reads fresh data.
     val latestGraph by rememberUpdatedState(state.graph)
     val latestIsConnecting by rememberUpdatedState(state.isConnecting)
 
     val textMeasurer = rememberTextMeasurer()
+    val context = LocalContext.current
+    val packages = state.graph.nodes.mapNotNull { it.launchPackage() }.toSet()
+    val icons = FlowNodeType.entries.associateWith { rememberVectorPainter(workspaceVector(it.tool.glyph)) }
+    val crops = remember(state.graph.nodes) {
+        state.graph.nodes.filterIsInstance<VisualTriggerNode>().map { it.templateImagePath }.filter { it.isNotBlank() }.distinct()
+    }
+    val thumbnails by produceState(emptyMap<String, ImageBitmap>(), crops) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            crops.mapNotNull { path ->
+                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(path, options)
+                options.inSampleSize = (maxOf(options.outWidth, options.outHeight) / 128).coerceAtLeast(1)
+                options.inJustDecodeBounds = false
+                android.graphics.BitmapFactory.decodeFile(path, options)?.let { path to it.asImageBitmap() }
+            }.toMap()
+        }
+    }
+    val appLabels = remember(context, packages) {
+        packages.associateWith(context.packageManager::flowAppLabel)
+    }
+
+    val recoveryLabels = remember(state.graph) {
+        buildMap {
+            for (edge in state.graph.edges) {
+                if (!edge.isFailurePath) continue
+                val next = state.graph.nodeById(edge.toNodeId) ?: continue
+                if (state.graph.recoveryReturn(next, edge.fromNodeId) == null) continue
+                val limit = (next as? RepeatNode)?.repeatCount
+                put(edge.id, if (limit == null || limit == 0) "Retry ∞" else "Retry ×$limit")
+            }
+        }
+    }
 
     // Marching-ants animation
     val isRunning = executionState is FlowExecutionState.Running
     val activeNodeId = (executionState as? FlowExecutionState.Running)?.currentNodeId
 
-    val inf = rememberInfiniteTransition(label = "marchingAnts")
-    val dashPhase by inf.animateFloat(
+    // Static graphs must settle, including when returning from an overlay or saving a draft.
+    val inf = if (isRunning || state.isConnecting) rememberInfiniteTransition(label = "marchingAnts") else null
+    val dashPhase = inf?.animateFloat(
         0f, 20f,
         infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Restart),
         label = "dashPhase"
     )
-    val glowAlpha by inf.animateFloat(
+    val glowAlpha = inf?.animateFloat(
         0.4f, 1f,
         infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "glowAlpha"
@@ -92,9 +143,10 @@ fun FlowCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(editorColors.canvasBg)
-            // Key on Unit — the handler reads latestGraph via rememberUpdatedState
+            // Key on the flow ID — the handler reads latestGraph via rememberUpdatedState
             // so it never restarts mid-drag when the graph changes.
-            .pointerInput(Unit) {
+        .then(if (preview) Modifier else Modifier
+            .pointerInput(state.graph.id) {
                 awaitEachGesture {
                     // 1. First finger down
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -106,7 +158,7 @@ fun FlowCanvas(
                     val hitOutputPortId = findNodeOutputPort(graph.nodes, downCanvas)
                     val hitFailurePortId = findNodeFailurePort(graph.nodes, downCanvas)
                     val hitPortId = hitOutputPortId ?: hitFailurePortId
-                    
+
                     val hitNodeId = hitPortId ?: findNodeAt(graph.nodes, downCanvas)
 
                     // Capture initial node position for drag
@@ -116,11 +168,11 @@ fun FlowCanvas(
                         else null
 
                     var isDrag = false
-                    val threshold = 10f
+                    val threshold = viewConfiguration.touchSlop
                     var screenAccum = Offset.Zero
                     var canvasAccum = Offset.Zero
                     var pinched = false
-                    
+
                     // Track if this is a port-drag (for drag-to-connect)
                     var isPortDrag = false
                     // Track actual last screen position for accurate drop detection
@@ -131,13 +183,16 @@ fun FlowCanvas(
                         val ev = awaitPointerEvent(PointerEventPass.Main)
                         val allUp = ev.changes.all { it.changedToUp() }
 
+                        if (allUp && ev.changes.size > 1) break
                         if (ev.changes.size >= 2) {
                             // ── Pinch zoom ──
                             pinched = true
                             val dz = ev.calculateZoom()
                             val dp = ev.calculatePan()
-                            val nz = (zoom * dz).coerceIn(0.3f, 3f)
-                            val no = offset + dp
+                            val nz = (zoom * dz).coerceIn(.01f, 3f)
+                            val center = ev.calculateCentroid(useCurrent = false)
+                            if (!center.isSpecified) continue
+                            val no = center + dp - (center - offset) * (nz / zoom)
                             zoom = nz; offset = no
                             onCanvasTransform(no, nz)
                             ev.changes.forEach { it.consume() }
@@ -146,12 +201,13 @@ fun FlowCanvas(
                             val delta = c.positionChange()
                             lastScreenPos = c.position
 
-                            if (!isDrag && delta != Offset.Zero) {
+                            if (!pinched && !isDrag && delta != Offset.Zero) {
                                 screenAccum += delta
                                 if (screenAccum.getDistance() > threshold) {
                                     isDrag = true
-                                    canvasAccum = screenAccum / zoom
-                                    
+                                    canvasAccum = (screenAccum - delta) / zoom
+                                    if (!pinched && initPos != null && hitNodeId != null) onNodeDragStart(hitNodeId)
+
                                     // If drag started on a port, enter port-drag mode
                                     if (hitPortId != null) {
                                         isPortDrag = true
@@ -169,10 +225,7 @@ fun FlowCanvas(
                                     c.consume()
                                 } else if (initPos != null && hitNodeId != null) {
                                     // ── Node drag ──
-                                    if (!isDrag) {
-                                        // Bug #9 fix: push undo once at drag start
-                                        onNodeDragStart(hitNodeId)
-                                    }
+
                                     canvasAccum += delta / zoom
                                     onNodeDrag(
                                         hitNodeId,
@@ -227,12 +280,24 @@ fun FlowCanvas(
                     }
                 }
             }
+        )
     ) {
+        // Paint only the visible dots, keeping their phase stable while panning.
+        val pitch = (NodeDimensions.GRID_SIZE * zoom).coerceAtLeast(12.dp.toPx())
+        var x = offset.x % pitch
+        while (x <= size.width) {
+            var y = offset.y % pitch
+            while (y <= size.height) {
+                drawCircle(editorColors.gridLine, .85.dp.toPx(), Offset(x, y))
+                y += pitch
+            }
+            x += pitch
+        }
         withTransform({
             translate(offset.x, offset.y)
             scale(zoom, zoom, Offset.Zero)
         }) {
-            drawGrid(editorColors)
+
 
             // Edges
             state.graph.edges.forEach { edge ->
@@ -242,7 +307,7 @@ fun FlowCanvas(
                     edge, fn, tn,
                     isSelected = edge.id == state.selectedEdgeId,
                     isActive = isRunning && (edge.fromNodeId == activeNodeId || edge.toNodeId == activeNodeId),
-                    dashPhase, textMeasurer
+                    dashPhase?.value ?: 0f, textMeasurer, recoveryLabels[edge.id], editorColors
                 )
             }
 
@@ -250,9 +315,11 @@ fun FlowCanvas(
             state.graph.nodes.forEach { node ->
                 drawNode(
                     node,
+                    appLabel = node.launchPackage()?.let(appLabels::get),
                     isSelected = node.id == state.selectedNodeId,
                     isActive = node.id == activeNodeId,
-                    glowAlpha, textMeasurer, editorColors
+                    glowAlpha?.value ?: 0f, textMeasurer, editorColors, icons.getValue(node.nodeType),
+                    (node as? VisualTriggerNode)?.let { thumbnails[it.templateImagePath] }
                 )
             }
 
@@ -262,21 +329,16 @@ fun FlowCanvas(
             if (state.isConnecting && dragEnd != null && fromNodeId != null) {
                 val fromNode = state.graph.nodeById(fromNodeId)
                 if (fromNode != null) {
-                    val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
-                    val startPos = if (state.connectFromFailurePort) {
-                        Offset(fromNode.position.x + w / 2f, fromNode.position.y + h)
-                    } else {
-                        Offset(fromNode.position.x + w, fromNode.position.y + h / 2f)
-                    }
-                    val lineColor = if (state.connectFromFailurePort) 
-                        NodeColors.EdgeFailure.copy(0.9f) 
-                    else 
+                    val startPos = fromNode.output(state.connectFromFailurePort)
+                    val lineColor = if (state.connectFromFailurePort)
+                        NodeColors.EdgeFailure.copy(0.9f)
+                    else
                         NodeColors.EdgeActive.copy(0.9f)
-                    
+
                     // Dashed rubber-band line
                     drawLine(
                         lineColor, startPos, dragEnd, 3f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), dashPhase)
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), dashPhase?.value ?: 0f)
                     )
                     // Small dot at endpoint
                     drawCircle(lineColor, 8f, dragEnd)
@@ -287,30 +349,69 @@ fun FlowCanvas(
     }
 }
 
-// ─── Drawing ─────────────────────────────────────────────────────────────────
 
-private fun DrawScope.drawGrid(colors: FlowEditorColors) {
-    val g = NodeDimensions.GRID_SIZE
-    val c = colors.gridLine
-    val b = Rect(-2000f, -2000f, size.width + 2000f, size.height + 2000f)
-    var x = (b.left / g).toInt() * g
-    while (x < b.right) { drawLine(c, Offset(x, b.top), Offset(x, b.bottom), 0.5f); x += g }
-    var y = (b.top / g).toInt() * g
-    while (y < b.bottom) { drawLine(c, Offset(b.left, y), Offset(b.right, y), 0.5f); y += g }
+internal data class GraphFrame(val offset: Offset, val zoom: Float)
+
+/** Graph units are persisted independently of window size and display density. */
+internal fun FlowGraph.frame(size: Size, density: Float, preview: Boolean = false): GraphFrame {
+    if (nodes.isEmpty() || size.isEmpty()) return GraphFrame(Offset.Zero, 1f)
+    val left = nodes.minOf { it.position.x }
+    val top = nodes.minOf { it.position.y }
+    val width = nodes.maxOf { it.position.x } + NodeDimensions.WIDTH - left
+    val height = nodes.maxOf { it.position.y } + NodeDimensions.HEIGHT - top
+    val scale = minOf(246f * density / NodeDimensions.WIDTH, size.width / (width + 180f),
+        size.height / (height + 130f)).coerceIn(.01f, 3f)
+    val start = ((size.height - height * scale) / 2).coerceAtLeast(0f)
+    return GraphFrame(Offset((size.width - width * scale) / 2 - left * scale,
+        (if (preview) start else minOf(32f * density, start)) - top * scale), scale)
 }
 
-@OptIn(ExperimentalTextApi::class)
+/** A long graph can fit mathematically yet be too small to operate. Fit remains available explicitly. */
+internal fun FlowGraph.openingFrame(size: Size, density: Float, fit: GraphFrame, selectedId: String?): GraphFrame {
+    if (size.isEmpty() || fit.zoom * NodeDimensions.WIDTH >= 136f * density) return fit
+    val focus = selectedId?.let(::nodeById) ?: findStartNode() ?: nodes.firstOrNull() ?: return fit
+    val zoom = minOf(200f * density / NodeDimensions.WIDTH, size.width / (NodeDimensions.WIDTH + 140f),
+        size.height / (NodeDimensions.HEIGHT + 100f)).coerceIn(.01f, 3f)
+    val margin = (size.height - NodeDimensions.HEIGHT * zoom) / 2
+    val top = if (focus.id == selectedId) margin else minOf(24f * density, margin)
+    return GraphFrame(Offset(size.width / 2 - (focus.position.x + NodeDimensions.WIDTH / 2) * zoom,
+        top - focus.position.y * zoom), zoom)
+}
+
+@Composable
+internal fun FlowPreview(graph: FlowGraph) {
+    BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))) {
+        val frame = graph.frame(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()),
+            androidx.compose.ui.platform.LocalDensity.current.density, preview = true)
+        FlowCanvas(FlowEditorState(graph, canvasOffset = frame.offset, canvasZoom = frame.zoom),
+            editorColors = flowEditorColors(), preview = true, onCanvasTransform = { _, _ -> },
+            onNodeTap = {}, onNodeDrag = { _, _ -> }, onEdgeTap = {}, onCanvasTap = {},
+            onOutputPortTap = {}, onFailurePortTap = {}, onNodeDropForConnection = {})
+    }
+}
+
+private fun FlowNode.launchPackage(): String? = when (this) {
+    is StartNode -> appPackageName
+    is LaunchAppNode -> appPackageName
+    else -> null
+}?.takeIf { it.isNotBlank() }
+
 private fun DrawScope.drawNode(
-    node: FlowNode, isSelected: Boolean, isActive: Boolean,
-    glowAlpha: Float, textMeasurer: TextMeasurer, colors: FlowEditorColors
+    node: FlowNode, appLabel: String?, isSelected: Boolean, isActive: Boolean,
+    glowAlpha: Float, textMeasurer: TextMeasurer, colors: FlowEditorColors,
+    icon: Painter, thumbnail: ImageBitmap?
 ) {
     val x = node.position.x; val y = node.position.y
     val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
     val r = NodeDimensions.CORNER_RADIUS
     val cr = androidx.compose.ui.geometry.CornerRadius(r)
-    val (_, accent) = nodeColors(node)
-
-    // ── Glow when running / active ──
+    val dark = colors == FlowEditorColors.Dark
+    val accent = when (node) {
+        is StartNode, is LaunchAppNode -> if (dark) Color(0xFF81E5C1) else Color(0xFF16715F)
+        is GestureNode, is RepeatNode -> if (dark) Color(0xFFFFBC8D) else Color(0xFFA3542A)
+        is InputNode, is VisualTriggerNode -> if (dark) Color(0xFFC4AFFF) else Color(0xFF6147AA)
+        else -> if (dark) Color(0xFF94C6FF) else Color(0xFF285FAC)
+    }
     if (isActive) {
         val glowRadius = r + 16f
         drawRoundRect(
@@ -324,278 +425,89 @@ private fun DrawScope.drawNode(
             androidx.compose.ui.geometry.CornerRadius(r + 4f),
         )
     }
-
-    // ── Drop shadow ──
-    val shadowOpacity = if (isSelected) 0.6f else 0.4f
-    drawRoundRect(colors.nodeShadow.copy(alpha = shadowOpacity), Offset(x + 4f, y + 8f), Size(w, h), cr)
-    drawRoundRect(colors.nodeShadow.copy(alpha = shadowOpacity * 0.5f), Offset(x, y + 2f), Size(w, h), cr)
-
-    // ── Body gradient background ──
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(
-            accent.copy(alpha = 0.25f), 
-            colors.canvasBg, 
-            colors.nodeBodyBg
-        ),
-        startY = y,
-        endY = y + h
-    )
-    drawRoundRect(bgBrush, Offset(x, y), Size(w, h), cr)
-    
-    // Slight top inner highlight
-    val highlightBrush = Brush.verticalGradient(
-        colors = listOf(colors.nodeHighlight, Color.Transparent),
-        startY = y, endY = y + h * 0.5f
-    )
-    drawRoundRect(highlightBrush, Offset(x, y), Size(w, h), cr)
-
-    // ── Border (gradient) ──
-    val borderAlpha = if (isSelected) 1f else 0.5f
-    val borderWidth = if (isSelected) 2.5f else 1.5f
-    val borderBrush = Brush.verticalGradient(
-        colors = listOf(accent.copy(alpha = borderAlpha), accent.copy(alpha = borderAlpha * 0.2f)),
-        startY = y,
-        endY = y + h
-    )
-    drawRoundRect(borderBrush, Offset(x, y), Size(w, h), cr, style = Stroke(borderWidth))
-
-    // ── Selection glow inside border ──
-    if (isSelected) {
-        drawRoundRect(
-            accent.copy(alpha = 0.3f), Offset(x + 1f, y + 1f),
-            Size(w - 2f, h - 2f), androidx.compose.ui.geometry.CornerRadius(r - 1f),
-            style = Stroke(2f)
-        )
+    val body = if (!isSelected) colors.nodeBodyBg else if (dark) Color(0xFF312F50) else Color(0xFFE8E7FF)
+    drawRoundRect(colors.nodeShadow.copy(alpha = .12f), Offset(x, y + 6f), Size(w, h), cr)
+    drawRoundRect(body, Offset(x, y), Size(w, h), cr)
+    drawRoundRect(if (isSelected) colors.accentTeal else colors.nodeBorderBg, Offset(x, y), Size(w, h), cr,
+        style = Stroke(if (isSelected) 4f else 2f))
+    val mid = y + h / 2
+    drawRoundRect(accent.copy(.11f), Offset(x + 28, mid - 44), Size(88f, 88f), androidx.compose.ui.geometry.CornerRadius(20f))
+    if (thumbnail != null) {
+        val ratio = 88f / maxOf(thumbnail.width, thumbnail.height)
+        val img = IntSize((thumbnail.width * ratio).toInt().coerceAtLeast(1), (thumbnail.height * ratio).toInt().coerceAtLeast(1))
+        drawImage(thumbnail, dstOffset = IntOffset((x + 72).toInt() - img.width / 2, mid.toInt() - img.height / 2), dstSize = img)
+    } else translate(x + 44, mid - 28) { with(icon) { draw(Size(56f, 56f)) } }
+    fun label(text: String, px: Float, center: Float, color: Color, bold: FontWeight) {
+        val layout = textMeasurer.measure(AnnotatedString(text), TextStyle(color, fontSize = px.toSp(), fontWeight = bold),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, constraints = androidx.compose.ui.unit.Constraints(maxWidth = 350))
+        drawText(layout, topLeft = Offset(x + 136, center - layout.size.height / 2))
     }
-
-    // ── Icon circle (left side, vertically centered) — solid accent fill ──
-    val iconCenterX = x + 72f
-    val iconCenterY = y + h / 2f
-    val iconRadius = 30f
-    // Outer glow ring
-    drawCircle(accent.copy(alpha = 0.15f), radius = iconRadius + 6f, center = Offset(iconCenterX, iconCenterY))
-    // Solid accent circle
-    drawCircle(accent, radius = iconRadius, center = Offset(iconCenterX, iconCenterY))
-    // Subtle inner highlight
-    drawCircle(Color.White.copy(alpha = 0.15f), radius = iconRadius - 2f, center = Offset(iconCenterX, iconCenterY))
-
-    // Draw custom geometric icon (scaled up further)
-    drawNodeIcon(node.nodeType, iconCenterX, iconCenterY, Color.White, accent, scale = 1.35f)
-
-    // ── Title (bold) ──
-    val textStartX = x + 120f
-    val maxTextW = (w - 140f).toInt()
-    val titleResult = textMeasurer.measure(
-        AnnotatedString(node.label),
-        TextStyle(colors.titleText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp),
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxTextW)
-    )
-    drawText(titleResult, topLeft = Offset(textStartX, iconCenterY - titleResult.size.height - 2f))
-
-    // ── Warning badge on top-right corner if unconfigured ──
-    val warning = node.configurationWarning()
-    val isUnconfigured = warning != null
-    if (isUnconfigured) {
-        val badgeRadius = 14f
-        val badgeCenter = Offset(x + w - 32f, y + 32f)
-        drawCircle(Color(0xFFEF5350).copy(alpha = 0.3f), radius = badgeRadius + 5f, center = badgeCenter)
-        drawCircle(Color(0xFFEF5350), radius = badgeRadius, center = badgeCenter)
-        val exMark = textMeasurer.measure(
-            AnnotatedString("!"),
-            TextStyle(Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
-        )
-        drawText(exMark, topLeft = Offset(badgeCenter.x - exMark.size.width / 2f, badgeCenter.y - exMark.size.height / 2f))
+    val warn = node.configurationWarning() != null
+    label(node.nodeType.tool.title, 26f, mid - 28, accent, FontWeight.Medium)
+    val title = if (node is StartNode && !appLabel.isNullOrBlank() && node.label == "Start") "Open $appLabel" else node.label
+    label(title, 34f, mid + 20, colors.titleText, FontWeight.SemiBold)
+    if (warn) drawCircle(colors.warningText, 10f, Offset(x + w - 40, mid))
+    else repeat(3) { drawCircle(colors.panelDimText, 3.5f, Offset(x + w - 59 + 13 * it, mid)) }
+    fun port(pos: Offset, color: Color) {
+        drawCircle(colors.canvasBg, 15f, pos)
+        drawCircle(color, 11f, pos, style = Stroke(4f))
     }
+    if (node !is StartNode) port(node.input(), colors.panelDimText)
+    port(node.output(false), colors.connectionIndicatorBg)
+    if (node.hasFailurePort()) port(node.output(true), colors.warningText)
+}
 
-    // ── Subtitle (uppercase, accent colored in pill or amber warning pill if unconfigured) ──
-    val subtitle = if (isUnconfigured) {
-        "⚠ ${warning!!.uppercase()}"
-    } else {
-        when (node) {
-            is StartNode -> if (!node.appPackageName.isNullOrBlank()) node.appPackageName.substringAfterLast('.').uppercase() else "ENTRY POINT"
-            is GestureNode -> node.gestureType.name.uppercase()
-            is VisualTriggerNode -> "IMAGE MATCH"
-            is ScreenMLNode -> when (node.mode) {
-                ScreenMLMode.OBJECT_DETECTION -> "ELEMENTS"
-                ScreenMLMode.OCR -> "OCR"
-                ScreenMLMode.UI_ATTRIBUTE -> "UI ATTR"
-            }
-            is DelayNode -> "WAIT"
-            is LaunchAppNode -> if (node.appPackageName.isNotBlank())
-                node.appPackageName.substringAfterLast('.').uppercase()
-            else "SELECT APP"
-            is RepeatNode -> if (node.repeatCount == 0) "∞ INFINITE" else "×${node.repeatCount}"
-            is ClipboardNode -> node.operation.name.uppercase()
-            is InputNode -> "INJECT TEXT"
-        }
-    }
-    val isLightMode = colors.nodeBodyBg == Color.White
-    val subColor = if (isUnconfigured) {
-        colors.warningText
-    } else {
-        if (isLightMode) {
-            NodeColors.getDarkAccentForType(node.nodeType)
+private fun FlowNode.input() = Offset(position.x + NodeDimensions.WIDTH / 2, position.y)
+private fun FlowNode.output(failure: Boolean) = if (failure)
+    Offset(position.x + NodeDimensions.WIDTH / 2 + 128f, position.y + NodeDimensions.HEIGHT)
+else Offset(position.x + NodeDimensions.WIDTH / 2, position.y + NodeDimensions.HEIGHT)
+
+private fun FlowNode.hasFailurePort() = this !is DelayNode && this !is LaunchAppNode && this !is RepeatNode
+
+/** Rendering and touch detection deliberately use the same curve, including return loops. */
+private fun FlowEdge.route(from: FlowNode, to: FlowNode): Path {
+    val a = from.output(isFailurePath)
+    val b = to.input()
+    val bend = ((b.y - a.y) / 2).coerceAtLeast(52f)
+    return Path().apply {
+        moveTo(a.x, a.y)
+        if (b.y <= a.y) {
+            val outer = maxOf(from.position.x, to.position.x) + NodeDimensions.WIDTH + 56
+            cubicTo(a.x, a.y + 82, outer, a.y + 82, outer, a.y)
+            lineTo(outer, b.y)
+            cubicTo(outer, b.y - 82, b.x, b.y - 82, b.x, b.y)
         } else {
-            accent.copy(alpha = 0.9f)
+            cubicTo(a.x, a.y + bend,
+                b.x, b.y - bend, b.x, b.y)
         }
-    }
-    val subBgColor = if (isUnconfigured) {
-        colors.warningPillBg
-    } else {
-        accent.copy(alpha = colors.subtitleBgAlpha)
-    }
-
-    val subText = textMeasurer.measure(
-        AnnotatedString(subtitle),
-        TextStyle(
-            subColor,
-            fontSize = 13.sp,
-            fontWeight = if (isUnconfigured || isLightMode) FontWeight.SemiBold else FontWeight.Medium,
-            letterSpacing = 0.8.sp
-        ),
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxTextW)
-    )
-    val subY = iconCenterY + 4f
-    val subW = Math.min(subText.size.width.toFloat(), maxTextW.toFloat()) + 16f
-    val subH = subText.size.height + 8f
-    drawRoundRect(
-        color = subBgColor,
-        topLeft = Offset(textStartX - 8f, subY - 4f),
-        size = Size(subW, subH),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f)
-    )
-    if (isUnconfigured) {
-        drawRoundRect(
-            color = colors.warningPillBorder,
-            topLeft = Offset(textStartX - 8f, subY - 4f),
-            size = Size(subW, subH),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f)
-        )
-    }
-    drawText(subText, topLeft = Offset(textStartX, subY))
-
-    // ── Input port (left-center) ──
-    val ip = Offset(x, y + h / 2f)
-    drawCircle(colors.portBg, NodeDimensions.PORT_RADIUS + 5f, ip)
-    drawCircle(accent.copy(alpha = 0.4f), NodeDimensions.PORT_RADIUS + 2f, ip)
-    drawCircle(NodeColors.PortInput, NodeDimensions.PORT_RADIUS - 2f, ip)
-
-    // ── Output port (right-center) ──
-    val op = Offset(x + w, y + h / 2f)
-    drawCircle(colors.portBg, NodeDimensions.PORT_RADIUS + 5f, op)
-    drawCircle(Color(0xFF4ADE80).copy(alpha = 0.3f), NodeDimensions.PORT_RADIUS + 2f, op)
-    drawCircle(NodeColors.PortOutput, NodeDimensions.PORT_RADIUS - 2f, op)
-
-    // ── Failure port (bottom-center) ──
-    if (node !is DelayNode && node !is LaunchAppNode && node !is RepeatNode) {
-        val fp = Offset(x + w / 2f, y + h)
-        drawCircle(colors.portBg, NodeDimensions.PORT_RADIUS + 5f, fp)
-        drawCircle(NodeColors.PortFailure.copy(alpha = 0.3f), NodeDimensions.PORT_RADIUS + 2f, fp)
-        drawCircle(NodeColors.PortFailure, NodeDimensions.PORT_RADIUS - 2f, fp)
-        // Tiny ✗ inside
-        val cross = (NodeDimensions.PORT_RADIUS - 2f) * 0.45f
-        drawLine(Color.White.copy(alpha = 0.9f), Offset(fp.x - cross, fp.y - cross), Offset(fp.x + cross, fp.y + cross), 2.5f, cap = StrokeCap.Round)
-        drawLine(Color.White.copy(alpha = 0.9f), Offset(fp.x + cross, fp.y - cross), Offset(fp.x - cross, fp.y + cross), 2.5f, cap = StrokeCap.Round)
     }
 }
 
-@OptIn(ExperimentalTextApi::class)
 private fun DrawScope.drawEdge(
     edge: FlowEdge, fromNode: FlowNode, toNode: FlowNode,
     isSelected: Boolean, isActive: Boolean,
-    dashPhase: Float, textMeasurer: TextMeasurer
+    dashPhase: Float, textMeasurer: TextMeasurer, retryLabel: String?, colors: FlowEditorColors
 ) {
-    val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
-
     val col = when {
-        isSelected -> NodeColors.NodeSelected
+        isSelected -> colors.accentTeal
         isActive -> NodeColors.EdgeActive
-        edge.isFailurePath -> NodeColors.EdgeFailure
-        else -> NodeColors.EdgeDefault
+        edge.isFailurePath -> colors.warningText
+        else -> if (colors == FlowEditorColors.Dark) Color(0xFF94A8C7) else Color(0xFF657595)
     }
-
-    val isFailure = edge.isFailurePath
-
-    // ── Self-loop ──
-    if (edge.fromNodeId == edge.toNodeId) {
-        val nx = fromNode.position.x; val ny = fromNode.position.y
-        val loopRadius = 60f
-        val p = Path()
-
-        if (isFailure) {
-            val startPt = Offset(nx + w / 2f, ny + h)
-            val endPt = Offset(nx, ny + h / 2f)
-            p.moveTo(startPt.x, startPt.y)
-            p.cubicTo(
-                startPt.x + loopRadius, startPt.y + loopRadius * 1.5f,
-                endPt.x - loopRadius * 1.5f, endPt.y + loopRadius,
-                endPt.x, endPt.y
-            )
-            drawStyledEdgePath(p, col, isSelected, isActive, isFailure, dashPhase)
-            drawArrowhead(endPt, Offset(endPt.x - loopRadius, endPt.y + loopRadius), col)
-            if (isSelected) edgeConditionLabel(edge)?.let {
-                drawEdgeLabel(it, Offset(nx - loopRadius * 0.5f, ny + h + loopRadius * 0.5f), col, textMeasurer)
-            }
-        } else {
-            val startPt = Offset(nx + w, ny + h / 2f)
-            val endPt = Offset(nx + w / 2f, ny)
-            p.moveTo(startPt.x, startPt.y)
-            p.cubicTo(
-                startPt.x + loopRadius * 1.5f, startPt.y - loopRadius,
-                endPt.x + loopRadius, endPt.y - loopRadius * 1.5f,
-                endPt.x, endPt.y
-            )
-            drawStyledEdgePath(p, col, isSelected, isActive, isFailure, dashPhase)
-            drawArrowhead(endPt, Offset(endPt.x + loopRadius, endPt.y - loopRadius), col)
-            if (isSelected) edgeConditionLabel(edge)?.let {
-                drawEdgeLabel(it, Offset(nx + w + loopRadius * 0.3f, ny - loopRadius * 0.8f), col, textMeasurer)
-            }
-        }
-        return
+    val caption = when {
+        edge.isFailurePath && retryLabel != null -> "If missing · $retryLabel"
+        edge.isFailurePath && (edge.condition is EdgeCondition.IfNotImageFound ||
+            fromNode.isRecordedInteraction() && fromNode.conditionTarget != null) ->
+            listOfNotNull(if (fromNode is ClipboardNode) "Empty" else "If missing", retryLabel).joinToString(" · ")
+        !isSelected && edge.condition is EdgeCondition.WaitSeconds -> null
+        else -> edgeConditionLabel(edge)
     }
-
-    // ── Normal edge ──
-    if (isFailure) {
-        // Failure: bottom → target top, curve LEFT
-        val start = Offset(fromNode.position.x + w / 2f, fromNode.position.y + h)
-        val end = Offset(toNode.position.x + w / 2f, toNode.position.y)
-        val dy = end.y - start.y
-        val cpOff = -60f
-        val cp1 = Offset(start.x + cpOff, start.y + dy * 0.4f)
-        val cp2 = Offset(end.x + cpOff, end.y - dy * 0.4f)
-
-        val p = Path().apply { moveTo(start.x, start.y); cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, end.x, end.y) }
-        drawStyledEdgePath(p, col, isSelected, isActive, true, dashPhase)
-        drawArrowhead(end, cp2, col)
-
-        // Label only when selected
-        if (isSelected) edgeConditionLabel(edge)?.let {
-            drawEdgeLabel(it, Offset((start.x + end.x) / 2f + cpOff - 20f, (start.y + end.y) / 2f), col, textMeasurer)
-        }
-    } else {
-        // Success: right → target left, curve RIGHT
-        val start = Offset(fromNode.position.x + w, fromNode.position.y + h / 2f)
-        val end = Offset(toNode.position.x, toNode.position.y + h / 2f)
-        val dx = end.x - start.x
-        val cpX = maxOf(80f, dx * 0.5f)
-        val cp1 = Offset(start.x + cpX, start.y)
-        val cp2 = Offset(end.x - cpX, end.y)
-
-        val p = Path().apply { moveTo(start.x, start.y); cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, end.x, end.y) }
-        drawStyledEdgePath(p, col, isSelected, isActive, false, dashPhase)
-        drawArrowhead(end, cp2, col)
-
-        // Label only when selected
-        if (isSelected) edgeConditionLabel(edge)?.let { label ->
-            val lr = textMeasurer.measure(AnnotatedString(label), TextStyle(col.copy(.8f), fontSize = 9.sp))
-            val lo = Offset((start.x + end.x) / 2f - lr.size.width / 2f, (start.y + end.y) / 2f - lr.size.height - 4f)
-            drawRoundRect(Color(0xFF1A1C1E), Offset(lo.x - 6f, lo.y - 3f), Size(lr.size.width + 12f, lr.size.height + 6f), androidx.compose.ui.geometry.CornerRadius(8f))
-            drawText(lr, topLeft = lo)
-        }
-    }
+    val path = edge.route(fromNode, toNode)
+    drawStyledEdgePath(path, col, isSelected, isActive, edge.isFailurePath, dashPhase)
+    val measure = PathMeasure().apply { setPath(path, false) }
+    val tip = measure.getPosition((measure.length - 17).coerceAtLeast(0f))
+    drawArrowhead(tip, measure.getPosition((measure.length - 34).coerceAtLeast(0f)), col)
+    caption?.let { drawEdgeLabel(it, measure.getPosition(measure.length / 2), col, textMeasurer, colors) }
 }
 
 /** Styled edge path: solid for success, dashed for failure. */
@@ -626,23 +538,25 @@ private fun DrawScope.drawStyledEdgePath(
 /** Draw a label badge near an edge. */
 @OptIn(ExperimentalTextApi::class)
 private fun DrawScope.drawEdgeLabel(
-    label: String, position: Offset, col: Color, textMeasurer: TextMeasurer
+    label: String, position: Offset, col: Color, textMeasurer: TextMeasurer, colors: FlowEditorColors
 ) {
     val lr = textMeasurer.measure(
-        AnnotatedString(label), 
-        TextStyle(col.copy(alpha = 0.9f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        AnnotatedString(label),
+        TextStyle(colors.panelText, fontSize = 26f.toSp(), fontWeight = FontWeight.Medium),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        constraints = androidx.compose.ui.unit.Constraints(maxWidth = NodeDimensions.WIDTH.toInt())
     )
     val lo = Offset(position.x - lr.size.width / 2f, position.y - lr.size.height / 2f)
     drawRoundRect(
-        Color(0xFF101216).copy(alpha = 0.85f), 
-        Offset(lo.x - 8f, lo.y - 4f), 
-        Size(lr.size.width + 16f, lr.size.height + 8f), 
+        colors.panelBg,
+        Offset(lo.x - 8f, lo.y - 4f),
+        Size(lr.size.width + 16f, lr.size.height + 8f),
         androidx.compose.ui.geometry.CornerRadius(10f)
     )
     drawRoundRect(
-        col.copy(alpha = 0.3f), 
-        Offset(lo.x - 8f, lo.y - 4f), 
-        Size(lr.size.width + 16f, lr.size.height + 8f), 
+        col.copy(alpha = 0.3f),
+        Offset(lo.x - 8f, lo.y - 4f),
+        Size(lr.size.width + 16f, lr.size.height + 8f),
         androidx.compose.ui.geometry.CornerRadius(10f),
         style = Stroke(1.5f)
     )
@@ -674,129 +588,21 @@ private fun findNodeNear(nodes: List<FlowNode>, pos: Offset): String? {
     }?.id
 }
 
-private fun findNodeOutputPort(nodes: List<FlowNode>, pos: Offset): String? {
-    val r = NodeDimensions.PORT_HIT_RADIUS
-    return nodes.lastOrNull { (pos - Offset(it.position.x + NodeDimensions.WIDTH, it.position.y + NodeDimensions.HEIGHT / 2f)).getDistance() < r }?.id
-}
 
-private fun findNodeFailurePort(nodes: List<FlowNode>, pos: Offset): String? {
-    val r = NodeDimensions.PORT_HIT_RADIUS
-    return nodes.lastOrNull { 
-        it !is DelayNode &&
-        it !is LaunchAppNode &&
-        it !is RepeatNode &&
-        (pos - Offset(it.position.x + NodeDimensions.WIDTH / 2f, it.position.y + NodeDimensions.HEIGHT)).getDistance() < r 
+private fun findNodeOutputPort(nodes: List<FlowNode>, pos: Offset) =
+    nodes.lastOrNull { (pos - it.output(false)).getDistance() < NodeDimensions.PORT_HIT_RADIUS }?.id
+
+private fun findNodeFailurePort(nodes: List<FlowNode>, pos: Offset) =
+    nodes.lastOrNull { it.hasFailurePort() && (pos - it.output(true)).getDistance() < NodeDimensions.PORT_HIT_RADIUS }?.id
+
+private fun findEdgeAt(graph: FlowGraph, pos: Offset): String? =
+    graph.edges.lastOrNull { edge ->
+        val from = graph.nodeById(edge.fromNodeId) ?: return@lastOrNull false
+        val to = graph.nodeById(edge.toNodeId) ?: return@lastOrNull false
+        val path = PathMeasure().apply { setPath(edge.route(from, to), false) }
+        val steps = (path.length / 24).toInt().coerceIn(12, 300)
+        (0..steps).any { (pos - path.getPosition(path.length * it / steps)).getDistance() < 34f }
     }?.id
-}
-
-private fun findEdgeAt(graph: FlowGraph, pos: Offset): String? {
-    val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
-    val hitRadius = 30f
-
-    return graph.edges.lastOrNull { e ->
-        val f = graph.nodeById(e.fromNodeId) ?: return@lastOrNull false
-        val t = graph.nodeById(e.toNodeId) ?: return@lastOrNull false
-
-        val start: Offset
-        val end: Offset
-        if (e.isFailurePath) {
-            start = Offset(f.position.x + w / 2f, f.position.y + h)
-            end = Offset(t.position.x + w / 2f, t.position.y)
-        } else {
-            start = Offset(f.position.x + w, f.position.y + h / 2f)
-            end = Offset(t.position.x, t.position.y + h / 2f)
-        }
-
-        // Bug #11 fix: Sample along the cubic Bézier curve (matching actual drawn path)
-        // instead of linear interpolation
-        val dx = end.x - start.x
-        if (e.isFailurePath) {
-            val dy = end.y - start.y
-            val cpOff = -60f
-            val cp1x = start.x + cpOff; val cp1y = start.y + dy * 0.4f
-            val cp2x = end.x + cpOff; val cp2y = end.y - dy * 0.4f
-            (0..10).any { i ->
-                val t0 = i.toFloat() / 10
-                val bx = cubicBezier(start.x, cp1x, cp2x, end.x, t0)
-                val by = cubicBezier(start.y, cp1y, cp2y, end.y, t0)
-                (pos - Offset(bx, by)).getDistance() < hitRadius
-            }
-        } else {
-            val cpX = maxOf(80f, dx * 0.5f)
-            val cp1x = start.x + cpX; val cp1y = start.y
-            val cp2x = end.x - cpX; val cp2y = end.y
-            (0..10).any { i ->
-                val t0 = i.toFloat() / 10
-                val bx = cubicBezier(start.x, cp1x, cp2x, end.x, t0)
-                val by = cubicBezier(start.y, cp1y, cp2y, end.y, t0)
-                (pos - Offset(bx, by)).getDistance() < hitRadius
-            }
-        }
-    }?.id
-}
-
-/** Evaluate a cubic Bézier curve at parameter t ∈ [0,1]. */
-private fun cubicBezier(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
-    val u = 1f - t
-    return u * u * u * p0 + 3f * u * u * t * p1 + 3f * u * t * t * p2 + t * t * t * p3
-}
-
-/** Hit-test the left-center input port of a node (where edges connect TO). */
-private fun findNodeInputPort(nodes: List<FlowNode>, pos: Offset): String? {
-    val r = NodeDimensions.PORT_HIT_RADIUS * 1.5f  // Slightly larger hit area for drop targets
-    return nodes.lastOrNull {
-        (pos - Offset(it.position.x, it.position.y + NodeDimensions.HEIGHT / 2f)).getDistance() < r
-    }?.id
-}
-
-/**
- * Detect if a swipe segment (from segA to segB) crosses any edge in the graph.
- * Uses line-segment intersection to find crossings.
- */
-private fun findEdgeCrossing(graph: FlowGraph, segA: Offset, segB: Offset): String? {
-    val w = NodeDimensions.WIDTH; val h = NodeDimensions.HEIGHT
-
-    return graph.edges.firstOrNull { e ->
-        val f = graph.nodeById(e.fromNodeId) ?: return@firstOrNull false
-        val t = graph.nodeById(e.toNodeId) ?: return@firstOrNull false
-
-        val edgeStart: Offset
-        val edgeEnd: Offset
-        if (e.isFailurePath) {
-            edgeStart = Offset(f.position.x + w / 2f, f.position.y + h)
-            edgeEnd = Offset(t.position.x + w / 2f, t.position.y)
-        } else {
-            edgeStart = Offset(f.position.x + w, f.position.y + h / 2f)
-            edgeEnd = Offset(t.position.x, t.position.y + h / 2f)
-        }
-
-        // Test multiple segments along the edge (since edges could be curved in the future)
-        (0 until 8).any { i ->
-            val t0 = i.toFloat() / 8; val t1 = (i + 1).toFloat() / 8
-            val eA = Offset(lerp(edgeStart.x, edgeEnd.x, t0), lerp(edgeStart.y, edgeEnd.y, t0))
-            val eB = Offset(lerp(edgeStart.x, edgeEnd.x, t1), lerp(edgeStart.y, edgeEnd.y, t1))
-            segmentsIntersect(segA, segB, eA, eB)
-        }
-    }?.id
-}
-
-/** Check if two 2D line segments intersect. */
-private fun segmentsIntersect(a1: Offset, a2: Offset, b1: Offset, b2: Offset): Boolean {
-    val d1 = cross(b2 - b1, a1 - b1)
-    val d2 = cross(b2 - b1, a2 - b1)
-    val d3 = cross(a2 - a1, b1 - a1)
-    val d4 = cross(a2 - a1, b2 - a1)
-    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
-        ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
-    ) return true
-    return false
-}
-
-private fun cross(a: Offset, b: Offset) = a.x * b.y - a.y * b.x
-
-private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
-
-// ─── Utilities ───────────────────────────────────────────────────────────────
 
 private fun screenToCanvas(screen: Offset, canvasOffset: Offset, zoom: Float) = (screen - canvasOffset) / zoom
 
@@ -805,273 +611,19 @@ private fun snapToGrid(x: Float, y: Float): NodePosition {
     return NodePosition((x / g).toInt() * g, (y / g).toInt() * g)
 }
 
-private fun nodeColors(node: FlowNode) = when (node) {
-    is StartNode -> NodeColors.StartGreenBg to NodeColors.StartGreen
-    is GestureNode -> NodeColors.GestureBlueBg to NodeColors.GestureBlue
-    is VisualTriggerNode -> NodeColors.VisualTriggerPurpleBg to NodeColors.VisualTriggerPurple
-    is ScreenMLNode -> NodeColors.ScreenMLAmberBg to NodeColors.ScreenMLAmber
-    is DelayNode -> NodeColors.DelayGreyBg to NodeColors.DelayGrey
-    is LaunchAppNode -> NodeColors.LaunchAppTealBg to NodeColors.LaunchAppTeal
-    is RepeatNode -> NodeColors.RepeatOrangeBg to NodeColors.RepeatOrange
-    is ClipboardNode -> NodeColors.ClipboardBrownBg to NodeColors.ClipboardBrown
-    is InputNode -> NodeColors.InputPinkBg to NodeColors.InputPink
-}
-
 private fun edgeConditionLabel(edge: FlowEdge): String? {
-    if (edge.isFailurePath) return "✗ on failure"
+    if (edge.isFailurePath) return "On failure"
     return when (val c = edge.condition) {
         null -> null; is EdgeCondition.Always -> null
-        is EdgeCondition.WaitSeconds -> "⏱ ${c.seconds}s"
-        is EdgeCondition.IfTextContains -> "? \"${c.substring}\""
-        is EdgeCondition.IfNotTextContains -> "! \"${c.substring}\""
+        is EdgeCondition.WaitSeconds -> "Wait ${c.seconds}s"
+        is EdgeCondition.IfTextContains -> "Contains text"
+        is EdgeCondition.IfNotTextContains -> "Excludes text"
         is EdgeCondition.IfContextEquals -> "= ${c.key}"
         is EdgeCondition.IfNotContextEquals -> "≠ ${c.key}"
-        is EdgeCondition.IfImageFound -> "🔍 found?"
-        is EdgeCondition.IfNotImageFound -> "🔍 not found"
+        is EdgeCondition.IfImageFound -> "Found"
+        is EdgeCondition.IfNotImageFound -> "Missing"
         is EdgeCondition.Retry -> "↻ ×${c.maxAttempts}"
         is EdgeCondition.Else -> "otherwise"
-        is EdgeCondition.StopExecution -> "🛑 stop"
-    }
-}
-
-internal fun DrawScope.drawNodeIcon(
-    nodeType: FlowNodeType,
-    iconCenterX: Float,
-    iconCenterY: Float,
-    iconColor: Color,
-    accent: Color,
-    scale: Float = 1f
-) {
-    withTransform({
-        scale(scale, scale, Offset(iconCenterX, iconCenterY))
-    }) {
-        when (nodeType) {
-            FlowNodeType.START -> {
-                // Play icon (triangle inside a circle)
-                drawCircle(iconColor, radius = 15f, center = Offset(iconCenterX, iconCenterY), style = Stroke(3f))
-                val p = Path().apply {
-                    moveTo(iconCenterX - 3f, iconCenterY - 6f)
-                    lineTo(iconCenterX + 7f, iconCenterY)
-                    lineTo(iconCenterX - 3f, iconCenterY + 6f)
-                    close()
-                }
-                drawPath(p, iconColor)
-            }
-            FlowNodeType.GESTURE -> {
-                // Pointing hand icon
-                val p = Path().apply {
-                    // Index finger
-                    val ix = iconCenterX - 3f
-                    val iy = iconCenterY - 2f
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(
-                        left = ix - 3.5f, top = iy - 12f, right = ix + 2.5f, bottom = iy + 3f,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f)
-                    ))
-                    // Middle finger
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(
-                        left = ix + 2.5f, top = iy - 4.5f, right = ix + 8.5f, bottom = iy + 6f,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f)
-                    ))
-                    // Ring finger
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(
-                        left = ix + 8.5f, top = iy - 1.5f, right = ix + 14.5f, bottom = iy + 7.5f,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f)
-                    ))
-                    // Palm / body of hand
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(
-                        left = ix - 7.5f, top = iy + 3f, right = ix + 14.5f, bottom = iy + 15f,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.5f)
-                    ))
-                }
-                drawPath(p, iconColor)
-            }
-            FlowNodeType.VISUAL_TRIGGER -> {
-                // Image Match (Photo Frame with Magnifying Glass)
-                // 1. Photo Frame
-                drawRoundRect(
-                    iconColor,
-                    topLeft = Offset(iconCenterX - 13.5f, iconCenterY - 10.5f),
-                    size = Size(21f, 21f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f),
-                    style = Stroke(3f)
-                )
-                // Mountains inside frame
-                val m = Path().apply {
-                    moveTo(iconCenterX - 13.5f, iconCenterY + 6f)
-                    lineTo(iconCenterX - 7.5f, iconCenterY - 1.5f)
-                    lineTo(iconCenterX - 4.5f, iconCenterY + 1.5f)
-                    lineTo(iconCenterX, iconCenterY - 4.5f)
-                    lineTo(iconCenterX + 6f, iconCenterY + 4.5f)
-                }
-                drawPath(m, iconColor, style = Stroke(2.5f, join = StrokeJoin.Round))
-                // 2. Overlapping Magnifying Glass (top right)
-                drawCircle(accent, radius = 9f, center = Offset(iconCenterX + 7.5f, iconCenterY - 7.5f)) // mask out background
-                drawCircle(iconColor, radius = 6f, center = Offset(iconCenterX + 7.5f, iconCenterY - 7.5f), style = Stroke(3f))
-                drawLine(iconColor, Offset(iconCenterX + 12f, iconCenterY - 3f), Offset(iconCenterX + 18f, iconCenterY + 3f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-            }
-            FlowNodeType.SCREEN_ML -> {
-                // Document with Text Lines
-                drawRoundRect(
-                    iconColor,
-                    topLeft = Offset(iconCenterX - 10.5f, iconCenterY - 13.5f),
-                    size = Size(21f, 27f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f),
-                    style = Stroke(3f)
-                )
-                drawLine(iconColor, Offset(iconCenterX - 4.5f, iconCenterY - 6f), Offset(iconCenterX + 4.5f, iconCenterY - 6f), strokeWidth = 3f, cap = StrokeCap.Round)
-                drawLine(iconColor, Offset(iconCenterX - 4.5f, iconCenterY), Offset(iconCenterX + 4.5f, iconCenterY), strokeWidth = 3f, cap = StrokeCap.Round)
-                drawLine(iconColor, Offset(iconCenterX - 4.5f, iconCenterY + 6f), Offset(iconCenterX + 1.5f, iconCenterY + 6f), strokeWidth = 3f, cap = StrokeCap.Round)
-            }
-            FlowNodeType.DELAY -> {
-                // Hourglass
-                val p = Path().apply {
-                    // Top glass
-                    moveTo(iconCenterX - 9f, iconCenterY - 10.5f)
-                    lineTo(iconCenterX + 9f, iconCenterY - 10.5f)
-                    lineTo(iconCenterX + 1.5f, iconCenterY)
-                    lineTo(iconCenterX - 1.5f, iconCenterY)
-                    close()
-                    // Bottom glass
-                    moveTo(iconCenterX - 1.5f, iconCenterY)
-                    lineTo(iconCenterX + 1.5f, iconCenterY)
-                    lineTo(iconCenterX + 9f, iconCenterY + 10.5f)
-                    lineTo(iconCenterX - 9f, iconCenterY + 10.5f)
-                    close()
-                }
-                drawPath(p, iconColor, style = Stroke(3f, join = StrokeJoin.Round))
-                // Sand lines
-                drawLine(iconColor, Offset(iconCenterX - 6f, iconCenterY - 9f), Offset(iconCenterX + 6f, iconCenterY - 9f), strokeWidth = 3f, cap = StrokeCap.Round)
-                drawLine(iconColor, Offset(iconCenterX - 4.5f, iconCenterY + 8f), Offset(iconCenterX + 4.5f, iconCenterY + 8f), strokeWidth = 3f, cap = StrokeCap.Round)
-            }
-            FlowNodeType.LAUNCH_APP -> {
-                // Diagonal rocket icon (tilted 45° to fly upper-right)
-                val cx = iconCenterX
-                val cy = iconCenterY
-
-                withTransform({
-                    rotate(-45f, Offset(cx, cy))
-                }) {
-                    // Rocket body (rounded rectangle)
-                    val bodyW = 10f
-                    val bodyH = 18f
-                    drawRoundRect(
-                        iconColor,
-                        topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f + 2f),
-                        size = androidx.compose.ui.geometry.Size(bodyW, bodyH),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f),
-                        style = Stroke(2.5f)
-                    )
-
-                    // Nose cone (triangle on top)
-                    val nose = Path().apply {
-                        moveTo(cx - bodyW / 2f, cy - bodyH / 2f + 2f)
-                        lineTo(cx, cy - bodyH / 2f - 8f)
-                        lineTo(cx + bodyW / 2f, cy - bodyH / 2f + 2f)
-                        close()
-                    }
-                    drawPath(nose, iconColor)
-
-                    // Window porthole
-                    drawCircle(iconColor, radius = 3f, center = Offset(cx, cy - 1f), style = Stroke(2f))
-
-                    // Left fin
-                    val lFin = Path().apply {
-                        moveTo(cx - bodyW / 2f, cy + bodyH / 2f - 2f)
-                        lineTo(cx - bodyW / 2f - 5f, cy + bodyH / 2f + 5f)
-                        lineTo(cx - bodyW / 2f, cy + bodyH / 2f + 2f)
-                        close()
-                    }
-                    drawPath(lFin, iconColor)
-
-                    // Right fin
-                    val rFin = Path().apply {
-                        moveTo(cx + bodyW / 2f, cy + bodyH / 2f - 2f)
-                        lineTo(cx + bodyW / 2f + 5f, cy + bodyH / 2f + 5f)
-                        lineTo(cx + bodyW / 2f, cy + bodyH / 2f + 2f)
-                        close()
-                    }
-                    drawPath(rFin, iconColor)
-
-                    // Flame (small inverted triangle at bottom)
-                    val flame = Path().apply {
-                        moveTo(cx - 3f, cy + bodyH / 2f + 2f)
-                        lineTo(cx, cy + bodyH / 2f + 8f)
-                        lineTo(cx + 3f, cy + bodyH / 2f + 2f)
-                    }
-                    drawPath(flame, iconColor, style = Stroke(2f, join = StrokeJoin.Round))
-                }
-            }
-            FlowNodeType.REPEAT -> {
-                // Circular arrow (loop) icon
-                val cx = iconCenterX
-                val cy = iconCenterY
-                val r = 11f
-                // Draw a 270° arc
-                drawArc(
-                    color = iconColor,
-                    startAngle = -90f,
-                    sweepAngle = 270f,
-                    useCenter = false,
-                    topLeft = Offset(cx - r, cy - r),
-                    size = Size(r * 2, r * 2),
-                    style = Stroke(3f, cap = StrokeCap.Round)
-                )
-                // Arrowhead at the end of the arc (top-center)
-                val arrowPath = Path().apply {
-                    moveTo(cx - 5f, cy - r - 4f)
-                    lineTo(cx, cy - r + 1f)
-                    lineTo(cx + 5f, cy - r - 4f)
-                }
-                drawPath(arrowPath, iconColor, style = Stroke(3f, join = StrokeJoin.Round, cap = StrokeCap.Round))
-            }
-            FlowNodeType.CLIPBOARD -> {
-                // Clipboard icon
-                val cx = iconCenterX
-                val cy = iconCenterY
-                val bodyW = 16f
-                val bodyH = 20f
-                // Board
-                drawRoundRect(
-                    iconColor,
-                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f + 2f),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f),
-                    style = Stroke(2.5f)
-                )
-                // Clip
-                drawRoundRect(
-                    iconColor,
-                    topLeft = Offset(cx - 4f, cy - bodyH / 2f - 1f),
-                    size = Size(8f, 6f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f)
-                )
-                // Lines
-                drawLine(iconColor, Offset(cx - 4f, cy + 2f), Offset(cx + 4f, cy + 2f), strokeWidth = 2f, cap = StrokeCap.Round)
-                drawLine(iconColor, Offset(cx - 4f, cy + 8f), Offset(cx + 4f, cy + 8f), strokeWidth = 2f, cap = StrokeCap.Round)
-            }
-            FlowNodeType.INPUT -> {
-                // Keyboard icon
-                val cx = iconCenterX
-                val cy = iconCenterY
-                val bodyW = 24f
-                val bodyH = 14f
-                // Outline
-                drawRoundRect(
-                    iconColor,
-                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f),
-                    style = Stroke(2.5f)
-                )
-                // Keys
-                // Top row
-                drawCircle(iconColor, radius = 1f, center = Offset(cx - 6f, cy - 3f))
-                drawCircle(iconColor, radius = 1f, center = Offset(cx - 2f, cy - 3f))
-                drawCircle(iconColor, radius = 1f, center = Offset(cx + 2f, cy - 3f))
-                drawCircle(iconColor, radius = 1f, center = Offset(cx + 6f, cy - 3f))
-                // Spacebar
-                drawLine(iconColor, Offset(cx - 4f, cy + 3f), Offset(cx + 4f, cy + 3f), strokeWidth = 2f, cap = StrokeCap.Round)
-            }
-        }
+        is EdgeCondition.StopExecution -> "Stop"
     }
 }

@@ -171,7 +171,7 @@ class UIStateBuilder(private val context: Context) {
             }
         }
 
-        Log.d(TAG, "Parsed ${elements.size} elements from DOM snapshot (url=${pageUrl.take(60)})")
+        Log.d(TAG, "Parsed ${elements.size} elements from DOM snapshot")
 
         return ScreenUIState(
             elements = elements,

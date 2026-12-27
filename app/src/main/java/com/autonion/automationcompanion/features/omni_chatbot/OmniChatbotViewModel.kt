@@ -7,6 +7,7 @@ import android.content.Intent
 import android.util.Log
 import android.view.KeyEvent
 import com.autonion.automationcompanion.features.omni_chatbot.companion.FeatureMatcher
+import com.autonion.automationcompanion.features.flow_automation.recorder.AssistedRecording
 import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughRegistry
 import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughScript
 import androidx.lifecycle.ViewModel
@@ -35,7 +36,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,11 +43,10 @@ import kotlinx.coroutines.Dispatchers
 import java.util.UUID
 import dev.langchain4j.memory.ChatMemory
 import dev.langchain4j.memory.chat.MessageWindowChatMemory
-import dev.langchain4j.model.ollama.OllamaChatModel
+import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaChatMessage
 import dev.langchain4j.data.message.SystemMessage
 import dev.langchain4j.data.message.UserMessage
 import dev.langchain4j.data.message.AiMessage
-import dev.langchain4j.model.chat.ChatLanguageModel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -55,6 +54,9 @@ import com.autonion.automationcompanion.features.system_context_automation.locat
 import com.autonion.automationcompanion.features.omni_chatbot.data.db.OmniChatSessionEntity
 import com.autonion.automationcompanion.features.omni_chatbot.data.db.OmniChatMessageEntity
 import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
+import com.autonion.automationcompanion.features.semantic_automation.ml.InferencePreferences
+import com.autonion.automationcompanion.features.semantic_automation.consent.CloudApiConsentManager
+import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
 
 /**
  * ViewModel for the Omni-Chatbot.
@@ -79,8 +81,7 @@ class OmniChatbotViewModel(
     private val llmEngine = LocalServerLLMEngine.getInstance(context)
     private val cloudApiEngine = CloudApiLLMEngine.getInstance(context)
     private val modelStorageManager = ModelStorageManager(context)
-    // For reading/writing inference mode prefs (uses SharedPreferences — instance doesn't matter)
-    private val inferencePrefsEngine = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine(context)
+    private val inferencePreferences = InferencePreferences(context)
 
     val llmConnectionStatus = llmEngine.connectionStatus
     val llmServerUrl = llmEngine.serverUrl
@@ -88,11 +89,13 @@ class OmniChatbotViewModel(
     val llmAvailableModels = llmEngine.availableModels
 
     // Inference mode: LOCAL_SLM vs SERVER_LLM
-    private val _inferenceMode = MutableStateFlow(inferencePrefsEngine.inferenceMode)
+    private val _inferenceMode = MutableStateFlow(inferencePreferences.mode)
     val inferenceMode: StateFlow<com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode> = _inferenceMode.asStateFlow()
 
     private val _showSettings = MutableStateFlow(false)
     val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
+    private val _requestCloudConsent = MutableStateFlow(false)
+    val requestCloudConsent = _requestCloudConsent.asStateFlow()
 
     private val _showHistory = MutableStateFlow(false)
     val showHistory: StateFlow<Boolean> = _showHistory.asStateFlow()
@@ -104,25 +107,36 @@ class OmniChatbotViewModel(
     val cloudModelName: String get() = cloudApiEngine.modelName
 
     val slmLoadState = PredictorCache.slmState
-    private val selectedSlmPath = modelStorageManager.activeModelPathFlow
+    val selectedSlmPath = modelStorageManager.activeModelPathFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, modelStorageManager.getActiveModelPath())
 
     val isAIReady: StateFlow<Boolean> = combine(
-        llmConnectionStatus,
+        combine(llmConnectionStatus, llmAvailableModels, llmSelectedModel) { status, models, selected ->
+            status == ServerConnectionStatus.CONNECTED && selected in models
+        },
         cloudConnectionStatus,
         inferenceMode,
         slmLoadState,
         selectedSlmPath
-    ) { serverStatus, cloudStatus, mode, slmState, selectedPath ->
+    ) { serverReady, cloudStatus, mode, slmState, selectedPath ->
         when (mode) {
             com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                serverStatus == ServerConnectionStatus.CONNECTED
+                serverReady
             com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API ->
                 cloudStatus == CloudApiConnectionStatus.CONNECTED
             com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM -> {
                 slmState.isReadyFor(selectedPath)
             }
         }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // A saved, consented cloud configuration may be used on the first question after restart.
+    // Keep the verified connection indicator separate. Opening chat must not spend API credits.
+    val canAskAssistant = combine(isAIReady, inferenceMode, cloudConnectionStatus) { ready, mode, status ->
+        if (mode == InferenceMode.CLOUD_API) {
+            CloudApiConsentManager.hasConsent(context) && cloudApiEngine.isConfigured &&
+                status != CloudApiConnectionStatus.CONNECTING
+        } else ready
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     // ─── State ──────────────────────────────────────────────
@@ -162,37 +176,6 @@ class OmniChatbotViewModel(
     // ─── Langchain4j Chat Memory ────────────────────────────
     private val chatMemory: ChatMemory = MessageWindowChatMemory.withMaxMessages(20)
 
-    private fun getLangchainModel(): ChatLanguageModel? {
-        val currentMode = _inferenceMode.value
-        if (currentMode == com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API) {
-            val url = cloudApiEngine.baseUrl
-            val apiKey = cloudApiEngine.apiKey
-            val modelName = cloudApiEngine.modelName
-            if (url.isBlank() || apiKey.isBlank() || modelName.isBlank()) return null
-            
-            // OpenAiChatModel appends "chat/completions" automatically, so strip it from baseUrl if present
-            val strippedUrl = if (url.endsWith("/chat/completions")) url.removeSuffix("chat/completions") else url
-            val baseUrl = if (strippedUrl.endsWith("/")) strippedUrl else "$strippedUrl/"
-            
-            return dev.langchain4j.model.openai.OpenAiChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey)
-                .modelName(modelName)
-                .temperature(0.3)
-                .build()
-        } else {
-            val url = llmEngine.serverUrl.value
-            val modelName = llmEngine.selectedModelName.value
-            if (url.isBlank() || modelName.isBlank()) return null
-            
-            val baseUrl = if (url.endsWith("/")) url else "$url/"
-            return OllamaChatModel.builder()
-                .baseUrl(baseUrl)
-                .modelName(modelName)
-                .temperature(0.3)
-                .build()
-        }
-    }
 
     // ─── FAQ Browser State ──────────────────────────────────
     private val _showFAQBrowser = MutableStateFlow(false)
@@ -204,9 +187,6 @@ class OmniChatbotViewModel(
     // ─── Companion Walkthrough State ──────────────────────────
     private val _activeWalkthrough = MutableStateFlow<WalkthroughScript?>(null)
     val activeWalkthrough: StateFlow<WalkthroughScript?> = _activeWalkthrough.asStateFlow()
-
-    private val _currentStepIndex = MutableStateFlow(0)
-    val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
 
     private val _navigationEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val navigationEvent: SharedFlow<String> = _navigationEvent
@@ -237,7 +217,7 @@ class OmniChatbotViewModel(
         viewModelScope.launch {
             try {
                 crossDeviceManager.networkingManager.responseFlow.collect { response ->
-                    Log.d(TAG, "Desktop response received: ${response.status} - ${response.message}")
+                    Log.d(TAG, "Desktop response received: ${response.status}")
                     onDesktopResponse(response)
                 }
             } catch (e: Exception) {
@@ -296,15 +276,27 @@ class OmniChatbotViewModel(
         viewModelScope.launch {
             val dbMessages = omniChatDao.getMessagesForSession(sessionId)
             _chatSessionId.value = sessionId
-            val mappedMessages = dbMessages.map { entity ->
+            val mappedMessages = dbMessages.mapIndexed { index, entity ->
+                // Correct earlier suggestions when reopening a saved conversation. Preserve
+                // the user's original words and don't rewrite the persisted transcript.
+                val question = dbMessages.getOrNull(index - 1)?.takeIf { it.isUser }?.text
+                val guide = entity.suggestedWalkthroughId?.let { saved ->
+                    if (question != null && !entity.isUser) FeatureMatcher.walkthroughFor(question, saved) else saved
+                }
                 OmniChatMessage(
                     id = entity.messageId,
-                    text = entity.text,
+                    text = if (!entity.isUser && guide == "semantic_automation")
+                        FeatureMatcher.canonicalHelpText(entity.text) else entity.text,
                     isUser = entity.isUser,
                     mode = ResponseMode.valueOf(entity.mode),
                     timestamp = entity.timestamp,
-                    actionWidget = null,
-                    suggestedWalkthroughId = entity.suggestedWalkthroughId
+                    actionWidget = if (!entity.isUser && entity.mode == ResponseMode.CLOUD_AI.name) {
+                        val providerId = entity.actionWidgetJson?.let { json ->
+                            runCatching { org.json.JSONObject(json).getString("providerHelp") }.getOrNull()
+                        }
+                        ProviderSupport.entries.firstOrNull { it.id == providerId }?.let { ActionWidget.ProviderHelp(it) }
+                    } else null,
+                    suggestedWalkthroughId = guide
                 )
             }.reversed() // Reverse to match the UI's newest-first order
             
@@ -319,7 +311,12 @@ class OmniChatbotViewModel(
         }
     }
 
-    fun expand() {
+    internal var startWithAssistantPicker = false
+        private set
+
+    fun expand(chooseAssistant: Boolean = false) {
+        startWithAssistantPicker = chooseAssistant
+        refreshInferenceMode()
         _isExpanded.value = true
         if (_inferenceMode.value == com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM) {
             llmEngine.autoConnectIfNeeded()
@@ -352,31 +349,18 @@ class OmniChatbotViewModel(
 
     fun onFAQSelected(faq: FAQRepository.FAQ) {
         _showFAQBrowser.value = false
-        // Echo user selection
-        addMessage(OmniChatMessage(
-            text = faq.question,
-            isUser = true,
-            mode = ResponseMode.DIRECT
-        ))
-        // Immediate static response from FAQ repository
-        addMessage(OmniChatMessage(
-            text = faq.answer,
-            isUser = false,
-            mode = ResponseMode.FAQ
-        ))
-        recordChatTurn(faq.question, faq.answer)
+        addMessage(OmniChatMessage(text = faq.question, isUser = true))
+        handleQAndA(faq.question, faq)
     }
 
     // ─── LLM Connection Management ──────────────────────────
 
     /**
-     * Connect to an Ollama server by IP address or full URL.
+     * Connect to a verified Agent or a trusted HTTPS server.
      * Called from the in-chat settings panel.
      */
     fun connectToServer(ipOrUrl: String) {
-        val url = if (ipOrUrl.startsWith("http")) ipOrUrl
-                  else "http://$ipOrUrl:11434"
-        llmEngine.setServerUrl(url)
+        llmEngine.setServerUrl(ipOrUrl)
         viewModelScope.launch {
             llmEngine.initialize()
         }
@@ -392,30 +376,33 @@ class OmniChatbotViewModel(
     /**
      * Switch inference mode between on-device SLM and server LLM.
      */
-    fun setInferenceMode(mode: com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode) {
-        inferencePrefsEngine.inferenceMode = mode
+    fun setInferenceMode(mode: InferenceMode) {
+        // Ask for consent only when the user chooses Cloud API.
+        _requestCloudConsent.value = mode == InferenceMode.CLOUD_API && !CloudApiConsentManager.hasConsent(context)
+        if (_requestCloudConsent.value) return
+        inferencePreferences.mode = mode
         _inferenceMode.value = mode
+        if (mode == InferenceMode.SERVER_LLM) llmEngine.autoConnectIfNeeded()
+    }
+
+    fun finishCloudConsent(accepted: Boolean) {
+        _requestCloudConsent.value = false
+        if (!accepted) return
+        CloudApiConsentManager.setConsent(context, true)
+        setInferenceMode(InferenceMode.CLOUD_API)
+    }
+
+    fun refreshInferenceMode() {
+        _inferenceMode.value = inferencePreferences.mode
     }
 
     // ─── Cloud API Configuration (from Omni-Chat) ───────────
 
-    /**
-     * Select a Cloud API provider.
-     */
-    fun setCloudProvider(provider: com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiProvider) {
-        cloudApiEngine.setProvider(provider)
-    }
-
-    /**
-     * Save Cloud API configuration (key, URL, model) and test connection.
-     */
-    fun saveAndConnectCloudApi(apiKey: String, baseUrl: String, modelName: String) {
-        cloudApiEngine.setApiKey(apiKey)
-        cloudApiEngine.setBaseUrl(baseUrl)
-        cloudApiEngine.setModelName(modelName)
-        viewModelScope.launch {
-            cloudApiEngine.initialize()
-        }
+    fun saveAndConnectCloudApi(
+        provider: com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiProvider,
+        apiKey: String, baseUrl: String, modelName: String
+    ) {
+        viewModelScope.launch { cloudApiEngine.saveAndConnect(provider, baseUrl, modelName, apiKey) }
     }
 
     // ─── Main Entry Point ───────────────────────────────────
@@ -437,14 +424,18 @@ class OmniChatbotViewModel(
                 var resolvedPrompt = prompt
                 var forcedIntent: IntentType? = null
                 
-                if (prompt.startsWith("/android ", ignoreCase = true)) {
-                    resolvedPrompt = prompt.substring(9).trim()
-                    forcedIntent = IntentType.DEVICE_AUTOMATION
-                } else if (prompt.startsWith("/desktop ", ignoreCase = true)) {
+                recorderCommand(prompt)?.let { command ->
+                    openRecorder(command)
+                    return@launch
+                }
+                faqRepository.findAnswer(prompt)?.let { faq ->
+                    handleQAndA(prompt, faq)
+                    return@launch
+                }
+                if (prompt.startsWith("/desktop ", ignoreCase = true)) {
                     resolvedPrompt = prompt.substring(9).trim()
                     forcedIntent = IntentType.CROSS_DEVICE
                 }
-
                 val result = intentClassifier.classify(resolvedPrompt)
                 val finalIntent = forcedIntent ?: result.intent
                 
@@ -455,12 +446,10 @@ class OmniChatbotViewModel(
 
                 when (finalResult.intent) {
                     IntentType.DIRECT_KEY_ACTION -> handleKeyAction(finalResult)
-                    IntentType.DIRECT_TOGGLE -> handleToggle(finalResult)
+                    IntentType.DIRECT_TOGGLE, IntentType.DEVICE_AUTOMATION -> openRecorder(finalResult.rawPrompt)
                     IntentType.SCHEDULED_ACTION -> handleScheduledAction(finalResult)
-                    IntentType.DEVICE_AUTOMATION -> handleDeviceAutomation(finalResult)
                     IntentType.CROSS_DEVICE -> handleCrossDevice(finalResult)
-                    IntentType.FAQ -> handleFAQ(finalResult)
-                    IntentType.Q_AND_A -> handleQAndA(finalResult)
+                    IntentType.FAQ, IntentType.Q_AND_A -> handleQAndA(finalResult.rawPrompt)
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -514,26 +503,6 @@ class OmniChatbotViewModel(
                 mode = ResponseMode.SYSTEM
             ))
         }
-    }
-
-    private fun handleToggle(result: IntentResult) {
-        val target = result.entities.toggleTarget ?: "unknown"
-        val desiredState = result.entities.toggleDesiredState
-        val stateStr = when (desiredState) {
-            true -> "on"
-            false -> "off"
-            null -> "toggle"
-        }
-
-        addMessage(OmniChatMessage(
-            text = "🎯 Turning $target $stateStr...",
-            isUser = false,
-            mode = ResponseMode.DIRECT
-        ))
-
-        // Launch semantic automation with the toggle intent pre-parsed
-        // This goes through the SemanticAutomationEngine but with a pre-built goal
-        launchSemanticAutomation(result.rawPrompt)
     }
 
     private fun handleScheduledAction(result: IntentResult) {
@@ -604,7 +573,7 @@ class OmniChatbotViewModel(
 
     fun stopScheduledTask(taskId: String) {
         if (taskId == "semantic_engine") {
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.activeEngine.value?.stop()
+            // Historical messages may still contain a stop widget.
             removeActionWidget(taskId)
             return
         }
@@ -616,124 +585,6 @@ class OmniChatbotViewModel(
             isUser = false,
             mode = ResponseMode.SCHEDULED
         ))
-    }
-
-    private suspend fun handleDeviceAutomation(result: IntentResult) {
-        val mode = _inferenceMode.value
-        val aiReady = when (mode) {
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                llmEngine.connectionStatus.value == ServerConnectionStatus.CONNECTED
-
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API -> {
-                if (cloudApiEngine.connectionStatus.value != CloudApiConnectionStatus.CONNECTED && cloudApiEngine.isConfigured) {
-                    addMessage(OmniChatMessage(
-                        text = "Checking cloud AI connection...",
-                        isUser = false,
-                        mode = ResponseMode.SYSTEM
-                    ))
-                    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                        cloudApiEngine.initialize()
-                    }
-                }
-                cloudApiEngine.connectionStatus.value == CloudApiConnectionStatus.CONNECTED
-            }
-
-            com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM ->
-                true
-        }
-
-        if (!aiReady) {
-            val setupMessage = when (mode) {
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API ->
-                    "Cloud AI is not connected. Open AI settings, verify your API key, endpoint, and model, then try again."
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                    "Ollama is not connected. Start Ollama on your desktop, verify the server URL in settings, then try again."
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM ->
-                    "On-device AI is not ready. Check that the local model is installed and try again."
-            }
-            addMessage(OmniChatMessage(
-                text = setupMessage,
-                isUser = false,
-                mode = ResponseMode.SYSTEM
-            ))
-            return
-        }
-
-        addMessage(OmniChatMessage(
-            text = "🤖 Starting automation agent...",
-            isUser = false,
-            mode = ResponseMode.AGENT,
-            isStreaming = true
-        ))
-
-        launchSemanticAutomation(result.rawPrompt)
-
-        // Observe the service's active engine status to update the chat message
-        viewModelScope.launch {
-            // Wait for the engine to become available (service starts asynchronously)
-            var engine: com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine? = null
-            for (i in 1..20) { // Wait up to 10 seconds
-                engine = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.activeEngine.value
-                if (engine != null) break
-                kotlinx.coroutines.delay(500)
-            }
-            if (engine == null) {
-                updateLastBotMessage(
-                    "⚠️ Automation service didn't start. Check permissions.",
-                    ResponseMode.AGENT
-                )
-                return@launch
-            }
-
-            // Use transformWhile to STOP collecting after a terminal state.
-            // Plain return@collect does NOT cancel StateFlow collection, so the
-            // collector would keep running and see CANCELLED when the service
-            // destroys itself — overwriting the COMPLETED message.
-            engine.status.transformWhile { status ->
-                emit(status)
-                // Continue collecting only while NOT in a terminal state
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.COMPLETED &&
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.FAILED &&
-                status != com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.CANCELLED
-            }.collect { status ->
-                when (status) {
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.COMPLETED -> {
-                        updateLastBotMessage(
-                            "✅ Automation completed successfully.",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.FAILED -> {
-                        val desc = engine.lastActionDescription.value ?: "Unknown error"
-                        updateLastBotMessage(
-                            "❌ Automation failed: $desc",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.CANCELLED -> {
-                        updateLastBotMessage(
-                            "⏹️ Automation cancelled.",
-                            ResponseMode.AGENT,
-                            clearWidget = true
-                        )
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.model.AutomationStatus.EXECUTING_ACTION -> {
-                        val desc = engine.lastActionDescription.value
-                        if (!desc.isNullOrBlank()) {
-                            updateLastBotMessage(
-                                "🤖 $desc",
-                                ResponseMode.AGENT,
-                                actionWidget = ActionWidget.StopButton("semantic_engine"),
-                                streaming = true
-                            )
-                        }
-                    }
-                    else -> { /* Still in progress */ }
-                }
-            }
-        }
     }
 
     private fun handleCrossDevice(result: IntentResult) {
@@ -760,134 +611,90 @@ class OmniChatbotViewModel(
         crossDeviceManager.networkingManager.broadcast(command)
     }
 
-    private fun handleFAQ(result: IntentResult) {
-        // Fallback to Q&A if FAQ intent triggers
-        handleQAndA(result)
-    }
-
-    private fun handleQAndA(result: IntentResult) {
-        faqRepository.findExactQuestionMatch(result.rawPrompt)?.let { faq ->
-            addMessage(OmniChatMessage(
-                text = faq.answer,
-                isUser = false,
-                mode = ResponseMode.FAQ,
-                suggestedWalkthroughId = getWalkthroughFeatureForPrompt(result.rawPrompt)
-            ))
-            recordChatTurn(result.rawPrompt, faq.answer)
-            return
+    private fun handleQAndA(originalQuestion: String, selectedFaq: FAQRepository.FAQ? = null) {
+        val normalized = FeatureMatcher.helpQuestion(originalQuestion)
+        val session = _chatSessionId.value
+        val currentMode = _inferenceMode.value
+        val endpoint = when (currentMode) {
+            InferenceMode.SERVER_LLM -> llmServerUrl.value
+            InferenceMode.CLOUD_API -> cloudBaseUrl
+            InferenceMode.LOCAL_SLM -> ""
         }
-
-        addMessage(OmniChatMessage(
-            text = "💬 Let me think about that...",
-            isUser = false,
-            mode = ResponseMode.CHAT,
-            isStreaming = true
-        ))
+        val model = when (currentMode) {
+            InferenceMode.SERVER_LLM -> llmSelectedModel.value
+            InferenceMode.CLOUD_API -> cloudModelName
+            InferenceMode.LOCAL_SLM -> modelStorageManager.getActiveModelPath().orEmpty()
+        }
+        val support = if (currentMode == InferenceMode.CLOUD_API) {
+            ProviderSupport.forCloud(cloudSelectedProvider.value.id, endpoint)
+        } else null
+        val pending = OmniChatMessage(
+            text = "Checking Autonion help…", isUser = false, mode = ResponseMode.CHAT, isStreaming = true
+        )
+        addMessage(pending)
 
         viewModelScope.launch {
-            if (!faqRepository.isLoaded) {
-                val waitStart = System.currentTimeMillis()
-                while (!faqRepository.isLoaded && System.currentTimeMillis() - waitStart < 1_500) {
-                    delay(100)
-                }
+            if (selectedFaq == null && !faqRepository.isLoaded) {
+                kotlinx.coroutines.withTimeoutOrNull(1500) { _faqList.first { it.isNotEmpty() } }
             }
-
-            faqRepository.findExactQuestionMatch(result.rawPrompt)?.let { faq ->
-                updateLastBotMessage(
-                    faq.answer,
-                    ResponseMode.FAQ,
-                    suggestedWalkthroughId = getWalkthroughFeatureForPrompt(result.rawPrompt)
-                )
-                recordChatTurn(result.rawPrompt, faq.answer)
-                return@launch
+            if (session != _chatSessionId.value) return@launch
+            val faq = selectedFaq ?: faqRepository.findAnswer(normalized)
+            val question = faq?.question ?: normalized
+            // Complete only the original bubble. A starter without a matching tutorial
+            // (e.g. Time of day versus the battery example) should not open another topic.
+            fun finish(text: String, mode: ResponseMode, suggested: String? = null) {
+                if (session != _chatSessionId.value || _messages.value.none { it.id == pending.id }) return
+                val widget = if (mode == ResponseMode.CLOUD_AI && support != null) ActionWidget.ProviderHelp(support) else null
+                val guide = if (faq?.starter != null || faq?.walkthrough != null) faq.walkthrough
+                    else FeatureMatcher.walkthroughFor(question, suggested)
+                updateLastBotMessage(text, mode, actionWidget = widget, replyId = pending.id,
+                    suggestedWalkthroughId = guide)
+                recordChatTurn(originalQuestion, text)
             }
-
-            // Wait for the knowledge store to finish loading (handles the race
-            // condition where the user sends a question before background init
-            // completes — previously this returned "I don't have information").
-            if (!knowledgeStore.isLoaded) {
-                Log.d(TAG, "Q&A: Knowledge store still loading, waiting...")
-                val waitStart = System.currentTimeMillis()
-                while (!knowledgeStore.isLoaded && System.currentTimeMillis() - waitStart < 10_000) {
-                    delay(200)
+            // An exact FAQ is already a trusted source. No need to wait for the document index.
+            val references = if (faq != null) {
+                listOf(faq.answer)
+            } else {
+                if (!knowledgeStore.isLoaded) {
+                    kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                        while (!knowledgeStore.isLoaded) delay(100)
+                    }
                 }
                 if (!knowledgeStore.isLoaded) {
-                    Log.w(TAG, "Q&A: Knowledge store didn't load within 10s")
-                    updateLastBotMessage(
-                        "⏳ Knowledge base is still loading. Please try again in a moment.",
-                        ResponseMode.KNOWLEDGE
-                    )
+                    finish("Autonion help is still loading. Please try again.", ResponseMode.SYSTEM)
                     return@launch
                 }
-                Log.d(TAG, "Q&A: Knowledge store ready after ${System.currentTimeMillis() - waitStart}ms")
+                if (session != _chatSessionId.value) return@launch
+                knowledgeStore.search(buildKnowledgeSearchQuery(question), topK = 3).map { it.text }
             }
-
-            // Retrieve top 3 relevant chunks. For short follow-ups like
-            // "what modes does it support?", include recent chat as search context.
-            val chunks = knowledgeStore.search(buildKnowledgeSearchQuery(result.rawPrompt), topK = 3)
-
-            // Case A: No knowledge chunks found at all
-            if (chunks.isEmpty()) {
-                val fallback = "I don't have information about that in my knowledge base. " +
-                    "Try asking about app features, automation, or troubleshooting!"
-                updateLastBotMessage(fallback, ResponseMode.KNOWLEDGE)
-                recordChatTurn(result.rawPrompt, fallback)
+            if (references.isEmpty()) {
+                finish("I couldn't find that in Autonion help. Try asking about a feature or an automation.", ResponseMode.KNOWLEDGE)
+                return@launch
+            }
+            fun showReference(reason: String) {
+                val excerpt = faq?.answer ?: cleanKnowledgeChunk(references.first().take(1000))
+                finish("$excerpt\n\n$reason", if (faq != null) ResponseMode.FAQ else ResponseMode.KNOWLEDGE)
+            }
+            val available = currentMode == _inferenceMode.value && when (currentMode) {
+                InferenceMode.CLOUD_API -> CloudApiConsentManager.hasConsent(context) && cloudApiEngine.isConfigured
+                InferenceMode.SERVER_LLM -> llmConnectionStatus.value == ServerConnectionStatus.CONNECTED &&
+                    model in llmAvailableModels.value && endpoint == llmServerUrl.value && model == llmSelectedModel.value
+                InferenceMode.LOCAL_SLM -> model.isNotBlank() && model == modelStorageManager.getActiveModelPath()
+            }
+            if (!available) {
+                showReference("The selected assistant is unavailable. Showing saved help.")
                 return@launch
             }
 
-            // Case B: Chunks found but no LLM available — check based on active inference mode
-            val currentMode = _inferenceMode.value
-            val isLlmAvailable = when (currentMode) {
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API ->
-                    cloudApiEngine.connectionStatus.value == CloudApiConnectionStatus.CONNECTED || cloudApiEngine.isConfigured
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM ->
-                    llmEngine.connectionStatus.value == ServerConnectionStatus.CONNECTED
-                com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM -> {
-                    val activePath = modelStorageManager.getActiveModelPath()
-                    !activePath.isNullOrBlank() && java.io.File(activePath).exists()
-                }
-            }
-            if (!isLlmAvailable) {
-                val cleanText = cleanKnowledgeChunk(chunks.first().text.take(1000), maxLength = 600)
-                val fallback = when (currentMode) {
-                    com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API -> buildString {
-                        append(cleanText)
-                        append("\n\n💡 For smarter answers, configure Cloud API:\n")
-                        append("• Tap ⚙️ above and select a provider\n")
-                        append("• Enter your API key and save")
-                    }
-                    com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM -> buildString {
-                        append(cleanText)
-                        append("\n\n💡 For smarter answers, import an on-device SLM model:\n")
-                        append("• Tap ⚙️ above → Settings → AI Model Manager\n")
-                        append("• Import a .gguf or .bin model")
-                    }
-                    else -> buildString {
-                        append(cleanText)
-                        append("\n\n💡 For smarter answers, connect to Ollama:\n")
-                        append("• Run \"ollama serve\" on your PC\n")
-                        append("• Tap ⚙️ above and enter your PC's IP address")
-                    }
-                }
-                updateLastBotMessage(fallback, ResponseMode.KNOWLEDGE)
-                recordChatTurn(result.rawPrompt, fallback)
-                return@launch
-            }
-
-            // Combine up to 3 chunks, truncating total to ~2500 chars for context window
-            val contextText = buildString {
-                for ((i, chunk) in chunks.withIndex()) {
-                    if (this.length > 2500) break
-                    if (i > 0) append("\n---\n")
-                    append(chunk.text.take(900))
-                }
-            }
+            val contextText = if (faq != null) "Autonion FAQ: ${faq.question}\n${faq.answer}".take(2500)
+                else references.joinToString("\n---\n") { it.take(900) }.take(2500)
 
             // ── Stable system prompt — identity + rules only, NEVER changes ──
             val baseSystemPrompt = buildString {
                 append("/no_think\n")
                 append("You are Autonion, an AI assistant built into an Android automation app.\n\n")
                 append("STRICT RULES:\n")
+                append(AssistantSafety.instructions)
                 append("1. Answer using the reference knowledge provided for the current question. Use prior chat only to resolve follow-up references like \"it\", \"that\", or \"same\".\n")
                 append("2. Do NOT add factual details that are not supported by the reference knowledge or already-stated chat context.\n")
                 append("3. If the reference knowledge and already-stated chat context do NOT contain information to answer the question, say exactly: \"I don't have specific information about that in my knowledge base.\"\n")
@@ -897,7 +704,7 @@ class OmniChatbotViewModel(
                 append("7. If your answer is primarily about one of these features, append the tag on a new line at the very end of your response: [WALKTHROUGH:feature_id]\n")
                 append("   Available features: flow_builder, gesture_recording, semantic_automation, cross_device, visual_trigger, screen_ml, system_context, debugger\n")
                 append("   IMPORTANT: Do NOT append a WALKTHROUGH tag for browser extension, extension installation, or extension setup topics. Those have no walkthrough.\n")
-                append("8. IMPORTANT: There are TWO different extensions. The 'Autonion Extension' is for Desktop PC browsers. The 'Autonion Android Extension' is for Mobile phone browsers. If the user asks about an 'extension' without specifying PC or Mobile, explicitly mention both, explain the difference, and you MUST provide the exact github.com download URLs for BOTH extensions exactly as they appear in the knowledge below.\n")
+                append("8. Do not generate URLs. For extension downloads, distinguish the desktop and Android extensions and direct users to the relevant entry in the FAQ Library.\n")
             }
 
             // ── Per-query knowledge — scoped to current question only ──
@@ -909,7 +716,7 @@ class OmniChatbotViewModel(
             }
 
             var rawAnswer: String? = null
-            var generationError: String? = null
+            var cloudFailure: String? = null
             try {
                 if (currentMode == com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM) {
                     withContext(Dispatchers.IO) {
@@ -918,6 +725,7 @@ class OmniChatbotViewModel(
                             val recentConversation = buildRecentConversationContext()
                             val slmPrompt = buildString {
                                 append("You are Autonion, an AI assistant for Android automation.\n")
+                                append(AssistantSafety.instructions)
                                 append("Answer concisely using ONLY the reference knowledge for factual details.\n")
                                 append("Use recent conversation only to resolve follow-up references like \"it\", \"that\", or \"same\".\n")
                                 append("If the reference knowledge does not answer the current question, say exactly: \"I don't have specific information about that in my knowledge base.\"\n\n")
@@ -929,7 +737,7 @@ class OmniChatbotViewModel(
                                 append("Reference knowledge for the current question:\n")
                                 append(contextText.take(1500))
                                 append("\n\nCurrent question: ")
-                                append(result.rawPrompt)
+                                append(question)
                                 append("\nAnswer:")
                             }
                             val response = slm.generateChatResponse(slmPrompt)
@@ -947,44 +755,38 @@ class OmniChatbotViewModel(
                         }
                     }
                 } else {
-                    // ── Common Langchain4j Path for both Local Server and Cloud API ──
-                    withContext(Dispatchers.IO) {
-                        val model = getLangchainModel()
-                        if (model != null) {
-                            val userMsg = UserMessage(buildRagUserPrompt(result.rawPrompt, knowledgeContext))
-
-                            val allMessages = mutableListOf<dev.langchain4j.data.message.ChatMessage>()
-                            // Keep exactly one system message. Put per-question RAG
-                            // context in the current user turn so chat templates don't
-                            // drop it and old history can't outrank it.
-                            allMessages.add(SystemMessage(baseSystemPrompt))
-                            allMessages.addAll(chatMemory.messages())
-                            allMessages.add(userMsg)
-
-                            val response = model.generate(allMessages)
-                            var content = response.content().text().trim()
-
-                            if (content.contains("</think>")) {
-                                content = content.substringAfter("</think>").trim()
-                            } else if (content.startsWith("<think>")) {
-                                content = ""
-                            }
-
-                            if (content.isNotBlank()) {
-                                rawAnswer = content
-                            }
+                    // Share transport and redirect protection with the recorder and connection test.
+                    val messages = mutableListOf(mapOf("role" to "system", "content" to baseSystemPrompt))
+                    for (turn in chatMemory.messages()) {
+                        when (turn) {
+                            is UserMessage -> messages.add(mapOf("role" to "user", "content" to turn.singleText()))
+                            is AiMessage -> messages.add(mapOf("role" to "assistant", "content" to turn.text()))
+                        }
+                    }
+                    messages.add(mapOf("role" to "user", "content" to buildRagUserPrompt(question, knowledgeContext)))
+                    val generated = if (currentMode == InferenceMode.CLOUD_API) {
+                        cloudApiEngine.chatForQAWithHistory(messages, endpoint, model) { issue ->
+                            cloudFailure = issue.description()
+                        }
+                    } else llmEngine.chatWithHistory(messages.map {
+                        OllamaChatMessage(it.getValue("role"), it.getValue("content"))
+                    }, endpoint, model)
+                    rawAnswer = generated?.let { answer ->
+                        when {
+                            "</think>" in answer -> answer.substringAfter("</think>").trim()
+                            answer.trimStart().startsWith("<think>") -> null
+                            else -> answer.trim()
                         }
                     }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                generationError = e.message
-                Log.e(TAG, "Q&A generation failed (${_inferenceMode.value})", e)
+                Log.e(TAG, "Q&A generation failed (${e.javaClass.simpleName})")
             }
 
             // Parse [WALKTHROUGH:feature_id] tag from the LLM response.
-            val walkthroughTagRegex = Regex("""\[WALKTHROUGH:(\w+)]""")
-            val bareTagRegex = Regex("""\[(flow_builder|gesture_recording|semantic_automation|cross_device|visual_trigger|screen_ml|system_context|debugger)]""")
+            val walkthroughTagRegex = Regex("""(?i)\[WALKTHROUGH:\s*(\w+)]""")
+            val bareTagRegex = Regex("""(?i)\[(flow_builder|gesture_recording|semantic_automation|cross_device|visual_trigger|screen_ml|system_context|debugger)]""")
             val tagMatch = rawAnswer?.let { walkthroughTagRegex.find(it) }
             val bareTagMatch = rawAnswer?.let { bareTagRegex.find(it) }
             val llmSuggestedFeature = tagMatch?.groupValues?.get(1)
@@ -995,28 +797,24 @@ class OmniChatbotViewModel(
                 ?.let { walkthroughTagRegex.replace(it, "") }
                 ?.let { bareTagRegex.replace(it, "") }
                 ?.trim()
+                ?.let { if (FeatureMatcher.matchFeature(question) == "semantic_automation")
+                    FeatureMatcher.canonicalHelpText(it) else it }
 
-            // Priority: prompt-based match → LLM tag → null
-            val walkthroughFeature = getWalkthroughFeatureForPrompt(result.rawPrompt, llmSuggestedFeature)
-
-            if (!answer.isNullOrBlank()) {
-                updateLastBotMessage(answer, ResponseMode.KNOWLEDGE, suggestedWalkthroughId = walkthroughFeature)
-                recordChatTurn(result.rawPrompt, answer)
-            } else {
-                // LLM failed — show clean chunk fallback
-                val fallback = cleanKnowledgeChunk(chunks.first().text.take(1000), maxLength = 600)
-                val fallbackNote = when (currentMode) {
-                    com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.LOCAL_SLM ->
-                        "$fallback\n\n💡 ${generationError ?: slmLoadState.value.error ?: "On-device SLM returned an empty answer."} Showing knowledge base excerpt."
-                    else ->
-                        "$fallback\n\n💡 LLM didn't respond. Showing knowledge base excerpt."
+            if (faq != null && answer != null && FeatureMatcher.isMissingAnswer(answer)) {
+                // A nonempty "no information" response is not a successful answer.
+                // The matching FAQ is authoritative and requires no second request.
+                finish(faq.answer, ResponseMode.FAQ)
+            } else if (!answer.isNullOrBlank() && AssistantSafety.canDisplay(answer)) {
+                val mode = when (currentMode) {
+                    InferenceMode.LOCAL_SLM -> ResponseMode.ON_DEVICE_AI
+                    InferenceMode.SERVER_LLM -> ResponseMode.OLLAMA_AI
+                    InferenceMode.CLOUD_API -> ResponseMode.CLOUD_AI
                 }
-                updateLastBotMessage(
-                    fallbackNote,
-                    ResponseMode.KNOWLEDGE,
-                    suggestedWalkthroughId = walkthroughFeature
-                )
-                recordChatTurn(result.rawPrompt, fallbackNote)
+                finish(answer, mode, llmSuggestedFeature)
+            } else if (!answer.isNullOrBlank()) {
+                showReference("The assistant’s reply failed the safety check. Showing saved help.")
+            } else {
+                showReference((cloudFailure ?: "The assistant didn’t return an answer.") + " Showing saved help.")
             }
         }
     }
@@ -1115,17 +913,6 @@ class OmniChatbotViewModel(
                 }
             }
             .joinToString("\n")
-    }
-
-    private fun getWalkthroughFeatureForPrompt(
-        prompt: String,
-        llmSuggestedFeature: String? = null
-    ): String? {
-        return if (FeatureMatcher.isExcludedFromWalkthrough(prompt)) {
-            null
-        } else {
-            FeatureMatcher.matchFeature(prompt) ?: llmSuggestedFeature
-        }
     }
 
     private fun recordChatTurn(userText: String, assistantText: String) {
@@ -1264,7 +1051,7 @@ class OmniChatbotViewModel(
         }
     }
 
-    private fun launchSemanticAutomation(command: String) {
+    private fun openRecorder(command: String) {
         try {
             val intent = Intent(
                 context,
@@ -1274,6 +1061,8 @@ class OmniChatbotViewModel(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            addMessage(OmniChatMessage(text = "Opened Flow Builder. Choose the app and confirm each tap to record it.",
+                isUser = false, mode = ResponseMode.SYSTEM))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Failed to launch semantic automation", e)
@@ -1373,7 +1162,9 @@ class OmniChatbotViewModel(
                 isUser = message.isUser,
                 mode = message.mode.name,
                 timestamp = message.timestamp,
-                actionWidgetJson = null,
+                actionWidgetJson = (message.actionWidget as? ActionWidget.ProviderHelp)?.let {
+                    org.json.JSONObject().put("providerHelp", it.provider.id).toString()
+                },
                 suggestedWalkthroughId = message.suggestedWalkthroughId
             )
             omniChatDao.insertMessage(messageEntity)
@@ -1395,11 +1186,13 @@ class OmniChatbotViewModel(
         streaming: Boolean = false,
         actionWidget: ActionWidget? = null,
         clearWidget: Boolean = false,
-        suggestedWalkthroughId: String? = null
+        suggestedWalkthroughId: String? = null,
+        replyId: String? = null
     ) {
         val cleanedText = stripMarkdown(text)
         val current = _messages.value.toMutableList()
-        val lastBotIdx = current.indexOfFirst { !it.isUser }
+        val lastBotIdx = current.indexOfFirst { !it.isUser && (replyId == null || it.id == replyId) }
+        if (replyId != null && lastBotIdx < 0) return
         if (lastBotIdx >= 0) {
             current[lastBotIdx] = current[lastBotIdx].copy(
                 text = cleanedText,
@@ -1474,8 +1267,14 @@ class OmniChatbotViewModel(
             return
         }
 
+        if (script.featureId == "semantic_automation" && !AssistedRecording.supported) {
+            addMessage(OmniChatMessage(
+                text = "Record with assistance needs Android 11 or later. You can still build a flow manually.",
+                isUser = false, mode = ResponseMode.SYSTEM
+            ))
+            return
+        }
         _activeWalkthrough.value = script
-        _currentStepIndex.value = 0
         _walkthroughFromOmniChat = fromOmniChat
         collapse() // Hide the chat sheet
 
@@ -1483,59 +1282,17 @@ class OmniChatbotViewModel(
         // not when triggered from a feature's own info button.
         if (fromOmniChat) {
             addMessage(OmniChatMessage(
-                text = "\uD83E\uDDED Starting guided walkthrough: ${script.featureName}\n${script.description}",
+                text = "${script.featureName}\n${script.example.title}",
                 isUser = false,
                 mode = ResponseMode.COMPANION
             ))
         }
 
-        // Navigate to the first step's route — but only if we're not already there.
-        // Without this check, pressing the walkthrough icon from inside the feature
-        // re-pushes the same route, causing an abrupt slide-in animation.
-        val firstStep = script.steps.firstOrNull()
-        firstStep?.targetRoute?.let { route ->
-            val current = _currentRoute.value
-            if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                _navigationEvent.tryEmit(route)
-            }
-        }
-
-        Log.d(TAG, "Walkthrough started: ${script.featureId} (${script.steps.size} steps)")
-    }
-
-    /** Advance to the next walkthrough step. */
-    fun nextWalkthroughStep() {
-        val script = _activeWalkthrough.value ?: return
-        val nextIndex = _currentStepIndex.value + 1
-        if (nextIndex >= script.steps.size) {
-            // Reached the end
-            dismissWalkthrough()
-            return
-        }
-        _currentStepIndex.value = nextIndex
-
-        // Navigate if the step has a target route and we're not already there
-        script.steps[nextIndex].targetRoute?.let { route ->
-            val current = _currentRoute.value
-            if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                _navigationEvent.tryEmit(route)
-            }
-        }
-    }
-
-    /** Go back to the previous walkthrough step. */
-    fun previousWalkthroughStep() {
-        val currentIndex = _currentStepIndex.value
-        if (currentIndex > 0) {
-            _currentStepIndex.value = currentIndex - 1
-
-            val script = _activeWalkthrough.value ?: return
-            script.steps[currentIndex - 1].targetRoute?.let { route ->
-                val current = _currentRoute.value
-                if (current == null || !current.contains(route.substringAfterLast("/"))) {
-                    _navigationEvent.tryEmit(route)
-                }
-            }
+        // Opening a guide can bring its feature into view. Reading the example never
+        // navigates the underlying screen or executes an action on the user's behalf.
+        val current = _currentRoute.value
+        if (current == null || !current.contains(script.route.substringAfterLast("/"))) {
+            _navigationEvent.tryEmit(script.route)
         }
     }
 
@@ -1544,12 +1301,11 @@ class OmniChatbotViewModel(
         val wasActive = _activeWalkthrough.value != null
         val wasFromOmniChat = _walkthroughFromOmniChat
         _activeWalkthrough.value = null
-        _currentStepIndex.value = 0
         _walkthroughFromOmniChat = false
 
         if (wasActive && wasFromOmniChat) {
             addMessage(OmniChatMessage(
-                text = "Walkthrough complete! Feel free to ask me anything else. \uD83D\uDE0A",
+                text = "Walkthrough closed. What else would you like to know?",
                 isUser = false,
                 mode = ResponseMode.COMPANION
             ))

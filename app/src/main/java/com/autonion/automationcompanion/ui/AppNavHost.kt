@@ -1,35 +1,29 @@
 package com.autonion.automationcompanion.ui
 
-import android.app.Activity
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.PlaceholderScreen
 import com.autonion.automationcompanion.features.automation_debugger.DebuggerViewModel
 import com.autonion.automationcompanion.features.automation_debugger.ui.DebuggerScreen
@@ -39,18 +33,19 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.Gest
 import com.autonion.automationcompanion.features.nlu.IntentClassifier
 import com.autonion.automationcompanion.features.omni_chatbot.OmniChatbotViewModel
 import com.autonion.automationcompanion.features.omni_chatbot.ui.OmniChatbotScaffold
-import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
-import com.autonion.automationcompanion.features.semantic_automation.ui.ModelManagerScreen
+import com.autonion.automationcompanion.features.semantic_automation.ui.ModelManagerRoute
 import com.autonion.automationcompanion.features.system_context_automation.SystemContextMainScreen
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.core.age_signals.AgeSignalsRepository
+import com.autonion.automationcompanion.features.settings.VerificationNotice
+import com.autonion.automationcompanion.features.settings.BackupPage
 import com.autonion.automationcompanion.ui.onboarding.OnboardingScreen
 import com.autonion.automationcompanion.ui.components.ParentalBlockScreen
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val ROUTE_HOME = "home"
+internal const val ROUTE_HOME = "home"
 private const val ROUTE_ONBOARDING = "onboarding"
 
 private const val NAV_ANIM_DURATION = 300
@@ -73,6 +68,9 @@ object AutomationRoutes {
     const val FLOW_BUILDER = "feature/flow_builder"
     const val SEMANTIC_AUTOMATION = "feature/semantic_automation"
     const val MODEL_MANAGER = "feature/model_manager"
+    const val SETTINGS = "settings"
+    const val BACKUP_RESTORE = "settings/backup_restore"
+    const val RESTORE = "$BACKUP_RESTORE?restore=true"
     const val WHATS_NEW = "settings/whats_new"
 }
 
@@ -80,20 +78,26 @@ object AutomationRoutes {
 fun AppNavHost() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-    val view = LocalView.current
-    val activity = view.context as? Activity
-    val isDark = isSystemInDarkTheme()
     val context = LocalContext.current
-
-    // enableEdgeToEdge() in MainActivity makes system bars transparent;
-    // only control status-bar icon contrast here per route.
-    SideEffect {
-        activity?.let { act ->
-            val window = act.window
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isDark
+    val startDest = remember(context) {
+        if (OnboardingPreferences.getInstance(context).hasCompletedOnboarding) ROUTE_HOME else ROUTE_ONBOARDING
+    }
+    val currentRoute = navBackStackEntry?.destination?.route ?: startDest
+    AppTheme {
+        val ageRepo = remember(context) { AgeSignalsRepository.getInstance(context) }
+        val ageState by ageRepo.ageSignalState.collectAsState()
+        if (ageState.restricted) {
+            ParentalBlockScreen(ageState, ageRepo)
+        } else {
+            AppNavigationContent(navController, currentRoute, startDest)
+            VerificationNotice(ageState)
         }
     }
+}
+
+@Composable
+private fun AppNavigationContent(navController: NavHostController, currentRoute: String, startDest: String) {
+    val context = LocalContext.current
 
     // Shared ViewModel for Debugger screens
     val debuggerViewModel: DebuggerViewModel = viewModel()
@@ -103,9 +107,10 @@ fun AppNavHost() {
     val crossDeviceManager = remember {
         com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.getInstance(context)
     }
-    val omniViewModel = remember {
+    // Keep the active walkthrough and its step when the window rotates or folds.
+    val omniViewModel = viewModel {
         OmniChatbotViewModel(
-            context = context,
+            context = context.applicationContext,
             intentClassifier = intentClassifier,
             crossDeviceManager = crossDeviceManager
         )
@@ -123,6 +128,7 @@ fun AppNavHost() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                omniViewModel.refreshInferenceMode()
                 clipboardScope.launch {
                     delay(200)
                     crossDeviceManager.syncClipboard(context)
@@ -131,19 +137,6 @@ fun AppNavHost() {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Determine start destination based on onboarding state
-    val onboardingPrefs = remember { OnboardingPreferences.getInstance(context) }
-    val startDest = if (onboardingPrefs.hasCompletedOnboarding) ROUTE_HOME else ROUTE_ONBOARDING
-
-    // ── Age Signals: check for parental block (Texas SB 2420) ──
-    val ageRepo = remember { AgeSignalsRepository.getInstance(context) }
-    val ageState by ageRepo.ageSignalState.collectAsState()
-
-    if (ageRepo.isParentallyBlocked()) {
-        ParentalBlockScreen()
-        return
     }
 
     // ── Wrap everything in OmniChatbot scaffold ──
@@ -193,11 +186,9 @@ fun AppNavHost() {
 
             composable(ROUTE_HOME) {
                 HomeScreen(
+                    onChat = { omniViewModel.expand() },
                     onOpen = { route -> navController.navigate(route) },
-                    onConnectAI = {
-                        omniViewModel.expand()
-                        omniViewModel.openSettingsWithMode(com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.CLOUD_API)
-                    }
+                    onConnectAI = { omniViewModel.expand(chooseAssistant = true) }
                 )
             }
 
@@ -322,58 +313,16 @@ fun AppNavHost() {
         }
 
         composable(AutomationRoutes.SEMANTIC_AUTOMATION) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationScreen(
-                onBack = { navController.popBackStack() },
-                onOpenModelManager = { navController.navigate(AutomationRoutes.MODEL_MANAGER) },
-                onStart = { command ->
-                    // Launch the permission-handling Activity with the command
-                    val intent = android.content.Intent(
-                        context,
-                        com.autonion.automationcompanion.features.semantic_automation.ui.SemanticAutomationActivity::class.java
-                    ).apply {
-                        putExtra("command", command)
-                    }
-                    context.startActivity(intent)
-                },
-                onStop = {
-                    val stopIntent = android.content.Intent(
-                        context,
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService::class.java
-                    ).apply {
-                        action = com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationService.ACTION_STOP
-                    }
-                    context.startService(stopIntent)
-                }
-            )
+            com.autonion.automationcompanion.features.flow_automation.recorder.GuidedFlowEditor("") {
+                navController.popBackStack()
+            }
         }
 
         composable(AutomationRoutes.MODEL_MANAGER) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val localServerEngine = remember { com.autonion.automationcompanion.features.semantic_automation.ml.LocalServerLLMEngine.getInstance(context) }
-            val inferencePrefs = remember { context.getSharedPreferences("inference_prefs", android.content.Context.MODE_PRIVATE) }
-            var inferenceMode by remember {
-                mutableStateOf(
-                    try {
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.valueOf(
-                            inferencePrefs.getString("mode", com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM.name)!!
-                        )
-                    } catch (_: Exception) {
-                        com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode.SERVER_LLM
-                    }
-                )
+            ModelManagerRoute {
+                omniViewModel.refreshInferenceMode()
+                navController.popBackStack()
             }
-
-            ModelManagerScreen(
-                storageManager = ModelStorageManager(context),
-                localServerEngine = localServerEngine,
-                inferenceMode = inferenceMode,
-                onInferenceModeChanged = { newMode ->
-                    inferenceMode = newMode
-                    inferencePrefs.edit().putString("mode", newMode.name).apply()
-                },
-                onNavigateBack = { navController.popBackStack() }
-            )
         }
 
         composable(AutomationRoutes.FLOW_BUILDER) {
@@ -382,15 +331,24 @@ fun AppNavHost() {
             )
         }
 
+        composable(AutomationRoutes.SETTINGS) {
+            SettingsScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) })
+        }
+
         composable("settings/exclusion") {
             com.autonion.automationcompanion.features.settings.ExclusionListScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
-        composable("settings/backup_restore") {
-            com.autonion.automationcompanion.features.settings.BackupRestoreScreen(
-                onBack = { navController.popBackStack() }
+        composable(
+            "${AutomationRoutes.BACKUP_RESTORE}?restore={restore}",
+            arguments = listOf(navArgument("restore") { type = NavType.BoolType; defaultValue = false })
+        ) { entry ->
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpen = { navController.navigate(it) },
+                initialBackupPage = if (entry.arguments?.getBoolean("restore") == true) BackupPage.Restore else BackupPage.Export
             )
         }
 

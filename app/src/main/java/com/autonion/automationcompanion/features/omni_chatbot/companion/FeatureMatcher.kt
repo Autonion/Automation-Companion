@@ -8,13 +8,62 @@ package com.autonion.automationcompanion.features.omni_chatbot.companion
  * companion can start the corresponding walkthrough.
  */
 object FeatureMatcher {
+    // The help index, generated answer and walkthrough must agree on the product name.
+    // Keep these aliases specific. "Recording" by itself is ambiguous.
+    private val assistedRecording = Regex(
+        """(?i)\b(?:(?:assistant|assistance|assisted|ai[- ]assisted|trace)[\s-]+record(?:ing|er)|record(?:ing)?\s+with\s+(?:the\s+)?(?:assistant|assistance))\b"""
+    )
+
+    fun canonicalHelpText(text: String) = assistedRecording.replace(text, "Record with assistance")
+
+    private val helpPrefix = Regex(
+        """^(?:please )?(?:(?:can|could|would) you )?(?:(?:show|tell|help) me |explain )?(?:how (?:do i |can i |to )|where (?:do|can) i )?"""
+    )
+    private val wifi = Regex("""\bwi[\s-]?fi\b""")
+    private val separators = Regex("""[^\p{L}\p{N}]+""")
+
+    // Remove conversational framing only for full FAQ alias matches. Keep any qualifiers
+    // (e.g. "without a model") so a general how-to cannot swallow a specific question.
+    internal fun helpKey(text: String): String {
+        val words = canonicalHelpText(text).lowercase().replace(separators, " ").trim()
+        // "Record with Trace" is also the visible button. Preserve it in instructions.
+        return words.replace(wifi, "wifi").replace("record with trace", "record with assistance")
+            .replaceFirst(helpPrefix, "").removeSuffix(" please")
+    }
+
+    private val basicAssistanceQuestion = Regex(
+        """(?i)(?:how (?:do i|can i|to) (?:use|start)|how does) (?:the )?record with assistance(?: work)?[.?!]*"""
+    )
+
+    fun helpQuestion(text: String): String {
+        val question = canonicalHelpText(text)
+        return if (basicAssistanceQuestion.matches(question.trim())) "How do I use Record with assistance?" else question
+    }
+
+    private val noAnswer = Regex(
+        """^(?:sorry |i m sorry |unfortunately )?(?:(?:i |we )(?:don t|do not) have (?:any )?(?:specific )?information\b|(?:i |we )(?:can t|cannot|couldn t|could not) find\b|(?:there is |there s )?no (?:specific |relevant )?(?:information|answer|results?)\b)"""
+    )
+
+    internal fun isMissingAnswer(answer: String): Boolean {
+        val words = answer.lowercase().replace(separators, " ").trim()
+        return noAnswer.containsMatchIn(words) ||
+            "i don t have specific information about that in my knowledge base" in words
+    }
+
+    fun walkthroughFor(question: String, modelSuggestion: String?): String? {
+        if (isExcludedFromWalkthrough(question)) return null
+        return matchFeature(question) ?: modelSuggestion?.let { WalkthroughRegistry.getScript(it.lowercase())?.featureId }
+    }
 
     /**
      * Keywords/phrases mapped to feature IDs.
-     * Order doesn't matter; the first feature whose keyword set
-     * contains a match wins.
+     * The first match wins. Match specific recording requests before the broader Flow Builder name.
      */
     private val featureKeywords: Map<String, List<String>> = mapOf(
+        "semantic_automation" to listOf(
+            "semantic", "semantic automation", "semantic ai",
+            "smart automation", "ai automation", "record with assistance", "record with trace", "assisted recording", "show me on screen", "trace orb"
+        ),
         "flow_builder" to listOf(
             "flow builder", "flow automation", "create flow", "node editor",
             "flow editor", "automation flow", "build a flow", "build flow"
@@ -23,13 +72,9 @@ object FeatureMatcher {
             "gesture", "gesture recording", "record gesture", "gesture playback",
             "gesture replay", "tap recording", "swipe recording", "record actions"
         ),
-        "semantic_automation" to listOf(
-            "semantic", "semantic automation", "semantic ai",
-            "smart automation", "ai automation"
-        ),
         "cross_device" to listOf(
             "cross device", "cross-device", "desktop agent", "desktop automation",
-            "remote control", "control my desktop", "send to desktop",
+            "hardware remote", "remote control", "control my desktop", "send to desktop",
             "connect desktop", "autonion desktop", "cross device sync",
             "cross device automation"
         ),
@@ -39,7 +84,7 @@ object FeatureMatcher {
             "image-based trigger", "image checker"
         ),
         "screen_ml" to listOf(
-            "screen ml", "screen context ai", "screen context",
+            "ui recognition", "screen ml", "screen context ai", "screen context",
             "screen understanding", "screenml", "screen context al"
         ),
         "system_context" to listOf(
@@ -85,7 +130,7 @@ object FeatureMatcher {
      *         or null if the query doesn't map to any known feature.
      */
     fun matchFeature(query: String): String? {
-        val lower = query.lowercase().trim()
+        val lower = canonicalHelpText(query).lowercase().trim()
 
         // Exclude topics that have no walkthrough — prevents LLM fallback from
         // hallucinating an unrelated walkthrough tag for these subjects.

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager
+import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine
 import com.autonion.automationcompanion.features.semantic_automation.ml.LocalServerLLMEngine
 import com.autonion.automationcompanion.features.semantic_automation.ml.ModelFormat
@@ -146,27 +147,13 @@ fun ModelManagerScreen(
     val availableModels by localServerEngine.availableModels.collectAsState()
     val serverUrl by localServerEngine.serverUrl.collectAsState()
     val selectedModel by localServerEngine.selectedModelName.collectAsState()
-    var manualIpInput by remember { mutableStateOf(serverUrl.ifBlank { "" }) }
+    var manualIpInput by remember(serverUrl) { mutableStateOf(OllamaEndpoint.manualInput(serverUrl)) }
     var showModelDropdown by remember { mutableStateOf(false) }
 
     // Cross-device auto-discovery status
     val crossDeviceManager = remember { CrossDeviceAutomationManager.getInstance(context) }
     val isCrossDeviceEnabled = remember { crossDeviceManager.isFeatureEnabled() }
     
-    // Auto-fill IP from cross-device discovery if connected (only for Server LLM mode)
-    val connectedDevices by crossDeviceManager.deviceRepository.getAllDevices().collectAsState(initial = emptyList())
-    LaunchedEffect(connectedDevices, inferenceMode) {
-        if (inferenceMode != SemanticAutomationEngine.InferenceMode.SERVER_LLM) return@LaunchedEffect
-        val onlineDevice = connectedDevices.firstOrNull { it.isConnected }
-        if (onlineDevice != null && manualIpInput.isBlank() && serverUrl.isBlank()) {
-            val ip = onlineDevice.ipAddress
-            manualIpInput = ip
-            val newUrl = "http://$ip:11434"
-            localServerEngine.setServerUrl(newUrl)
-            localServerEngine.initialize()
-        }
-    }
-
     // Hardware info
     val actManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val memInfo = ActivityManager.MemoryInfo()
@@ -175,40 +162,19 @@ fun ModelManagerScreen(
 
     // Cloud API state
     val cloudApiEngine = remember { CloudApiLLMEngine.getInstance(context) }
-    val cloudConnectionStatus by cloudApiEngine.connectionStatus.collectAsState()
+    val savedCloudStatus by cloudApiEngine.connectionStatus.collectAsState()
     val cloudErrorMessage by cloudApiEngine.errorMessage.collectAsState()
-    val selectedCloudProvider by cloudApiEngine.selectedProvider.collectAsState()
+    var selectedCloudProvider by remember { mutableStateOf(cloudApiEngine.selectedProvider.value) }
     var apiKeyInput by remember { mutableStateOf(cloudApiEngine.apiKey) }
     var modelNameInput by remember { mutableStateOf(cloudApiEngine.modelName) }
     var customBaseUrlInput by remember { mutableStateOf(cloudApiEngine.baseUrl) }
+    val cloudConnectionStatus = if (savedCloudStatus != CloudApiConnectionStatus.CONNECTING &&
+        (customBaseUrlInput != cloudApiEngine.baseUrl || modelNameInput != cloudApiEngine.modelName ||
+            apiKeyInput != cloudApiEngine.apiKey || selectedCloudProvider != cloudApiEngine.selectedProvider.value)
+    ) CloudApiConnectionStatus.DISCONNECTED else savedCloudStatus
     var showApiKey by remember { mutableStateOf(false) }
     var showProviderDropdown by remember { mutableStateOf(false) }
     var showCloudModelDropdown by remember { mutableStateOf(false) }
-    var fetchedCloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var isFetchingCloudModels by remember { mutableStateOf(false) }
-
-    LaunchedEffect(cloudConnectionStatus, selectedCloudProvider, customBaseUrlInput, apiKeyInput) {
-        val isOllamaProvider = selectedCloudProvider.id == "ollama"
-        val isOllamaCustom = selectedCloudProvider.id == "custom" && customBaseUrlInput.contains("ollama.com", ignoreCase = true)
-        val isOllamaUrl = selectedCloudProvider.baseUrl.contains("ollama.com", ignoreCase = true)
-
-        val effectiveUrl = if (selectedCloudProvider.id == "custom") customBaseUrlInput else selectedCloudProvider.baseUrl
-        
-        // Fetch models if it's an Ollama endpoint (which may not need a key), OR if an API key is provided
-        val canFetchModels = isOllamaProvider || isOllamaCustom || isOllamaUrl || apiKeyInput.isNotBlank()
-        
-        if (canFetchModels) {
-            // Fetch models dynamically from the standard /v1/models endpoint
-            isFetchingCloudModels = true
-            fetchedCloudModels = cloudApiEngine.getAvailableModels(
-                currentApiKey = apiKeyInput,
-                currentBaseUrl = effectiveUrl
-            ) ?: emptyList()
-            isFetchingCloudModels = false
-        } else {
-            fetchedCloudModels = emptyList()
-        }
-    }
 
     // Consent dialog state
     var showConsentDialog by remember { mutableStateOf(false) }
@@ -314,9 +280,7 @@ fun ModelManagerScreen(
                     manualIpInput = manualIpInput,
                     onIpChanged = { manualIpInput = it },
                     onConnect = {
-                        val url = if (manualIpInput.startsWith("http")) manualIpInput
-                                  else "http://$manualIpInput:11434"
-                        localServerEngine.setServerUrl(url)
+                        localServerEngine.setServerUrl(manualIpInput)
                         coroutineScope.launch { localServerEngine.initialize() }
                     },
                     onRefresh = {
@@ -341,32 +305,35 @@ fun ModelManagerScreen(
                         modelNameInput = modelNameInput,
                         onModelNameChanged = { modelNameInput = it },
                         customBaseUrlInput = customBaseUrlInput,
-                        onBaseUrlChanged = { customBaseUrlInput = it },
+                        onBaseUrlChanged = {
+                            if (customBaseUrlInput != it) apiKeyInput = ""
+                            customBaseUrlInput = it
+                        },
                         showProviderDropdown = showProviderDropdown,
                         onToggleProviderDropdown = { showProviderDropdown = !showProviderDropdown },
                         onProviderSelected = { provider ->
-                            cloudApiEngine.setProvider(provider)
-                            modelNameInput = provider.defaultModel
-                            customBaseUrlInput = provider.baseUrl
+                            if (selectedCloudProvider != provider) {
+                                apiKeyInput = ""
+                                showApiKey = false
+                                selectedCloudProvider = provider
+                                modelNameInput = provider.defaultModel
+                                customBaseUrlInput = provider.baseUrl
+                            }
                             showProviderDropdown = false
                         },
                         showModelDropdown = showCloudModelDropdown,
                         onToggleModelDropdown = { showCloudModelDropdown = !showCloudModelDropdown },
                         onModelSelected = { model ->
                             modelNameInput = model
-                            cloudApiEngine.setModelName(model)
                             showCloudModelDropdown = false
                         },
                         onSaveAndConnect = {
-                            cloudApiEngine.setApiKey(apiKeyInput)
-                            if (selectedCloudProvider.id == "custom") {
-                                cloudApiEngine.setBaseUrl(customBaseUrlInput)
-                            }
-                            cloudApiEngine.setModelName(modelNameInput)
-                            coroutineScope.launch { cloudApiEngine.initialize() }
-                        },
-                        fetchedCloudModels = fetchedCloudModels,
-                        isFetchingCloudModels = isFetchingCloudModels
+                            val provider = selectedCloudProvider
+                            val url = customBaseUrlInput
+                            val model = modelNameInput
+                            val key = apiKeyInput
+                            coroutineScope.launch { cloudApiEngine.saveAndConnect(provider, url, model, key) }
+                        }
                     )
                 }
             } // End of CLOUD_API section
@@ -756,7 +723,7 @@ private fun InferenceModeSelector(
                 Text("Inference Engine", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Choose which AI engine powers Semantic Automation",
+                    "Choose an assistant for Flow Builder and Omni-Chat",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -919,10 +886,13 @@ private fun ServerConnectionCard(
             // Connected info
             if (connectionStatus == ServerConnectionStatus.CONNECTED) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Server: $serverUrl", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (selectedModel.isNotBlank()) {
-                    Text("Active Model: $selectedModel", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Server: ${OllamaEndpoint.destination(serverUrl)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val modelStatus = when {
+                    availableModels.isEmpty() -> "No models found. Install a model on your PC."
+                    selectedModel !in availableModels -> "Choose an available model."
+                    else -> "Active model: $selectedModel"
                 }
+                Text(modelStatus, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
 
             // Connecting spinner
@@ -947,7 +917,7 @@ private fun ServerConnectionCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            if (selectedModel.isNotBlank()) selectedModel else "Select a model…",
+                            if (selectedModel in availableModels) selectedModel else "Select a model…",
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -989,9 +959,16 @@ private fun ServerConnectionCard(
                 }
             }
 
-            // Manual IP Input (always shown, useful when disconnected)
+            // A paired Agent or a manually configured HTTPS server.
             Spacer(modifier = Modifier.height(12.dp))
-            Text("Server Address:", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            val engine = LocalServerLLMEngine.getInstance(LocalContext.current)
+            val agentScope = rememberCoroutineScope()
+            OllamaAgentPicker(serverUrl) { selected ->
+                engine.setServerUrl(selected)
+                agentScope.launch { engine.initialize() }
+            }
+            val lan = rememberOllamaLanRequest(manualIpInput, onConnect)
+            if (lan != null) OllamaLanNotice(lan)
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1001,16 +978,16 @@ private fun ServerConnectionCard(
                 OutlinedTextField(
                     value = manualIpInput,
                     onValueChange = onIpChanged,
-                    placeholder = { Text("e.g. 192.168.1.5", fontSize = 13.sp) },
+                    placeholder = { Text("https://…", fontSize = 13.sp) },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
                 )
                 Button(
-                    onClick = onConnect,
-                    enabled = manualIpInput.isNotBlank()
+                    onClick = lan?.request ?: onConnect,
+                    enabled = OllamaEndpoint.allowedManual(manualIpInput.trim())
                 ) {
-                    Text("Connect")
+                    Text(lan?.label ?: "Connect")
                 }
             }
 
@@ -1035,7 +1012,7 @@ private fun ServerConnectionCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            "💡 Enable Cross-Device Automation for auto-discovery of desktop servers on your WiFi network.",
+                            "Enable Cross-Device Sync to discover a paired Agent.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
@@ -1067,9 +1044,7 @@ private fun CloudApiSettingsCard(
     showModelDropdown: Boolean,
     onToggleModelDropdown: () -> Unit,
     onModelSelected: (String) -> Unit,
-    onSaveAndConnect: () -> Unit,
-    fetchedCloudModels: List<String> = emptyList(),
-    isFetchingCloudModels: Boolean = false
+    onSaveAndConnect: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -1077,7 +1052,7 @@ private fun CloudApiSettingsCard(
                 CloudApiConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                 CloudApiConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
                 CloudApiConnectionStatus.ERROR -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
-                CloudApiConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.surfaceVariant
+                CloudApiConnectionStatus.CONFIGURED, CloudApiConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.surfaceVariant
             }
         ),
         modifier = Modifier.fillMaxWidth()
@@ -1125,6 +1100,7 @@ private fun CloudApiSettingsCard(
                             CloudApiConnectionStatus.CONNECTED -> "Connected"
                             CloudApiConnectionStatus.CONNECTING -> "Testing…"
                             CloudApiConnectionStatus.ERROR -> "Error"
+                            CloudApiConnectionStatus.CONFIGURED -> "Saved · Not tested yet"
                             CloudApiConnectionStatus.DISCONNECTED -> "Not Connected"
                         },
                         fontSize = 12.sp,
@@ -1236,7 +1212,7 @@ private fun CloudApiSettingsCard(
                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
             )
             Text(
-                "\uD83D\uDD12 Encrypted with AES-256-GCM via Android Keystore",
+                "Your key is saved only when encrypted storage is available.",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -1244,16 +1220,13 @@ private fun CloudApiSettingsCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            var fetchedCloudModels by remember(customBaseUrlInput, apiKeyInput) { mutableStateOf(emptyList<String>()) }
+            CloudModelLookup(customBaseUrlInput, apiKeyInput) { fetchedCloudModels = it }
+
             // ── Model Name ──
             Text("Model", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Spacer(modifier = Modifier.height(6.dp))
-            if (isFetchingCloudModels) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Fetching models from cloud...", fontSize = 13.sp)
-                }
-            } else if (fetchedCloudModels.isNotEmpty() || selectedProvider.suggestedModels.isNotEmpty()) {
+            if (fetchedCloudModels.isNotEmpty() || selectedProvider.suggestedModels.isNotEmpty()) {
                 val modelsToShow = if (fetchedCloudModels.isNotEmpty()) fetchedCloudModels else selectedProvider.suggestedModels
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(

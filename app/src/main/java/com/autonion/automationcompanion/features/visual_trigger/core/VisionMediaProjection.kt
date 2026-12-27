@@ -157,6 +157,16 @@ class VisionMediaProjection(
 
     fun captureGeneration(): Int = synchronized(captureLock) { readerSlot?.generation ?: -1 }
 
+    /** Keep the user's grant but stop producing frames until the next explicit resizeCapture. */
+    internal fun detachReader() = synchronized(captureLock) {
+        if (!released && readerSlot != null) {
+            virtualDisplay?.surface = null
+            retire(readerSlot)
+            readerSlot = null
+            while (available.tryReceive().isSuccess) Unit
+        }
+    }
+
     fun resizeCapture(width: Int, height: Int, density: Int): Int = synchronized(captureLock) {
         check(!released) { "Capture already stopped" }
         val display = checkNotNull(virtualDisplay) { "Projection not started" }

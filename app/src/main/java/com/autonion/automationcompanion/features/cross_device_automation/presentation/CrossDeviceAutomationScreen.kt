@@ -1,12 +1,23 @@
 package com.autonion.automationcompanion.features.cross_device_automation.presentation
 
 import android.text.format.DateFormat
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.filled.MoreHoriz
+import com.autonion.automationcompanion.ui.components.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,33 +25,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Rule
-import androidx.compose.material.icons.filled.SettingsRemote
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -53,22 +52,17 @@ import com.autonion.automationcompanion.features.cross_device_automation.CrossDe
 import com.autonion.automationcompanion.features.flow_automation.data.DesktopFlowManifest
 import com.autonion.automationcompanion.features.flow_automation.data.FlowTriggerProgress
 import com.autonion.automationcompanion.features.flow_automation.data.FlowTriggerStatus
-import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.ui.components.AuroraBackground
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Close
 import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.ui.platform.LocalUriHandler
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import com.autonion.automationcompanion.ui.components.ChatHistoryPanel
-import com.autonion.automationcompanion.ui.components.ConnectionRequiredOverlay
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
 import com.autonion.automationcompanion.ui.rememberScreenWidthDp
-import kotlinx.coroutines.launch
 import java.util.Date
 
 // ─── Color Palette ────────────────────────────────────────────
@@ -87,19 +81,13 @@ private val InputBarBg = Color(0xFF1A1D2E).copy(alpha = 0.7f)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     val context = LocalContext.current
     var showPermissionDialog by remember { mutableStateOf(false) }
 
-    val isDark = isSystemInDarkTheme()
-    val headerTextColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val headerSubTextColor = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1A1C1E).copy(alpha = 0.65f)
-
-    val scope = rememberCoroutineScope()
     val startWalkthrough = LocalStartWalkthrough.current
-    val uriHandler = LocalUriHandler.current
-    var showHardwareRemoteSheet by remember { mutableStateOf(false) }
+    var showHardwareRemoteSheet by rememberSaveable { mutableStateOf(false) }
     val isHardwareRemoteActive by HardwareButtonMapper.isActive.collectAsState()
 
     // ── First-visit Feature Tip ──
@@ -112,306 +100,219 @@ fun CrossDeviceAutomationScreen(onBack: () -> Unit) {
             tips = listOf(
                 "Install the **Desktop Agent** on your PC first",
                 "Both devices must be on the **same WiFi network**",
-                "**Clipboard sync** is automatic once connected!"
+                "Turn on **Sync clipboard** to share copied text and images."
             ),
-            icon = androidx.compose.material.icons.Icons.Default.Devices,
-            iconColor = Color(0xFF7C4DFF),
-            youtubeLink = YouTubeTutorials.CROSS_DEVICE,
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Devices,
+            tutorial = Tutorial.CROSS_DEVICE,
             onDismiss = { onboardingPrefs.markTipSeen("cross_device"); showTip = false },
             onShowWalkthrough = { showTip = false; startWalkthrough("cross_device") }
         )
     }
 
-    // NOTE: Clipboard sync lifecycle observer has been moved to AppNavHost
-    // so it runs globally across all screens, not just this one.
+    val crossManager = remember { CrossDeviceAutomationManager.getInstance(context) }
+    // Only the settings round trip requested by the clipboard switch can finish
+    // opting in. Dismissing this dialog must not arm a later Accessibility grant.
+    val clipboardSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (crossManager.isFeatureEnabled() && com.autonion.automationcompanion.AccessibilityRouter.isServiceConnected()) {
+            crossManager.setClipboardSyncEnabled(true)
+        }
+    }
 
     if (showPermissionDialog) {
-        PermissionDisclosureDialog(
+        AccessibilityDisclosureDialog(
             showDialog = showPermissionDialog,
-            title = "Accessibility Service Required",
-            description = "Autonion uses the Accessibility Service for clipboard sync and executing automation actions across connected devices. Please enable it in the next screen.",
-            icon = Icons.Default.Accessibility,
+            purpose = R.string.accessibility_for_clipboard,
             onDismiss = { showPermissionDialog = false },
             onContinue = {
                 showPermissionDialog = false
-                val intent = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                clipboardSettings.launch(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         )
     }
 
-    AuroraBackground {
-        Scaffold(
-            containerColor = Color.Transparent,
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            "Cross-Device",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp,
-                            color = headerTextColor
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = headerTextColor)
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = { uriHandler.openUri(YouTubeTutorials.CROSS_DEVICE) }) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = "Watch Video Tutorial", tint = headerTextColor)
-                        }
-                        IconButton(onClick = { showHardwareRemoteSheet = true }) {
-                            Icon(Icons.Default.SettingsRemote, contentDescription = "Hardware Remote", tint = if (isHardwareRemoteActive) AccentPurple else headerTextColor)
-                        }
-                        IconButton(onClick = { startWalkthrough("cross_device") }) {
-                            Icon(Icons.Outlined.Info, contentDescription = "Take a Walkthrough", tint = headerTextColor)
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = headerTextColor,
-                        navigationIconContentColor = headerTextColor
-                    )
-                )
-            }
-        ) { innerPadding ->
-            // ─── Connection State for Overlay ────────────
-            // Distinguish full desktop agent from background service (unlock helper)
-            val crossManager = remember { CrossDeviceAutomationManager.getInstance(context) }
-            val deviceFlow = remember(crossManager) { crossManager.deviceRepository.getAllDevices() }
-            val devices by deviceFlow.collectAsState(initial = emptyList())
-            val hasFullAgentConnection = devices.any {
-                it.isConnected && !it.isServiceOnly
-            }
-            val hasAnyConnection = devices.any {
-                it.isConnected
-            }
-            val isServiceOnlyConnected = hasAnyConnection && !hasFullAgentConnection
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .imePadding()
-            ) {
-                // ─── Hardware Remote Active Banner ─────────────
-                AnimatedVisibility(visible = isHardwareRemoteActive) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .background(AccentPurple.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Desktop Remote Active",
-                            color = headerTextColor,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        TextButton(
-                            onClick = { HardwareButtonMapper.deactivate() },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) {
-                            Text("Stop")
-                        }
+    val deviceFlow = remember(crossManager) { crossManager.deviceRepository.getAllDevices() }
+    val devices by deviceFlow.collectAsState(initial = emptyList())
+    val hasFullAgentConnection = devices.any {
+        it.isConnected && !it.isServiceOnly
+    }
+    val hasAnyConnection = devices.any {
+        it.isConnected
+    }
+    val isServiceOnlyConnected = hasAnyConnection && !hasFullAgentConnection
+    val stateHolder = rememberSaveableStateHolder()
+    val tabContent: @Composable () -> Unit = {
+        stateHolder.SaveableStateProvider(selectedTab) {
+            when {
+                selectedTab == 0 -> DeviceManagementScreen(
+                    onAccessibilityNeeded = { showPermissionDialog = true },
+                    onRemote = { showHardwareRemoteSheet = true },
+                    onTab = { selectedTab = it })
+                selectedTab == 2 && hasAnyConnection -> Column(Modifier.fillMaxSize()) {
+                    if (isServiceOnlyConnected) {
+                        Text("Unlock service connected · Unlock flows available",
+                            Modifier.padding(12.dp), color = panels.sub, fontSize = 13.sp)
                     }
+                    DesktopFlowsTab()
                 }
-
-                // ─── Tab Row ────────────────────
-                StyledTabRow(
-                    selectedTab = selectedTab,
-                    isDark = isDark,
-                    headerTextColor = headerTextColor,
-                    onTabSelected = { selectedTab = it }
-                )
-
-                // ─── Tab Content ────────────────
-                AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = {
-                        fadeIn(tween(250)) + slideInHorizontally(
-                            tween(250),
-                            initialOffsetX = { if (targetState > initialState) it / 4 else -it / 4 }
-                        ) togetherWith fadeOut(tween(200))
-                    },
-                    label = "TabContent"
-                ) { tab ->
-                    when (tab) {
-                        0 -> DeviceManagementScreen(
-                            onAccessibilityNeeded = { showPermissionDialog = true }
-                        )
-                        1 -> {
-                            // Rules tab: needs full agent connection
-                            val shouldBlur = !hasFullAgentConnection
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(if (shouldBlur) Modifier.blur(12.dp) else Modifier)
-                                ) {
-                                    DesktopAutomationScreen()
-                                }
-                                if (shouldBlur) {
-                                    BlurOverlay(
-                                        isDark = isDark,
-                                        isServiceOnlyConnected = isServiceOnlyConnected
-                                    )
-                                }
-                            }
-                        }
-                        2 -> {
-                            // Flows remain accessible during helper discovery and handoff.
-                            // Execution is guarded by the authenticated socket in NetworkingManager.
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                ) {
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        // Service-only banner when connected to background service
-                                        if (isServiceOnlyConnected) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                                    .background(
-                                                        Color(0xFFFFB74D).copy(alpha = 0.15f),
-                                                        RoundedCornerShape(10.dp)
-                                                    )
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Lock,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFFFB74D),
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    "Pre-login Mode • Unlock Flows Available",
-                                                    color = if (isDark) Color.White.copy(alpha = 0.8f) else Color(0xFF1A1C1E).copy(alpha = 0.75f),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                        }
-                                        if (!hasAnyConnection) {
-                                            Text(
-                                                "Waiting for your paired desktop or unlock service to connect…",
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                color = headerSubTextColor,
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                        DesktopFlowsTab()
-                                    }
-                                }
-                            }
-                        }
-                        3 -> {
-                            // Ask tab: needs full agent connection
-                            val shouldBlur = !hasFullAgentConnection
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(if (shouldBlur) Modifier.blur(12.dp) else Modifier)
-                                ) {
-                                    PromptScreen()
-                                }
-                                if (shouldBlur) {
-                                    BlurOverlay(
-                                        isDark = isDark,
-                                        isServiceOnlyConnected = isServiceOnlyConnected
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                !hasFullAgentConnection -> AgentUnavailable(isServiceOnlyConnected, DesktopTab.entries[selectedTab]) { selectedTab = it }
+                selectedTab == 1 -> DesktopAutomationScreen()
+                else -> PromptScreen()
             }
-        }
-        
-        if (showHardwareRemoteSheet) {
-            HardwareRemoteSheet(onDismissRequest = { showHardwareRemoteSheet = false })
         }
     }
+    AuroraBackground {
+        Workspace(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) { size ->
+            val book = size.first != null && !size.tabletop
+            val side = size.desktop || (size.height < 440.dp && size.width > 560.dp && size.first == null)
+            val header: @Composable () -> Unit = {
+                PanelHeader("Cross-Device", onBack) {
+                    val showLabel = size.desktop || size.width >= 720.dp && size.first == null
+                    Row(Modifier.heightIn(min = 48.dp).workspaceSurface()
+                        .clickable(role = Role.Button) { showHardwareRemoteSheet = true }
+                        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            WorkspaceIcon(WorkspaceGlyph.Remote, Modifier.size(26.dp),
+                                when {
+                                    isHardwareRemoteActive -> "Hardware Remote active"
+                                    showLabel -> null
+                                    else -> "Hardware Remote"
+                                })
+                            if (isHardwareRemoteActive) Box(Modifier.align(Alignment.TopEnd)
+                                .size(10.dp).background(Color(0xFF35CE92), CircleShape))
+                        }
+                        if (showLabel) Text("Hardware Remote", Modifier.padding(start = 8.dp),
+                            fontSize = 14.sp, color = panels.ink, fontWeight = FontWeight.Bold)
+                    }
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton({ menu = true }) { Icon(Icons.Default.MoreHoriz, "Help", tint = panels.ink) }
+                        DropdownMenu(menu, { menu = false }) {
+                            TutorialMenuItem(Tutorial.CROSS_DEVICE) { menu = false }
+                            DropdownMenuItem({ Text("Take a walkthrough") }, { menu = false; startWalkthrough("cross_device") })
+                        }
+                    }
+                }
+            }
+            val navigation: @Composable (Boolean) -> Unit = { rail ->
+                if (book && !rail) {
+                    val gap = 6.dp
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                        val start = requireNotNull(size.first)
+                        val end = requireNotNull(size.second)
+                        val leading = if (rtl) size.width - end else start
+                        Box(Modifier.width((leading - gap).coerceAtLeast(0.dp))) {
+                            DesktopNavigation(selectedTab, false, DesktopTab.entries.take(2)) { selectedTab = it }
+                        }
+                        Spacer(Modifier.width(end - start + gap * 2))
+                        Box(Modifier.weight(1f)) {
+                            DesktopNavigation(selectedTab, false, DesktopTab.entries.drop(2)) { selectedTab = it }
+                        }
+                    }
+                } else DesktopNavigation(selectedTab, rail) { selectedTab = it }
+            }
+            val page: @Composable () -> Unit = {
+                Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = if (selectedTab < 2) 1360.dp else 760.dp).fillMaxSize()) {
+                        tabContent()
+                    }
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
+                header()
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (side) Box(Modifier.width(if (size.width >= 1024.dp) 196.dp else 126.dp)
+                        .verticalScroll(rememberScrollState())) { navigation(true) }
+                    Column(Modifier.weight(1f)) {
+                        if (!side) navigation(false)
+                        // Keep the tab strip anchored when the content changes from two panes to one.
+                        val singlePage = selectedTab >= 2 || selectedTab == 1 && !hasFullAgentConnection
+                        Box(Modifier.weight(1f)) {
+                            if (size.first == null || !singlePage) page()
+                            else Workspace(Modifier.fillMaxSize()) { body ->
+                                if (body.first == null) page()
+                                else body.Panes(main = {
+                                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                        if (!hasAnyConnection) {
+                                            SetupGuide(DesktopLan.scoped(context), includeExtension = !body.tabletop)
+                                        } else {
+                                            PanelTitle("Connected desktops")
+                                            AppPanel {
+                                                devices.filter { it.isConnected }.forEachIndexed { index, peer ->
+                                                    PanelRow(null, peer.name,
+                                                        if (peer.isServiceOnly) "Unlock service" else "Desktop Agent",
+                                                        divider = index > 0, leading = { WorkspaceIcon(WorkspaceGlyph.Computer) })
+                                                }
+                                            }
+                                            TextButton({ selectedTab = 0 }) { Text("Manage devices", color = panels.soft) }
+                                        }
+                                    }
+                                }, detail = page)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (showHardwareRemoteSheet) HardwareRemoteSheet { showHardwareRemoteSheet = false }
 }
 
-// ─── Styled Tab Row ──────────────────────────────────────────
-
-private data class TabItem(val title: String, val icon: ImageVector)
+private enum class DesktopTab(val glyph: WorkspaceGlyph) {
+    Devices(WorkspaceGlyph.Devices), Rules(WorkspaceGlyph.Rules),
+    Flows(WorkspaceGlyph.Flows), Ask(WorkspaceGlyph.Ask)
+}
 
 @Composable
-private fun StyledTabRow(selectedTab: Int, isDark: Boolean, headerTextColor: Color, onTabSelected: (Int) -> Unit) {
-    val tabs = listOf(
-        TabItem("Devices", Icons.Default.Devices),
-        TabItem("Rules", Icons.AutoMirrored.Filled.Rule),
-        TabItem("Flows", Icons.Default.AccountTree),
-        TabItem("Ask", Icons.Default.SmartToy)
-    )
+private fun DesktopNavigation(
+    selected: Int, rail: Boolean, tabs: List<DesktopTab> = DesktopTab.entries, choose: (Int) -> Unit
+) {
+    val item: @Composable (DesktopTab, Modifier) -> Unit = { tab, modifier ->
+        val active = tab.ordinal == selected
+        val base = modifier.clip(RoundedCornerShape(14.dp))
+            .background(if (active) panels.violet.copy(.16f) else Color.Transparent)
+            .selectable(active, role = Role.Tab) { choose(tab.ordinal) }.padding(vertical = 7.dp)
+        val title: @Composable () -> Unit = {
+            Text(tab.name, color = if (active) panels.ink else panels.sub,
+                fontSize = if (rail || tabs.size == 2) 14.sp else 12.sp, lineHeight = 18.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+        }
+        if (rail || tabs.size == 2) Row(base.heightIn(min = 42.dp).padding(horizontal = 8.dp),
+            Arrangement.spacedBy(8.dp, if (rail) Alignment.Start else Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            WorkspaceIcon(tab.glyph)
+            title()
+        } else Column(base, horizontalAlignment = Alignment.CenterHorizontally) {
+            WorkspaceIcon(tab.glyph)
+            title()
+            Box(Modifier.padding(top = 3.dp).width(24.dp).height(3.dp)
+                .background(if (active) panels.violet else Color.Transparent, CircleShape))
+        }
+    }
+    val modifier = Modifier.fillMaxWidth().selectableGroup().workspaceSurface().padding(4.dp)
+    if (rail) Column(modifier) { tabs.forEach { item(it, Modifier.fillMaxWidth()) } }
+    else Row(modifier) { tabs.forEach { item(it, Modifier.weight(1f)) } }
+}
 
-    val glassBgColor = if (isDark) GlassBg else Color.White.copy(alpha = 0.7f)
-    val unselectedColor = if (isDark) Color.White.copy(alpha = 0.5f) else Color.Black.copy(alpha = 0.5f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .then(
-                if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
-                else Modifier
-            )
-            .background(glassBgColor),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        tabs.forEachIndexed { index, tab ->
-            val isSelected = selectedTab == index
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(3.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (isSelected) Brush.horizontalGradient(
-                            listOf(AccentPurple.copy(alpha = if (isDark) 0.4f else 0.85f), AccentBlue.copy(alpha = if (isDark) 0.3f else 0.75f))
-                        ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                    )
-                    .clickable { onTabSelected(index) }
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    tab.icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = if (isSelected) Color.White else unselectedColor
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    tab.title,
-                    color = if (isSelected) Color.White else unselectedColor,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
+@Composable
+private fun AgentUnavailable(serviceOnly: Boolean, tab: DesktopTab, select: (Int) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp)) {
+        AppPanel(tinted = true) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                WorkspaceIcon(WorkspaceGlyph.Devices, Modifier.size(44.dp))
+                Text(if (serviceOnly) "Open the Desktop Agent" else "Connect a desktop",
+                    fontSize = 21.sp, fontWeight = FontWeight.Bold, color = panels.ink)
+                Text(when {
+                    serviceOnly -> "The unlock service is connected. Unlock your PC and open Autonion Agent to use Rules and Ask."
+                    tab == DesktopTab.Ask -> "Choose a desktop in Devices, then select an AI model in the Agent’s settings."
+                    tab == DesktopTab.Flows -> "Connect to a desktop or its unlock service in Devices to see available flows."
+                    else -> "Open Autonion Agent on your PC and choose that desktop in Devices to manage rules."
+                }, color = panels.sub)
+                PanelButton(if (serviceOnly) "Open unlock flows" else "Go to Devices",
+                    { select(if (serviceOnly) 2 else 0) }, Modifier.fillMaxWidth())
             }
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════
-//  ASK TAB — Chat UI
-// ═══════════════════════════════════════════════════════════════
 
 @Composable
 fun PromptScreen() {
@@ -430,8 +331,6 @@ fun PromptScreen() {
     val listState = rememberLazyListState()
 
     val isDark = isSystemInDarkTheme()
-    val headerTextColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val headerSubTextColor = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1A1C1E).copy(alpha = 0.65f)
 
     LaunchedEffect(messages.size, messages.firstOrNull()?.text?.length) {
         if (messages.isNotEmpty()) {
@@ -442,34 +341,11 @@ fun PromptScreen() {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             // ─── Chat Header (New Chat + History) ────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { viewModel.clearChat() }) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = "New Chat",
-                        tint = headerTextColor.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("New Chat", color = headerTextColor.copy(alpha = 0.6f), fontSize = 12.sp)
-                }
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { viewModel.toggleHistory() }) {
-                    Icon(
-                        Icons.Default.History,
-                        contentDescription = "History",
-                        tint = headerTextColor.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("History", color = headerTextColor.copy(alpha = 0.6f), fontSize = 12.sp)
-                }
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Ask your desktop", Modifier.weight(1f), color = panels.ink,
+                    fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                IconButton({ viewModel.toggleHistory() }) { Icon(Icons.Default.History, "History", tint = panels.sub) }
+                IconButton({ viewModel.clearChat() }) { Icon(Icons.Default.Add, "New chat", tint = panels.sub) }
             }
 
             // ─── Messages ──────────────────────
@@ -481,7 +357,7 @@ fun PromptScreen() {
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    EmptyChatState(isDark, headerTextColor, headerSubTextColor)
+                    EmptyChatState(viewModel::onQueryChanged)
                 }
             } else {
                 LazyColumn(
@@ -572,41 +448,24 @@ fun PromptScreen() {
 }
 
 @Composable
-private fun EmptyChatState(isDark: Boolean, headerTextColor: Color, headerSubTextColor: Color) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
-    )
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(
-            Icons.Default.AutoAwesome,
-            contentDescription = null,
-            modifier = Modifier
-                .size(64.dp)
-                .scale(pulseScale),
-            tint = AccentPurple.copy(alpha = 0.6f)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "Start a conversation",
-            color = headerTextColor.copy(alpha = 0.6f),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Send commands to your connected devices",
-            color = headerSubTextColor,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center
-        )
+private fun EmptyChatState(onPrompt: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        AppPanel(tinted = true) {
+            Box {
+                ContourWave(Modifier.align(Alignment.TopEnd).fillMaxWidth(.58f).height(78.dp))
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WorkspaceIcon(WorkspaceGlyph.Ask, Modifier.size(48.dp))
+                    Text("What should your PC do?", fontSize = 22.sp,
+                        color = panels.ink, fontWeight = FontWeight.Bold)
+                    Text("Describe a task for the connected Agent. You can save it as a desktop flow afterward.",
+                        color = panels.sub)
+                }
+            }
+        }
+        for (prompt in listOf("Open my Downloads folder", "Start the calculator")) {
+            AppPanel { PanelRow(null, prompt, onClick = { onPrompt(prompt) }) }
+        }
     }
 }
 
@@ -696,9 +555,11 @@ private fun ChatInputBar(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
+            // Prompt text can include exact app aliases and literal text to type.
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
             placeholder = {
                 Text(
-                    "Ask something...",
+                    "Ask your desktop…",
                     color = if (isDark) Color.White.copy(alpha = 0.35f) else Color(0xFF1A1C1E).copy(alpha = 0.45f)
                 )
             },
@@ -763,9 +624,7 @@ private fun formatTime(timestamp: Long): String {
 @Composable
 fun DesktopFlowsTab() {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
-    val headerTextColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val headerSubTextColor = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1A1C1E).copy(alpha = 0.65f)
+
 
     val crossManager = remember { CrossDeviceAutomationManager.getInstance(context) }
     val flowManager = crossManager.desktopFlowManager
@@ -793,52 +652,20 @@ fun DesktopFlowsTab() {
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header row with count + refresh
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.Computer,
-                contentDescription = null,
-                tint = AccentPurple,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                "Desktop Flows",
-                color = headerTextColor,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-            if (desktopFlows.isNotEmpty()) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    "(${desktopFlows.size})",
-                    color = headerSubTextColor,
-                    fontSize = 13.sp
-                )
+        val peers by remember(crossManager) { crossManager.deviceRepository.getAllDevices() }
+            .collectAsState(initial = emptyList())
+        val connected = peers.filter { it.isConnected }
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Desktop Flows", color = panels.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                if (connected.isNotEmpty()) Text("Available on " + connected.joinToString { it.name },
+                    color = panels.sub, fontSize = 14.sp, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            Spacer(modifier = Modifier.weight(1f))
             if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = AccentPurple
-                )
-            } else {
-                IconButton(
-                    onClick = { flowManager.requestFlowList() },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "Refresh",
-                        tint = headerTextColor.copy(alpha = 0.6f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = panels.soft)
+            } else IconButton({ flowManager.requestFlowList() }) {
+                Icon(Icons.Default.Refresh, "Refresh", tint = panels.soft)
             }
         }
 
@@ -848,18 +675,18 @@ fun DesktopFlowsTab() {
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                DesktopFlowsEmptyState(isDark, headerTextColor, headerSubTextColor)
+                DesktopFlowsEmptyState()
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(desktopFlows, key = { it.id }) { manifest ->
+                items(desktopFlows, key = { "${it.deviceId}/${it.id}" }) { manifest ->
                     DesktopFlowCard(
                         manifest = manifest,
-                        isDark = isDark,
+                        desktop = connected.firstOrNull { it.id == manifest.deviceId && connected.size > 1 }?.name,
                         isRunning = runningFlowId == manifest.id,
                         anyFlowRunning = runningFlowId != null,
                         progress = lastProgress?.takeIf { it.flowId == manifest.id },
@@ -873,212 +700,53 @@ fun DesktopFlowsTab() {
 }
 
 @Composable
-private fun DesktopFlowsEmptyState(isDark: Boolean, headerTextColor: Color, headerSubTextColor: Color) {
-    val infiniteTransition = rememberInfiniteTransition(label = "flowPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(
-            Icons.Default.AccountTree,
-            contentDescription = null,
-            modifier = Modifier.size(64.dp).scale(pulseScale),
-            tint = AccentPurple.copy(alpha = 0.5f)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "No desktop flows found",
-            color = headerTextColor.copy(alpha = 0.6f),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Create flows in the Desktop Agent's\nFlow Builder, then refresh here.",
-            color = headerSubTextColor,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 18.sp
-        )
+private fun DesktopFlowsEmptyState() {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        WorkspaceIcon(WorkspaceGlyph.Flows, Modifier.size(54.dp))
+        Text("No desktop flows yet", Modifier.padding(vertical = 12.dp), color = panels.ink,
+            fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+        Text("Create a flow in the Desktop Agent, then refresh here.", color = panels.sub, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-private fun DesktopFlowCard(
+internal fun DesktopFlowCard(
     manifest: DesktopFlowManifest,
-    isDark: Boolean,
+    desktop: String?,
     isRunning: Boolean,
     anyFlowRunning: Boolean,
     progress: FlowTriggerProgress?,
     onTrigger: () -> Unit,
     onStop: () -> Unit
 ) {
-    val glassBg = if (isDark) GlassBg else Color.White.copy(alpha = 0.75f)
-    val glassBorder = if (isDark) GlassBorder else Color.Black.copy(alpha = 0.06f)
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryColor = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1A1C1E).copy(alpha = 0.6f)
-
-    val borderColor = when {
-        isRunning -> AccentPurple
-        else -> glassBorder
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                Brush.verticalGradient(listOf(glassBg, glassBg.copy(alpha = 0.45f)))
-            )
-            .border(if (isRunning) 2.dp else 1.dp, borderColor, RoundedCornerShape(20.dp))
-            .animateContentSize()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Icon
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AccentPurple.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.AccountTree,
-                        contentDescription = null,
-                        tint = AccentPurple,
-                        modifier = Modifier.size(24.dp)
-                    )
+    AppPanel(Modifier.animateContentSize(), tinted = isRunning) {
+        val details = listOfNotNull(desktop,
+            if (manifest.nodeCount == 1) "1 step" else "${manifest.nodeCount} steps",
+            manifest.triggerType.takeUnless { it.isBlank() || it.equals("manual", true) })
+        val description = manifest.description.takeIf(String::isNotBlank)?.plus("\n").orEmpty()
+        PanelRow(null, manifest.name, description + details.joinToString(" · "),
+            leading = { WorkspaceIcon(WorkspaceGlyph.Computer, Modifier.size(30.dp)) },
+            trailing = {
+                val color = if (isRunning) MaterialTheme.colorScheme.error else panels.soft
+                FilledIconButton(onClick = if (isRunning) onStop else onTrigger,
+                    enabled = isRunning || !anyFlowRunning,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = color.copy(.12f), contentColor = color)) {
+                    Icon(if (isRunning) Icons.Default.Close else Icons.Default.PlayArrow,
+                        if (isRunning) "Stop Flow" else "Run on Desktop")
                 }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // Flow info
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        manifest.name,
-                        color = textColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1
-                    )
-                    if (manifest.description.isNotEmpty()) {
-                        Text(
-                            manifest.description,
-                            color = secondaryColor,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) {
-                        // Node count chip
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                "${manifest.nodeCount} nodes",
-                                fontSize = 10.sp,
-                                color = secondaryColor.copy(alpha = 0.8f)
-                            )
-                        }
-                        // Trigger type chip
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                manifest.triggerType,
-                                fontSize = 10.sp,
-                                color = secondaryColor.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
-
-                // Play / Stop button
-                if (isRunning) {
-                    FilledIconButton(
-                        onClick = onStop,
-                        modifier = Modifier.size(42.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFFEF5350).copy(alpha = 0.15f),
-                            contentColor = Color(0xFFEF5350)
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Stop Flow",
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = onTrigger,
-                        enabled = !anyFlowRunning,
-                        modifier = Modifier.size(42.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = AccentPurple.copy(alpha = if (anyFlowRunning) 0.06f else 0.15f),
-                            contentColor = AccentPurple.copy(alpha = if (anyFlowRunning) 0.3f else 1f)
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Run on Desktop",
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
+            })
+        if (progress != null) {
+            val tint = when (progress.status) {
+                FlowTriggerStatus.FAILED -> MaterialTheme.colorScheme.error
+                FlowTriggerStatus.STOPPED -> panels.sub
+                else -> panels.soft
             }
-
-            // Progress indicator
-            if (progress != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                val progressColor = when (progress.status) {
-                    FlowTriggerStatus.COMPLETED -> Color(0xFF4CAF50)
-                    FlowTriggerStatus.FAILED -> Color(0xFFEF5350)
-                    FlowTriggerStatus.STOPPED -> Color(0xFFFFA726)
-                    else -> AccentPurple
-                }
-                if (progress.totalSteps > 0) {
-                    LinearProgressIndicator(
-                        progress = { progress.currentStep.toFloat() / progress.totalSteps },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = progressColor,
-                        trackColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-                    )
-                }
-                Text(
-                    progress.message,
-                    fontSize = 12.sp,
-                    color = progressColor,
-                    modifier = Modifier.padding(top = 4.dp),
-                    maxLines = 1
-                )
+            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                if (progress.totalSteps > 0) LinearProgressIndicator(
+                    progress = { (progress.currentStep.toFloat() / progress.totalSteps).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(), color = tint, trackColor = panels.edge)
+                Text(progress.message, fontSize = 13.sp, color = tint, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
@@ -1180,54 +848,6 @@ private fun SaveAsFlowCard(
                 Spacer(Modifier.width(6.dp))
                 Text("Save as Flow", fontWeight = FontWeight.SemiBold)
             }
-        }
-    }
-}
-
-/**
- * Blur overlay shown on tabs that are disabled.
- * Shows different messaging for fully disconnected vs service-only connected.
- */
-@Composable
-private fun BlurOverlay(
-    isDark: Boolean,
-    isServiceOnlyConnected: Boolean
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (isDark) Color(0xCC0F1115) else Color(0xCCF3F6FD))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        if (isServiceOnlyConnected) {
-            ConnectionRequiredOverlay(
-                title = "Agent App is Closed",
-                message = "The background service is connected for Screen Unlock.\nUse the Flows tab to unlock your PC.\n\nTo run AI prompts or Rules, open Autonion Agent on your PC.",
-                steps = emptyList(),
-                optionalChip = "Service Connected (Agent App Closed)"
-            )
-        } else {
-            ConnectionRequiredOverlay(
-                message = "Connect to a Desktop Agent to use Cross-Device Automation.",
-                steps = listOf(
-                    "Go to the Devices tab and select a desktop.",
-                    "The AI model is configured on the Desktop Agent.",
-                    "Open Agent Settings \u2192 AI Settings to select a model."
-                ),
-                optionalChip = "Desktop Agent not connected"
-            )
         }
     }
 }

@@ -1,6 +1,9 @@
 package com.autonion.automationcompanion.features.flow_automation.model
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+
+internal data class SearchFallback(val inputId: String, val query: String)
 
 /**
  * Blackboard-pattern key-value store for runtime data passing between nodes.
@@ -11,9 +14,21 @@ import java.util.concurrent.ConcurrentHashMap
  * Bug #13 fix: Backed by ConcurrentHashMap for thread safety, since the engine
  * runs on Dispatchers.Default and executors may access context concurrently.
  */
-class FlowContext {
+class FlowContext(val graph: FlowGraph? = null) {
 
     private val store = ConcurrentHashMap<String, Any>()
+
+    // Private to this run. Never expose the query through the graph's variable store or logs.
+    private val openedFallback = AtomicReference<Pair<SearchFallback, Int>?>()
+
+    internal fun rememberOpenedFallback(fallback: SearchFallback, windowId: Int) {
+        openedFallback.set(fallback to windowId)
+    }
+
+    internal fun consumeOpenedFallback(inputId: String, windowId: Int): String? {
+        val (fallback, openedWindow) = openedFallback.getAndSet(null) ?: return null
+        return fallback.query.takeIf { openedWindow == windowId && fallback.inputId == inputId }
+    }
 
     /** Put a value into the context under the given key. */
     fun put(key: String, value: Any) {
@@ -36,7 +51,10 @@ class FlowContext {
 
     fun remove(key: String) { store.remove(key) }
 
-    fun clear() = store.clear()
+    fun clear() {
+        openedFallback.set(null)
+        store.clear()
+    }
 
     /** Snapshot of all keys for debugging. */
     fun keys(): Set<String> = store.keys.toSet()

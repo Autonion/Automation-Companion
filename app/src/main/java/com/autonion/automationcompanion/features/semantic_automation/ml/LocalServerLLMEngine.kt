@@ -11,7 +11,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
+import com.autonion.automationcompanion.BuildConfig
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -20,6 +25,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Url
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -41,8 +47,8 @@ private interface OllamaApi {
     suspend fun listModels(): OllamaTagsResponse
 
     /** Chat-style completion with structured output. */
-    @POST("api/chat")
-    suspend fun chat(@Body request: OllamaChatRequest): OllamaChatResponse
+    @POST
+    suspend fun chat(@Body request: OllamaChatRequest, @Url url: String = "api/chat"): OllamaChatResponse
 }
 
 data class OllamaTagsResponse(
@@ -111,8 +117,9 @@ class LocalServerLLMEngine private constructor(
         private const val TAG = "LocalServerLLM"
         private const val PREFS_NAME = "local_server_llm_prefs"
         private const val PREF_SERVER_URL = "server_url"
+        private const val PREF_SERVER_AGENT = "server_agent_id"
+        private const val PREF_SERVER_PIN = "server_agent_fingerprint"
         private const val PREF_SELECTED_MODEL = "selected_model"
-        private const val DEFAULT_PORT = 11434
 
         @Volatile
         private var instance: LocalServerLLMEngine? = null
@@ -126,7 +133,7 @@ class LocalServerLLMEngine private constructor(
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private var api: OllamaApi? = null
+    @Volatile private var api: OllamaApi? = null
     private var selectedModel: String? = prefs.getString(PREF_SELECTED_MODEL, null)
 
     private val _connectionStatus = MutableStateFlow(ServerConnectionStatus.DISCONNECTED)
@@ -141,16 +148,95 @@ class LocalServerLLMEngine private constructor(
     private val _selectedModelName = MutableStateFlow(selectedModel ?: "")
     val selectedModelName: StateFlow<String> = _selectedModelName.asStateFlow()
 
+    val hasAllowedEndpoint: Boolean get() = OllamaEndpoint.isAgent(serverUrl.value) ||
+        OllamaEndpoint.allowedManual(serverUrl.value, BuildConfig.DEBUG)
+
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
+            .writeTimeout(300, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false)
+            .build()
+    }
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private fun access(url: String) = AgentTransport.sessions.value.values.firstOrNull { it.url == url.trimEnd('/') }
+
+    init {
+        scope.launch {
+            combine(serverUrl, AgentTransport.sessions) { url, sessions ->
+                val exact = sessions.values.firstOrNull { it.url == url }
+                val saved = prefs.getString(PREF_SERVER_AGENT, null)
+                val pin = prefs.getString(PREF_SERVER_PIN, null)
+                val sameAgent = if (saved != null && pin != null && OllamaEndpoint.isAgent(url)) {
+                    sessions.values.singleOrNull {
+                        it.device.agentId == saved && it.device.tlsFingerprint == pin
+                    }
+                } else null
+                url to (exact ?: sameAgent)
+            }.distinctUntilChanged().collectLatest { (url, session) ->
+                if (url != serverUrl.value || !OllamaEndpoint.isAgent(url)) return@collectLatest
+                if (session == null) close()
+                else if (session.url != url) {
+                    // Keep the model and identity when the verified Agent's listening port changes.
+                    synchronized(this@LocalServerLLMEngine) {
+                        if (serverUrl.value == url && access(session.url) === session) setServerUrl(session.url)
+                    }
+                } else if (_connectionStatus.value != ServerConnectionStatus.CONNECTING) initialize()
+            }
+        }
+    }
+
+    private fun server(endpoint: String): OllamaApi {
+        val remote = if (OllamaEndpoint.isAgent(endpoint)) {
+            requireNotNull(access(endpoint)) { "Reconnect the paired Agent and enable local model sharing" }.client
+        } else {
+            require(OllamaEndpoint.allowedManual(endpoint, BuildConfig.DEBUG)) { "Use HTTPS for Ollama" }
+            client
+        }
+        return Retrofit.Builder().baseUrl(endpoint.trimEnd('/') + "/").client(remote)
+            .addConverterFactory(GsonConverterFactory.create()).build().create(OllamaApi::class.java)
+    }
+
+    /** Read only the model list. Never discover another server or select a replacement model. */
+    internal suspend fun checkModel(endpoint: String, name: String): Boolean = withContext(Dispatchers.IO) {
+        val session = access(endpoint)
+        fun stillSelected() = endpoint == serverUrl.value && name == selectedModelName.value &&
+            session === access(endpoint)
+        if (!stillSelected() || endpoint.isBlank() || name.isBlank()) return@withContext false
+        val live = try {
+            kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                val remote = server(endpoint)
+                remote to remote.listModels().models.map { it.name }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { null }
+        if (!stillSelected()) return@withContext false
+        api = live?.first
+        _availableModels.value = live?.second.orEmpty()
+        _connectionStatus.value = if (live == null) ServerConnectionStatus.DISCONNECTED else ServerConnectionStatus.CONNECTED
+        name in _availableModels.value
+    }
+
     // ── Public API ───────────────────────────────────────────
 
     /**
      * Sets the server URL and persists it. Call [initialize] after this to connect.
      */
+    @Synchronized
     fun setServerUrl(url: String) {
-        val cleanUrl = url.trimEnd('/')
-        prefs.edit().putString(PREF_SERVER_URL, cleanUrl).apply()
-        _serverUrl.value = cleanUrl
+        val cleanUrl = url.trim().trimEnd('/')
+        val peer = access(cleanUrl)?.device
+        if (cleanUrl.isNotEmpty() && !OllamaEndpoint.allowedManual(cleanUrl, BuildConfig.DEBUG) && peer == null) return
+        prefs.edit().putString(PREF_SERVER_URL, cleanUrl)
+            .putString(PREF_SERVER_AGENT, peer?.agentId)
+            .putString(PREF_SERVER_PIN, peer?.tlsFingerprint).apply()
         api = null // Force re-creation on next initialize
+        _availableModels.value = emptyList()
+        _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
+        _serverUrl.value = cleanUrl
     }
 
     /**
@@ -163,88 +249,54 @@ class LocalServerLLMEngine private constructor(
         Log.d(TAG, "Selected model: $modelName")
     }
 
-    /**
-     * Auto-reconnect using saved URL.
-     * If no URL is saved, attempts auto-discovery from cross-device connected devices.
-     */
+    /** Reconnect only to the destination explicitly chosen by the user. */
     fun autoConnectIfNeeded() {
-        if (_connectionStatus.value != ServerConnectionStatus.DISCONNECTED) return
-
-        if (_serverUrl.value.isNotBlank()) {
-            // Case 1: Saved URL exists — just reconnect
-            Log.d(TAG, "Auto-reconnecting to saved LLM server: ${_serverUrl.value}")
-            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-                initialize()
-            }
-        } else {
-            // Case 2: No saved URL — try auto-discovery from cross-device connected devices
-            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-                try {
-                    val crossDeviceManager = com.autonion.automationcompanion.features.cross_device_automation.CrossDeviceAutomationManager.getInstance(context)
-                    val devices = crossDeviceManager.deviceRepository.getAllDevices().first()
-                    val onlineDevice = devices.firstOrNull {
-                        it.isConnected
-                    }
-                    onlineDevice?.let { device ->
-                        val url = "http://${device.ipAddress}:11434"
-                        Log.d(TAG, "Auto-discovered desktop LLM server from cross-device: $url")
-                        setServerUrl(url)
-                        initialize()
-                    }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Cross-device auto-discovery skipped: ${e.message}")
-                }
-            }
-        }
+        if (connectionStatus.value == ServerConnectionStatus.DISCONNECTED && serverUrl.value.isNotBlank())
+            scope.launch { initialize() }
     }
 
     /**
      * Attempts to connect to the Ollama server and fetch available models.
      */
     override suspend fun initialize() = withContext(Dispatchers.IO) {
-        var url = _serverUrl.value.trim()
+        val url = _serverUrl.value.trim().trimEnd('/')
+        val session = access(url)
+        fun current() = url == serverUrl.value.trimEnd('/') && session === access(url)
         if (url.isBlank()) {
             _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
             Log.w(TAG, "No server URL configured")
             return@withContext
         }
-        if (!url.endsWith("/")) {
-            url += "/"
+        if (!hasAllowedEndpoint || (OllamaEndpoint.isAgent(url) && session == null) ||
+            (OllamaEndpoint.isManualLan(url) && !DesktopLan.canUseAddress(context))) {
+            close()
+            return@withContext
         }
 
         _connectionStatus.value = ServerConnectionStatus.CONNECTING
         Log.d(TAG, "Connecting to Ollama at $url")
 
         try {
-            val okHttpClient = OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(300, TimeUnit.SECONDS)
-                .writeTimeout(300, TimeUnit.SECONDS)
-                .build()
-
-            api = Retrofit.Builder()
-                .baseUrl(url)
-                .client(okHttpClient)
-                .addConverterFactory(GsonConverterFactory.create())
-                .build()
-                .create(OllamaApi::class.java)
-
-            val tagsResponse = api!!.listModels()
+            val remote = server(url)
+            val tagsResponse = remote.listModels()
+            if (!current()) return@withContext
+            api = remote
             val modelNames = tagsResponse.models.map { it.name }
             _availableModels.value = modelNames
 
             _connectionStatus.value = ServerConnectionStatus.CONNECTED
-            Log.d(TAG, "Connected! Available models: $modelNames")
+            Log.d(TAG, "Connected to Ollama (${modelNames.size} models)")
 
             // Auto-select first model if none was previously selected
             if (selectedModel.isNullOrBlank() && modelNames.isNotEmpty()) {
                 setModel(modelNames.first())
             }
         } catch (e: Exception) {
+            if (!current()) return@withContext
             _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
             _availableModels.value = emptyList()
             api = null
-            Log.e(TAG, "Failed to connect to Ollama server at $url", e)
+            Log.w(TAG, "Ollama connection unavailable (${e.javaClass.simpleName})")
         }
     }
 
@@ -253,8 +305,9 @@ class LocalServerLLMEngine private constructor(
      */
     suspend fun refreshModels() = withContext(Dispatchers.IO) {
         try {
-            val tagsResponse = api?.listModels() ?: return@withContext
-            _availableModels.value = tagsResponse.models.map { it.name }
+            val connected = api ?: return@withContext
+            val tagsResponse = connected.listModels()
+            if (api === connected) _availableModels.value = tagsResponse.models.map { it.name }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to refresh model list", e)
         }
@@ -289,7 +342,7 @@ class LocalServerLLMEngine private constructor(
         val currentApi = api
         val model = selectedModel
 
-        if (currentApi == null || model.isNullOrBlank()) {
+        if (currentApi == null || model.isNullOrBlank() || model !in _availableModels.value) {
             Log.w(TAG, "Server not connected or no model selected")
             return@withContext null
         }
@@ -324,7 +377,7 @@ class LocalServerLLMEngine private constructor(
 
             var elapsed = System.currentTimeMillis() - startTime
             var content = response.message.content.trim()
-            Log.d(TAG, "Server response in ${elapsed}ms (${response.eval_count} tokens): '$content'")
+            Log.d(TAG, "Server response in ${elapsed}ms (${response.eval_count} tokens)")
 
             // Fallback: If structured output returned empty, retry without format constraint
             if (content.isBlank()) {
@@ -342,13 +395,12 @@ class LocalServerLLMEngine private constructor(
                 )
                 elapsed = System.currentTimeMillis() - retryStart
                 content = response.message.content.trim()
-                Log.d(TAG, "Fallback response in ${elapsed}ms: '$content'")
+                Log.d(TAG, "Fallback response in ${elapsed}ms")
             }
 
             parseStructuredResponse(content)
         } catch (e: retrofit2.HttpException) {
-            val errorBody = e.response()?.errorBody()?.string()
-            Log.e(TAG, "Server inference failed with HTTP ${e.code()}: $errorBody", e)
+            Log.e(TAG, "Server inference failed with HTTP ${e.code()}")
             // Only disconnect on 404 (model not found) or 5xx (server crash)
             // Don't disconnect on transient errors — server is still alive
             if (e.code() == 404 || e.code() >= 500) {
@@ -388,7 +440,7 @@ class LocalServerLLMEngine private constructor(
         val currentApi = api
         val model = selectedModel
 
-        if (currentApi == null || model.isNullOrBlank()) {
+        if (currentApi == null || model.isNullOrBlank() || model !in _availableModels.value) {
             Log.w(TAG, "chatWithSchema: Server not connected or no model selected")
             return@withContext null
         }
@@ -412,7 +464,7 @@ class LocalServerLLMEngine private constructor(
             )
 
             var content = response.message.content.trim()
-            Log.d(TAG, "chatWithSchema response (${response.eval_count} tokens): $content")
+            Log.d(TAG, "chatWithSchema response (${response.eval_count} tokens)")
 
             // Fallback: If structured output returned empty, retry with simpler "json" constraint
             if (content.isBlank()) {
@@ -431,7 +483,7 @@ class LocalServerLLMEngine private constructor(
                     )
                 )
                 content = response.message.content.trim()
-                Log.d(TAG, "chatWithSchema Fallback response (${response.eval_count} tokens): $content")
+                Log.d(TAG, "chatWithSchema Fallback response (${response.eval_count} tokens)")
             }
 
             if (content.isBlank()) null else content
@@ -454,12 +506,16 @@ class LocalServerLLMEngine private constructor(
      */
     suspend fun chatSimpleJson(
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        expectedServer: String? = null,
+        expectedModel: String? = null
     ): String? = withContext(Dispatchers.IO) {
         val currentApi = api
         val model = selectedModel
 
-        if (currentApi == null || model.isNullOrBlank()) {
+        if (currentApi == null || model.isNullOrBlank() || model !in _availableModels.value ||
+            (expectedServer != null && expectedServer != serverUrl.value) ||
+            (expectedModel != null && expectedModel != model)) {
             Log.w(TAG, "chatSimpleJson: Server not connected or no model selected")
             return@withContext null
         }
@@ -479,7 +535,9 @@ class LocalServerLLMEngine private constructor(
                     format = "json",
                     options = mapOf("temperature" to 0.1, "num_ctx" to 2048),
                     think = false
-                )
+                ),
+                // Bind screen data to the server named in the recorder disclosure even during a reconnect.
+                url = expectedServer?.let { "${it.trimEnd('/')}/api/chat" } ?: "api/chat"
             )
 
             var content = response.message.content.trim()
@@ -487,11 +545,12 @@ class LocalServerLLMEngine private constructor(
             if (content.contains("</think>")) {
                 content = content.substringAfter("</think>").trim()
             }
-            Log.d(TAG, "chatSimpleJson response (${response.eval_count} tokens): $content")
+            Log.d(TAG, "chatSimpleJson completed (${response.eval_count} tokens)")
 
             if (content.isBlank()) null else content
         } catch (e: Exception) {
-            Log.e(TAG, "chatSimpleJson failed: ${e.javaClass.simpleName}", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "chatSimpleJson failed: ${e.javaClass.simpleName}")
             if (e is java.net.ConnectException || e is java.net.UnknownHostException) {
                 _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
             }
@@ -510,24 +569,26 @@ class LocalServerLLMEngine private constructor(
      * @param userPrompt The user's question
      * @return Plain text answer, or null on failure
      */
-    suspend fun chatForQA(
-        systemPrompt: String,
-        userPrompt: String
+    suspend fun chatForQA(systemPrompt: String, userPrompt: String): String? = chatWithHistory(listOf(
+        OllamaChatMessage("system", systemPrompt), OllamaChatMessage("user", userPrompt)
+    ))
+
+    suspend fun chatWithHistory(
+        messages: List<OllamaChatMessage>,
+        expectedServer: String? = null,
+        expectedModel: String? = null
     ): String? = withContext(Dispatchers.IO) {
         val currentApi = api
         val model = selectedModel
+        if ((expectedServer != null && expectedServer != serverUrl.value) ||
+            (expectedModel != null && expectedModel != model)) return@withContext null
 
-        if (currentApi == null || model.isNullOrBlank()) {
+        if (currentApi == null || model.isNullOrBlank() || model !in _availableModels.value) {
             Log.w(TAG, "chatForQA: Server not connected or no model selected")
             return@withContext null
         }
 
         try {
-            val messages = listOf(
-                OllamaChatMessage(role = "system", content = systemPrompt),
-                OllamaChatMessage(role = "user", content = userPrompt)
-            )
-
             val response = currentApi.chat(
                 OllamaChatRequest(
                     model = model,
@@ -596,7 +657,7 @@ class LocalServerLLMEngine private constructor(
             val objEnd = jsonString.lastIndexOf('}')
             
             if (objStart == -1 || objEnd <= objStart) {
-                Log.w(TAG, "No JSON object found in response: ${jsonString.take(200)}")
+                Log.w(TAG, "No JSON object found in response")
                 return null
             }
 
@@ -618,7 +679,7 @@ class LocalServerLLMEngine private constructor(
                 "SCROLL_UP" -> ActionType.SCROLL_UP
                 "FINISH" -> ActionType.FINISH
                 else -> {
-                    Log.w(TAG, "Unknown action: $actionStr")
+                    Log.w(TAG, "Unknown action in response")
                     return null // With structured output + enum, this shouldn't happen
                 }
             }
@@ -637,7 +698,7 @@ class LocalServerLLMEngine private constructor(
                 description = "ServerLLM: $actionStr on element[$elementIndex]"
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse structured response: ${raw.take(300)}", e)
+            Log.e(TAG, "Failed to parse structured response: ${e.javaClass.simpleName}")
             null
         }
     }

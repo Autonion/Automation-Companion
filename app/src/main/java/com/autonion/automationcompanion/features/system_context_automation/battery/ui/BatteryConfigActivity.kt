@@ -5,9 +5,8 @@ import com.autonion.automationcompanion.features.system_context_automation.share
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.provider.ContactsContract
 import android.widget.Toast
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.*
@@ -53,36 +52,7 @@ import kotlinx.serialization.json.Json
 
 class BatteryConfigActivity : AppCompatActivity() {
 
-    private var contactPickerActionIndex: Int = -1
     private var appPickerActionIndex = -1
-
-    private val pickContactLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK && res.data != null) {
-            val uri: android.net.Uri? = res.data!!.data
-            uri?.let { u ->
-                val num = fetchPhoneNumberFromContact(u)
-                if (!num.isNullOrBlank()) {
-                    if (contactPickerActionIndex >= 0 && contactPickerActionIndex < configuredActionsState.size) {
-                        val smsAction = configuredActionsState.getOrNull(contactPickerActionIndex)
-                        if (smsAction is ConfiguredAction.SendSms) {
-                            val updatedContacts = if (smsAction.contactsCsv.isBlank())
-                                num else "${smsAction.contactsCsv};$num"
-                            configuredActionsState = configuredActionsState.mapIndexed { idx, action ->
-                                if (idx == contactPickerActionIndex) {
-                                    smsAction.copy(contactsCsv = updatedContacts)
-                                } else {
-                                    action
-                                }
-                            }
-                            contactPickerActionIndex = -1
-                        }
-                    }
-                } else {
-                    Toast.makeText(this, "No number in contact", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
 
     private val appPickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -119,55 +89,35 @@ class BatteryConfigActivity : AppCompatActivity() {
         appPickerLauncher.launch(intent)
     }
 
-    private val contactPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
-    private fun pickContact(actionIndex: Int) {
-        contactPickerActionIndex = actionIndex
-        if (androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_CONTACTS
-            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            contactPermissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
-            return
-        }
-        val pick = Intent(
-            Intent.ACTION_PICK,
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-        )
-        pickContactLauncher.launch(pick)
-    }
-
-    private fun fetchPhoneNumberFromContact(uri: android.net.Uri): String? {
-        var number: String? = null
-        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER)
-        val cursor = contentResolver.query(uri, projection, null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) number = it.getString(0)
-        }
-        return number
-    }
-
     private var slotId: Long = -1L
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (slotId != -1L && !loaded) return
+        outState.putSerializable("draft.actions", ArrayList(configuredActionsState))
+        outState.putInt("draft.appPickerActionIndex", appPickerActionIndex)
+    }
+
+    private var loaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
         slotId = intent.getLongExtra("slotId", -1L)
-        if (slotId != -1L) {
-            loadSlotData(slotId)
-        }
+        if (savedInstanceState?.containsKey("draft.actions") == true) {
+            appPickerActionIndex = savedInstanceState.getInt("draft.appPickerActionIndex", -1)
+            @Suppress("DEPRECATION")
+            configuredActionsState = (savedInstanceState.getSerializable("draft.actions") as List<*>)
+                .filterIsInstance<ConfiguredAction>()
+            loaded = true
+        } else if (slotId != -1L) loadSlotData(slotId)
 
-        setContent {
+        setEdgeToEdgeContent {
             com.autonion.automationcompanion.ui.theme.AppTheme {
                 BatteryConfigScreen(
                     onBack = { finish() },
                     configuredActions = configuredActionsState,
                     onActionsChanged = { configuredActionsState = it },
                     onPickAppClicked = { actionIndex -> openAppPicker(actionIndex) },
-                    onPickContactClicked = { actionIndex -> pickContact(actionIndex) },
                     initialBatteryPercentage = loadedBatteryPercentage,
                     initialThresholdType = loadedThresholdType,
                     isEditing = slotId != -1L,
@@ -197,6 +147,7 @@ class BatteryConfigActivity : AppCompatActivity() {
             val loadedActions = ActionBuilder.toConfiguredActions(this@BatteryConfigActivity, slot.actions)
 
             CoroutineScope(Dispatchers.Main).launch {
+                loaded = true
                 configuredActionsState = loadedActions
                 config?.let {
                     loadedBatteryPercentage = it.batteryPercentage
@@ -219,7 +170,6 @@ fun BatteryConfigScreen(
     configuredActions: List<ConfiguredAction>,
     onActionsChanged: (List<ConfiguredAction>) -> Unit,
     onPickAppClicked: (Int) -> Unit,
-    onPickContactClicked: (Int) -> Unit = { _ -> },
     initialBatteryPercentage: Int = 20,
     initialThresholdType: TriggerConfig.Battery.ThresholdType = TriggerConfig.Battery.ThresholdType.REACHES_OR_BELOW,
     isEditing: Boolean = false,
@@ -228,8 +178,8 @@ fun BatteryConfigScreen(
     val context = LocalContext.current
     val isDark = isSystemInDarkTheme()
 
-    var batteryPercentage by remember(initialBatteryPercentage) { mutableIntStateOf(initialBatteryPercentage) }
-    var thresholdType by remember(initialThresholdType) { mutableStateOf(initialThresholdType) }
+    var batteryPercentage by androidx.compose.runtime.saveable.rememberSaveable(initialBatteryPercentage) { mutableIntStateOf(initialBatteryPercentage) }
+    var thresholdType by androidx.compose.runtime.saveable.rememberSaveable(initialThresholdType) { mutableStateOf(initialThresholdType) }
 
     val animatedPercentage by animateIntAsState(
         targetValue = batteryPercentage,
@@ -377,7 +327,6 @@ fun BatteryConfigScreen(
                             context = context,
                             configuredActions = configuredActions,
                             onActionsChanged = onActionsChanged,
-                            onPickContactClicked = onPickContactClicked,
                             onPickAppClicked = onPickAppClicked
                         )
                     }

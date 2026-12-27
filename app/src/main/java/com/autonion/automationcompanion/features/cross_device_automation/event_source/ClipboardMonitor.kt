@@ -1,185 +1,131 @@
 package com.autonion.automationcompanion.features.cross_device_automation.event_source
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Base64
 import android.util.Log
-import android.view.accessibility.AccessibilityEvent
 import com.autonion.automationcompanion.AccessibilityFeature
 import com.autonion.automationcompanion.features.cross_device_automation.domain.RawEvent
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventReceiver
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
-class ClipboardMonitor(
-    private val context: Context,
-    private val eventReceiver: EventReceiver
+/** A listener and its pending reads belong to one connected, opted-in session. */
+internal class ClipboardMonitor(
+    private val eventReceiver: EventReceiver,
+    private val canSync: () -> Boolean,
+    private val readClip: (ClipboardManager) -> ClipData? = { it.primaryClip }
 ) : AccessibilityFeature {
+    private var session: Session? = null
 
-    private var activeService: AccessibilityService? = null
-    private var clipboardManager: ClipboardManager? = null
-    private val TAG = "ClipboardMonitor"
-    private var isMonitoring = false
-    private var lastClipboardContent: String? = null
-    private var lastImageHash: Int? = null
+    override fun onServiceConnected(service: AccessibilityService) = start(service)
 
-    // Maximum image size for sync: 5MB base64 (approx 3.75MB raw)
-    private val MAX_IMAGE_BYTES = 5 * 1024 * 1024
-
-    override fun onServiceConnected(service: AccessibilityService) {
-        Log.d(TAG, "Accessibility Service Connected: $service")
-        activeService = service
-        clipboardManager = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        start()
-    }
-    
-    override fun onServiceDisconnected() {
-        Log.d(TAG, "Accessibility Service Disconnected")
+    internal fun start(context: Context) {
         stop()
-        activeService = null
-        clipboardManager = null
-    }
-
-    private val listener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (!isMonitoring) return@OnPrimaryClipChangedListener
-        readAndBroadcastClipboard()
-    }
-
-    fun checkNow(activityContext: Context? = null) {
-        // If activityContext is provided, use it (Foreground check)
-        // Otherwise try activeService (Background/Service check)
-        readAndBroadcastClipboard(activityContext)
-    }
-
-    private fun readAndBroadcastClipboard(contextOverride: Context? = null) {
-        val effectiveContext = contextOverride ?: activeService as? Context
-        val manager: ClipboardManager? = if (contextOverride != null) {
-            contextOverride.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        } else {
-            activeService?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        }
-
-        if (manager == null) {
-            return 
-        }
-
+        if (!canSync()) return
+        val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+        val next = Session(context, manager)
+        session = next
         try {
-            val clip = manager.primaryClip
-            if (clip == null || clip.itemCount == 0) return
-
-            val item = clip.getItemAt(0)
-            val description = clip.description
-
-            // Check for image content first
-            if (effectiveContext != null && description != null) {
-                for (i in 0 until description.mimeTypeCount) {
-                    val mimeType = description.getMimeType(i)
-                    if (mimeType.startsWith("image/")) {
-                        handleImageClipboard(item, mimeType, effectiveContext)
-                        return
-                    }
-                }
-            }
-
-            // Text content
-            val text = item.text?.toString()
-            if (!text.isNullOrEmpty() && text != lastClipboardContent) {
-                Log.d(TAG, "Clipboard content changed/detected: '$text'")
-                lastClipboardContent = text
-                
-                CoroutineScope(Dispatchers.IO).launch {
-                    val event = RawEvent(
-                        id = UUID.randomUUID().toString(),
-                        timestamp = System.currentTimeMillis(),
-                        type = "clipboard.text_copied",
-                        payload = mapOf("text" to text),
-                        sourceDeviceId = "local"
-                    )
-                    eventReceiver.onEventReceived(event)
-                }
-            }
-        } catch (e: Exception) {
-            // This is expected to fail in background on Android 10+
-            // We ignore it here because we will re-check on 'onResume' via checkNow()
-            Log.v(TAG, "Failed to read clipboard (likely background restriction): ${e.message}")
+            manager.addPrimaryClipChangedListener(next.listener)
+        } catch (_: RuntimeException) {
+            stop()
+            Log.w(TAG, "Could not register clipboard listener")
         }
     }
 
-    private fun handleImageClipboard(
-        item: android.content.ClipData.Item,
-        mimeType: String,
-        effectiveContext: Context
-    ) {
-        val uri = item.uri ?: return
-
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val inputStream = effectiveContext.contentResolver.openInputStream(uri)
-                if (inputStream == null) {
-                    Log.w(TAG, "Could not open input stream for image URI: $uri")
-                    return@launch
-                }
-
-                val bytes = inputStream.use { it.readBytes() }
-                if (bytes.isEmpty()) return@launch
-
-                // Deduplicate by hash
-                val hash = bytes.contentHashCode()
-                if (hash == lastImageHash) return@launch
-                lastImageHash = hash
-
-                // Size check
-                if (bytes.size > MAX_IMAGE_BYTES) {
-                    Log.w(TAG, "Image too large for clipboard sync: ${bytes.size / 1024}KB (max ${MAX_IMAGE_BYTES / 1024}KB)")
-                    return@launch
-                }
-
-                val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                Log.d(TAG, "Image clipboard detected: $mimeType, ${bytes.size / 1024}KB")
-
-                val event = RawEvent(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = System.currentTimeMillis(),
-                    type = "clipboard.image_copied",
-                    payload = mapOf(
-                        "image_base64" to base64,
-                        "mime_type" to mimeType,
-                        "size_bytes" to bytes.size.toString()
-                    ),
-                    sourceDeviceId = "local"
-                )
-                eventReceiver.onEventReceived(event)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to read image from clipboard: ${e.message}")
-            }
-        }
-    }
-
-    fun start() {
-        if (isMonitoring || clipboardManager == null) return
-        isMonitoring = true
-        Log.d(TAG, "Clipboard monitoring started (Listener Mode)")
-        try {
-            clipboardManager?.addPrimaryClipChangedListener(listener)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to add clipboard listener", e)
-        }
-    }
+    override fun onServiceDisconnected() = stop()
 
     fun stop() {
-        if (!isMonitoring) return
-        isMonitoring = false
+        val previous = session ?: return
+        session = null
+        previous.scope.cancel()
         try {
-            clipboardManager?.removePrimaryClipChangedListener(listener)
-        } catch (e: Exception) {
-             Log.e(TAG, "Failed to remove clipboard listener", e)
+            previous.manager.removePrimaryClipChangedListener(previous.listener)
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "Could not remove clipboard listener")
         }
-        Log.d(TAG, "Clipboard monitoring stopped")
     }
 
+    fun checkNow(context: Context?) {
+        session?.read(context)
+    }
 
+    private inner class Session(val context: Context, val manager: ClipboardManager) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { read(null) }
+        private var lastText: String? = null
+        private var lastImageHash: Int? = null
+
+        fun read(foreground: Context?) {
+            // A change callback or a delayed foreground check can outlive a toggle.
+            if (session !== this || !canSync()) return
+            val clip = try {
+                readClip(foreground?.getSystemService(ClipboardManager::class.java) ?: manager)
+            } catch (_: RuntimeException) {
+                // Android may deny background reads. Check again on foreground.
+                null
+            } ?: return
+            if (clip.itemCount == 0) return
+            val item = clip.getItemAt(0)
+            val imageType = (0 until clip.description.mimeTypeCount)
+                .map { clip.description.getMimeType(it) }.firstOrNull { it.startsWith("image/") }
+            if (imageType != null) {
+                val uri = item.uri ?: return
+                scope.launch {
+                    if (!canSync()) return@launch
+                    val bytes = try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                if (output.size() + count > MAX_IMAGE_BYTES) return@launch
+                                output.write(buffer, 0, count)
+                            }
+                            output.toByteArray()
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        null
+                    } ?: return@launch
+                    if (bytes.isEmpty() || !canSync()) return@launch
+                    val hash = bytes.contentHashCode()
+                    synchronized(this@Session) {
+                        if (hash == lastImageHash) return@launch
+                        lastImageHash = hash
+                    }
+                    publish("clipboard.image_copied", mapOf(
+                        "image_base64" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+                        "mime_type" to imageType, "size_bytes" to bytes.size.toString()
+                    ))
+                }
+                return
+            }
+            val text = item.text?.toString()
+            if (text.isNullOrEmpty() || text == lastText) return
+            lastText = text
+            scope.launch { publish("clipboard.text_copied", mapOf("text" to text)) }
+        }
+
+        private suspend fun publish(type: String, payload: Map<String, String>) {
+            currentCoroutineContext().ensureActive()
+            if (!canSync()) return
+            eventReceiver.onEventReceived(RawEvent(
+                id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(),
+                type = type, payload = payload, sourceDeviceId = "local"
+            ))
+        }
+    }
+
+    private companion object {
+        const val TAG = "ClipboardMonitor"
+        const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
+    }
 }
 

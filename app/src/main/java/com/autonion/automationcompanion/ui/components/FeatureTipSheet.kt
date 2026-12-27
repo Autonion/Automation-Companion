@@ -2,13 +2,15 @@
 package com.autonion.automationcompanion.ui.components
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircle
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -17,11 +19,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -44,22 +44,19 @@ private val AccentBlue = Color(0xFF448AFF)
  * @param title         Feature name displayed at the top
  * @param tips          List of tip strings. Text wrapped in ** ** is rendered bold + accented.
  * @param icon          Feature icon
- * @param iconColor     Icon container color
- * @param youtubeLink   Optional YouTube tutorial URL
+ * @param tutorial      Optional tutorial for this feature
  * @param onDismiss     Called when "Got it" is tapped — caller should mark tip as seen
  * @param onShowWalkthrough  Optional — if provided, shows a "Show me how" button
  */
 @Composable
-fun FeatureTipSheet(
+internal fun FeatureTipSheet(
     title: String,
     tips: List<String>,
-    icon: ImageVector,
-    iconColor: Color,
-    youtubeLink: String? = null,
+    icon: HomeGlyph,
+    tutorial: Tutorial? = null,
     onDismiss: () -> Unit,
     onShowWalkthrough: (() -> Unit)? = null
 ) {
-    val uriHandler = LocalUriHandler.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val isDark = isSystemInDarkTheme()
@@ -71,59 +68,27 @@ fun FeatureTipSheet(
     val buttonBgColor = if (isDark) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val buttonTextColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = sheetBg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(dragHandleColor)
-            )
-        },
-        tonalElevation = 0.dp
-    ) {
+    val fold = com.autonion.automationcompanion.ui.separatingFold()
+    val tabletop = fold?.orientation == androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL
+    val tipsContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (fold != null) 16.dp else 24.dp)
+                .padding(top = if (fold != null) 16.dp else 0.dp, bottom = if (fold != null) 16.dp else 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // ── Icon ──
-            val infiniteTransition = rememberInfiniteTransition(label = "tip_icon")
-            val iconScale by infiniteTransition.animateFloat(
-                initialValue = 0.95f,
-                targetValue = 1.05f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "icon_pulse"
-            )
-
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .scale(iconScale)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(iconColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
+            if (!tabletop) AmbientMotionBox(Modifier.size(64.dp)) {
+                val time by rememberAmbientTime(4000)
+                HomeIcon(icon, Modifier.size(60.dp).align(Alignment.Center).graphicsLayer {
+                    scaleX = .95f + .1f * ambientPulse(time, 2000)
+                    scaleY = scaleX
+                })
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            if (!tabletop) Spacer(modifier = Modifier.height(16.dp))
 
             // ── Title ──
             Text(
@@ -134,16 +99,16 @@ fun FeatureTipSheet(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            if (!tabletop) Spacer(modifier = Modifier.height(6.dp))
 
-            Text(
+            if (!tabletop) Text(
                 text = "Quick tips to get started",
                 color = secondaryTextColor,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(if (tabletop) 10.dp else 20.dp))
 
             // ── Tips List ──
             Surface(
@@ -161,7 +126,7 @@ fun FeatureTipSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(if (tabletop) 10.dp else 24.dp))
 
             // ── Action Buttons ──
             Row(
@@ -173,7 +138,7 @@ fun FeatureTipSheet(
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = buttonBgColor,
                         contentColor = buttonTextColor
@@ -196,7 +161,7 @@ fun FeatureTipSheet(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.Transparent,
                             contentColor = Color.White
@@ -206,7 +171,7 @@ fun FeatureTipSheet(
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth().heightIn(min = 48.dp)
                                 .background(
                                     Brush.horizontalGradient(
                                         listOf(AccentPurple, AccentBlue)
@@ -236,29 +201,34 @@ fun FeatureTipSheet(
                 }
             }
 
-            // ── YouTube Tutorial Link ──
-            if (youtubeLink != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                TextButton(
-                    onClick = { uriHandler.openUri(youtubeLink) },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = secondaryTextColor
-                    )
-                ) {
-                    Icon(
-                        Icons.Default.PlayCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = secondaryTextColor
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "Watch Video Tutorial",
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            if (tutorial != null) TutorialTextButton(tutorial, secondaryTextColor)
         }
+    }
+    if (fold != null) {
+        FoldDialog(fold, onDismiss, dismissOutside = true) {
+            Surface(Modifier.padding(12.dp), shape = RoundedCornerShape(24.dp), color = sheetBg,
+                contentColor = textColor, content = tipsContent)
+        }
+    } else ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        // Material 3 uses the sheet's content color to choose system bar icon contrast.
+        contentColor = textColor,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(dragHandleColor)
+            )
+        },
+        tonalElevation = 0.dp
+    ) {
+        tipsContent()
     }
 }
 

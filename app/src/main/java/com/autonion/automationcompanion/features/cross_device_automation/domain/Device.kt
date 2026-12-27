@@ -11,6 +11,8 @@ enum class DeviceRole {
 
 enum class DeviceStatus {
     ONLINE,
+    // Only an existing authenticated session may outlive an expired mDNS record.
+    UNADVERTISED,
     OFFLINE,
     UNKNOWN
 }
@@ -29,9 +31,13 @@ data class Device(
     val isSelected: Boolean = false,
     val isServiceOnly: Boolean = false,
     val agentId: String? = null,
+    val tlsFingerprint: String? = null,
     val isPaired: Boolean = false,
     val isPairingRequired: Boolean = false,
-    val connectionState: ConnectionState = ConnectionState.DISCONNECTED
+    val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val manualAddress: Boolean = false,
+    // Available only from a current system discovery callback. Never persist this grant.
+    @Transient val discoveredNetwork: android.net.Network? = null
 ) {
     val isConnected: Boolean get() = connectionState == ConnectionState.CONNECTED
 }

@@ -14,6 +14,22 @@ object TextMatching {
     fun score(candidate: String?, target: String): Float =
         scoreNormalized(normalize(candidate.orEmpty()), normalize(target))
 
+    private val age = Regex("""[0-9]{1,3}\s*(?:min|mins|m|h|hr|hrs|d|minutes?|hours?|days?)(?: ago)?""")
+
+    /** A changing timestamp must be a whole child label. Match all other fields
+     * exactly, including numbers, and require both a headline and another label. */
+    internal fun sameCardWithNewAge(normalizedTarget: String, fields: List<String>): Boolean {
+        if (fields.size < 3) return false
+        val parts = fields.map(::normalize).filter { it.isNotEmpty() }
+        val i = parts.indices.singleOrNull { age.matches(parts[it]) } ?: return false
+        if (parts.size < 3 || parts.none { it.length >= 24 && it.count { c -> c == ' ' } >= 3 }) return false
+        val prefix = parts.take(i).joinToString(" ").let { if (it.isEmpty()) it else "$it " }
+        val suffix = parts.drop(i + 1).joinToString(" ").let { if (it.isEmpty()) it else " $it" }
+        if (!normalizedTarget.startsWith(prefix) || !normalizedTarget.endsWith(suffix) ||
+            normalizedTarget.length <= prefix.length + suffix.length) return false
+        return age.matches(normalizedTarget.substring(prefix.length, normalizedTarget.length - suffix.length))
+    }
+
     internal fun scoreNormalized(candidate: String, target: String): Float {
         if (candidate.isEmpty() || target.isEmpty()) return 0f
         if (candidate == target) return 1f

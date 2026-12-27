@@ -6,7 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.provider.Settings
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureActivity
 import androidx.core.app.NotificationCompat
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.system_context_automation.location.ui.EnableLocationActivity
@@ -62,15 +62,10 @@ object FallbackFlow {
         nm.notify(NOTIF_ID_ENABLE_LOCATION, notif)
     }
 
-    /**
-     * Used when Accessibility permission isn't enabled at all. This notification opens
-     * the system Accessibility settings where the user must enable the service.
-     */
+    /** Ask in the app before sending the user to Android Settings. */
     fun showEnableAccessibilityNotification(ctx: Context) {
         ensureChannel(ctx)
-        val settingsIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        val settingsIntent = Intent(ctx, AccessibilityDisclosureActivity::class.java)
         val pi = PendingIntent.getActivity(
             ctx,
             0,
@@ -81,7 +76,7 @@ object FallbackFlow {
         val notif = NotificationCompat.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_accessibility) // replace with your icon
             .setContentTitle("Enable Automation Accessibility")
-            .setContentText("Tap to open Accessibility settings and enable the automation helper.")
+            .setContentText("Tap to review Accessibility access for your automations.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)

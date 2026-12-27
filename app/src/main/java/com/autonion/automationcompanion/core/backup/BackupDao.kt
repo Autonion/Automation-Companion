@@ -11,6 +11,7 @@ import com.autonion.automationcompanion.features.omni_chatbot.data.db.OmniChatMe
 
 @Dao
 interface BackupDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM slots)") suspend fun hasRules(): Boolean
     @Query("SELECT * FROM slots ORDER BY id") suspend fun slots(): List<Slot>
     @Query("SELECT * FROM execution_logs ORDER BY id") suspend fun logs(): List<ExecutionLog>
     @Query("SELECT * FROM omni_chat_sessions") suspend fun sessions(): List<OmniChatSessionEntity>

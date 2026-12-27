@@ -1,18 +1,31 @@
 package com.autonion.automationcompanion.features.visual_trigger.ui
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderNodeEditor
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
 import com.autonion.automationcompanion.features.visual_trigger.service.CaptureOverlayService
 import com.autonion.automationcompanion.ui.theme.AppTheme
 
 class VisionEditorActivity : ComponentActivity() {
+    private var savedPath: String? = null
+
+    private var recording: kotlinx.coroutines.DisposableHandle? = null
+
+    override fun onDestroy() {
+        recording?.dispose()
+        if (isFinishing) RecorderNodeEditor.finish(intent.getStringExtra(RecorderNodeEditor.SESSION), savedPath)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recording = RecorderNodeEditor.bind(this)
+        if (isFinishing) return
 
         val imagePath = intent.getStringExtra("IMAGE_PATH")
         val presetId = intent.getStringExtra("PRESET_ID")
@@ -31,7 +44,7 @@ class VisionEditorActivity : ComponentActivity() {
             return
         }
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 VisionEditorScreen(
                     imagePath = imagePath ?: "",
@@ -40,8 +53,10 @@ class VisionEditorActivity : ComponentActivity() {
                     presetName = presetName,
                     isFlowMode = isFlowMode,
                     flowNodeId = flowNodeId,
+                    proposedRegion = intent.getParcelableExtra(RecorderNodeEditor.PROPOSED_REGION),
                     onSaved = { savedId ->
-                        if (isFlowMode && flowNodeId != null && savedId != null) {
+                        if (intent.hasExtra(RecorderNodeEditor.SESSION)) savedPath = savedId
+                        else if (isFlowMode && flowNodeId != null && savedId != null) {
                             val resultIntent = Intent(FlowOverlayContract.ACTION_FLOW_VISION_DONE).apply {
                                 putExtra(FlowOverlayContract.EXTRA_RESULT_NODE_ID, flowNodeId)
                                 putExtra(FlowOverlayContract.EXTRA_RESULT_FILE_PATH, savedId)
@@ -57,8 +72,8 @@ class VisionEditorActivity : ComponentActivity() {
                         finish()
                     },
                     onRecapture = {
-                        // Just close this activity — overlay will re-show and user can capture again
-                        showOverlayAgain(null)
+                        if (intent.hasExtra(RecorderNodeEditor.SESSION)) savedPath = RecorderNodeEditor.RECAPTURE
+                        else showOverlayAgain(null)
                         finish()
                     },
                     flowVisionJson = flowVisionJson

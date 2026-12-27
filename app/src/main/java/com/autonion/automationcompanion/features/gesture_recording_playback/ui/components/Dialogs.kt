@@ -29,26 +29,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.autonion.automationcompanion.features.gesture_recording_playback.managers.PresetManager
 
 private const val DIALOG_ANIM_DURATION = 220
 
 @Composable
 fun NewPresetDialog(
     existingPresetNames: Set<String> = emptySet(),
-    onCreate: (String) -> Unit,
+    onCreate: suspend (String) -> String?,
     onCancel: () -> Unit
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val scale = remember { Animatable(0.9f) }
     val alpha = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val trimmedText = text.trim()
-    val nameError = when {
-        text.isNotEmpty() && trimmedText.isEmpty() -> "Preset name is required"
-        trimmedText.isNotEmpty() && existingPresetNames.any { it.equals(trimmedText, ignoreCase = true) } ->
-            "A preset with this name already exists"
-        else -> null
-    }
+    val nameError = if (text.isEmpty()) null else PresetManager.nameError(trimmedText)
+        ?: "A preset with this name already exists".takeIf {
+            existingPresetNames.any { existing -> existing.equals(trimmedText, ignoreCase = true) }
+        }
 
     LaunchedEffect(Unit) {
         scale.animateTo(1f, tween(DIALOG_ANIM_DURATION, easing = FastOutSlowInEasing))
@@ -64,7 +66,7 @@ fun NewPresetDialog(
     }
 
     Dialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = { if (!saving) onCancel() },
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
@@ -91,11 +93,12 @@ fun NewPresetDialog(
                 )
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { text = it; saveError = null },
+                    enabled = !saving,
                     label = { Text("Preset name") },
-                    isError = nameError != null,
+                    isError = nameError != null || saveError != null,
                     supportingText = {
-                        nameError?.let { Text(it) }
+                        (nameError ?: saveError)?.let { Text(it) }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -108,16 +111,20 @@ fun NewPresetDialog(
                         .padding(top = 24.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { dismissThen(onCancel) }) {
+                    TextButton(enabled = !saving, onClick = { dismissThen(onCancel) }) {
                         Text("Cancel")
                     }
                     Button(
                         onClick = {
-                            dismissThen {
-                                if (trimmedText.isNotEmpty() && nameError == null) onCreate(trimmedText)
+                            if (!saving) {
+                                saving = true
+                                scope.launch {
+                                    try { saveError = onCreate(trimmedText) }
+                                    finally { saving = false }
+                                }
                             }
                         },
-                        enabled = trimmedText.isNotEmpty() && nameError == null
+                        enabled = !saving && trimmedText.isNotEmpty() && nameError == null
                     ) {
                         Text("Create")
                     }

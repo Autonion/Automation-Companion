@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.view.WindowManager
 import com.autonion.automationcompanion.features.visual_trigger.core.VisionMediaProjection
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -11,7 +13,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MediaProjectionCore(
-    context: Context,
+    private val context: Context,
     projectionManager: MediaProjectionManager,
     onProjectionLost: (() -> Unit)? = null
 ) {
@@ -32,12 +34,30 @@ class MediaProjectionCore(
     fun requestFreshFrame(): Int =
         projection.resizeCapture(captureWidth, captureHeight, captureDensity)
 
-    fun startProjection(resultCode: Int, data: Intent, width: Int, height: Int, density: Int) {
-        captureWidth = width
-        captureHeight = height
-        captureDensity = density
-        projection.startProjection(resultCode, data, width, height, density)
+    /** The source display may have changed since the user first allowed sharing. */
+    internal fun refreshDisplaySize() {
+        val wm = context.getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            captureWidth = bounds.width()
+            captureHeight = bounds.height()
+            captureDensity = context.resources.configuration.densityDpi
+        } else {
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            captureWidth = metrics.widthPixels
+            captureHeight = metrics.heightPixels
+            captureDensity = metrics.densityDpi
+        }
     }
+
+    fun startProjection(resultCode: Int, data: Intent) {
+        refreshDisplaySize()
+        projection.startProjection(resultCode, data, captureWidth, captureHeight, captureDensity)
+    }
+
+    internal fun pauseFrames() = projection.detachReader()
 
     /** A new output surface excludes queued frames and refreshes even an otherwise static screen. */
     suspend fun captureFreshBitmap(timeoutMs: Long = 1500): Bitmap? {

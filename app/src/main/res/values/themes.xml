@@ -5,7 +5,11 @@
         <!-- <item name="colorPrimary">@color/my_light_primary</item> -->
     </style>
 
-    <style name="Theme.AutomationCompanion" parent="Base.Theme.AutomationCompanion" />
+    <style name="Theme.AutomationCompanion" parent="Base.Theme.AutomationCompanion">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/legacy_navigation_bar</item>
+        <item name="android:enforceNavigationBarContrast" tools:targetApi="q">true</item>
+    </style>
 
     <!-- Splash Screen Starting Theme -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">

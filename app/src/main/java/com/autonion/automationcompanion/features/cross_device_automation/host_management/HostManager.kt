@@ -10,7 +10,10 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.util.Log
 import com.autonion.automationcompanion.features.cross_device_automation.domain.*
+import com.autonion.automationcompanion.features.cross_device_automation.networking.DesktopLan
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import java.net.Inet4Address
 import java.util.UUID
@@ -19,13 +22,13 @@ import kotlin.coroutines.resume
 /** NSD callbacks and the resolve queue are serialized on Main. Every scan has a generation. */
 class HostManager(context: Context, private val deviceRepository: DeviceRepository,
     private val onNetworkReady: () -> Unit = {},
-    private val onDeviceResolved: (String) -> Unit = {},
+    private val onDeviceResolved: (String, Boolean) -> Unit = { _, _ -> },
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val refreshIntervalMs: Long = 15_000L) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val scope = CoroutineScope(dispatcher + SupervisorJob())
-    private val serviceType = "_myautomation._tcp"
+    private val serviceType = DesktopLan.SERVICE_TYPE
     private var enabled = false
     private var generation = 0L
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -39,11 +42,54 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
     private val resolveRetries = mutableMapOf<String, Job>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkRefresh: Job? = null
+    private val message = MutableStateFlow<String?>(null)
+    val discoveryMessage = message.asStateFlow()
+    private val scoped = if (Build.VERSION.SDK_INT >= 37 && DesktopLan.scoped(context)) {
+        ScopedDesktopDiscovery(nsdManager, serviceType, context.mainExecutor, scope,
+            publish = { info, chosen -> publish(info, info.serviceName, chosen) },
+            lost = { name, network ->
+                deviceIds[name]?.let { id -> deviceRepository.mutateDevice(id) { device ->
+                    if (!device.manualAddress && device.name == name &&
+                        (network == null || device.discoveredNetwork == network))
+                        device.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+                    else device
+                } }
+            },
+            unadvertised = { name, network ->
+                val available = connectivity.getNetworkCapabilities(network) != null
+                deviceIds[name]?.let { id -> deviceRepository.mutateDevice(id) { device ->
+                    if (device.manualAddress || device.name != name || device.discoveredNetwork != network) device
+                    else if (available && device.isConnected && device.isSelected && device.isPaired && !device.isServiceOnly)
+                        device.copy(status = DeviceStatus.UNADVERTISED)
+                    else device.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+                } }
+            },
+            message = { message.value = it })
+    } else null
+
+    fun chooseDesktop() {
+        if (Build.VERSION.SDK_INT >= 37) scoped?.choose()
+    }
+
+    fun refreshAccess() {
+        if (Build.VERSION.SDK_INT >= 37) scoped?.refresh()
+    }
 
     fun startDiscovery() { scope.launch {
         if (enabled) return@launch
         enabled = true
         val epoch = ++generation
+        if (Build.VERSION.SDK_INT >= 37 && scoped != null) {
+            scoped.start()
+            watchNetworks()
+            refresh = scope.launch {
+                while (current(epoch)) {
+                    delay(refreshIntervalMs)
+                    scoped.refresh()
+                }
+            }
+            return@launch
+        }
         discover(epoch)
         watchNetworks()
         refresh = scope.launch {
@@ -58,6 +104,7 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
 
     fun stopDiscovery() { scope.launch {
         enabled = false; generation++
+        if (Build.VERSION.SDK_INT >= 37) scoped?.stop()
         networkRefresh?.cancel(); networkRefresh = null
         networkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         networkCallback = null
@@ -86,8 +133,22 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
                     }
                 }
             } }
-            override fun onAvailable(network: Network) = changed()
-            override fun onLost(network: Network) = changed()
+            override fun onAvailable(network: Network) {
+                if (scoped == null) changed()
+            }
+            override fun onLost(network: Network) {
+                if (scoped == null) return changed()
+                scope.launch {
+                    if (!enabled || networkCallback !== identity) return@launch
+                    for (id in deviceIds.values.toSet()) {
+                        deviceRepository.mutateDevice(id) {
+                            if (it.discoveredNetwork == network)
+                                it.copy(status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+                            else it
+                        }
+                    }
+                }
+            }
         }
         networkCallback = callback
         try {
@@ -197,30 +258,43 @@ class HostManager(context: Context, private val deviceRepository: DeviceReposito
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun publish(info: NsdServiceInfo, serviceName: String): Boolean {
+    private suspend fun publish(info: NsdServiceInfo, serviceName: String, chosen: Boolean = false): Boolean {
         // The desktop serves IPv4. Prefer the address resolved on this network over its TXT fallback.
         val address = if (Build.VERSION.SDK_INT >= 34) {
-            info.hostAddresses.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
+            info.hostAddresses.filterIsInstance<Inet4Address>().firstOrNull {
+                !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isMulticastAddress
+            }?.hostAddress
         } else (info.host as? Inet4Address)?.hostAddress
         val txt = info.attributes
         val fallback = txt["host"]?.toString(Charsets.UTF_8)?.takeIf { host ->
             val octets = host.split('.')
             octets.size == 4 && octets.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
         }
-        val ipv4 = address ?: fallback ?: return false
+        // The picker grants only resolved addresses on this specific network. A TXT field
+        // can point elsewhere, and a cached IP is not proof of an Android grant.
+        val route = if (scoped != null && Build.VERSION.SDK_INT >= 37) info.network ?: return false else null
+        val ipv4 = address ?: fallback?.takeIf { scoped == null } ?: return false
         if (info.port !in 1..65535) return false
         val agentId = txt["device_id"]?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
         val agent = txt["agent"]?.toString(Charsets.UTF_8).orEmpty()
         val serviceOnly = txt["prelogin"]?.toString(Charsets.UTF_8).equals("true", true) ||
             agent.contains("prelogin", true)
         val id = agentId ?: UUID.nameUUIDFromBytes(serviceName.toByteArray()).toString()
+        val prior = deviceRepository.getAllDevices().first().firstOrNull { it.id == id || it.agentId == id }
+        if (!chosen && prior?.manualAddress == true && prior.isConnected) return true
         deviceRepository.addOrUpdateDevice(Device(id = id, name = serviceName, ipAddress = ipv4,
+            discoveredNetwork = route, isSelected = chosen,
+            tlsFingerprint = txt["tls_sha256"]?.toString(Charsets.US_ASCII)
+                ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) && !serviceOnly },
             port = info.port, status = DeviceStatus.ONLINE, agentId = agentId, isServiceOnly = serviceOnly))
         val stored = deviceRepository.getAllDevices().first().firstOrNull {
             it.id == id || (agentId != null && it.agentId == agentId)
         }
         deviceIds[serviceName] = stored?.id ?: id
-        onDeviceResolved(stored?.id ?: id)
+        if (chosen && stored != null && !stored.isSelected) {
+            deviceRepository.mutateDevice(stored.id) { it.copy(isSelected = true) }
+        }
+        onDeviceResolved(stored?.id ?: id, chosen)
         return true
     }
 }

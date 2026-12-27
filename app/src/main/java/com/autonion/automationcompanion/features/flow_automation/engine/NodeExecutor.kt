@@ -14,7 +14,7 @@ sealed class NodeResult {
     data class NoImageMatch(val contextKey: String) : NodeResult()
 
     /** Node failed with a reason. */
-    data class Failure(val reason: String) : NodeResult()
+    data class Failure(val reason: String, val allowRecovery: Boolean = true) : NodeResult()
 }
 
 /**

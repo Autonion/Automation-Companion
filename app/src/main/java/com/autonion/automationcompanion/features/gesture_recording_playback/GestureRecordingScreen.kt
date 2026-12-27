@@ -1,13 +1,12 @@
 package com.autonion.automationcompanion.features.gesture_recording_playback
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.widget.Toast
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
@@ -19,12 +18,14 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.ui.p
 import com.autonion.automationcompanion.features.gesture_recording_playback.utils.PermissionHelper
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccessibilityNew
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import androidx.compose.material.icons.rounded.Layers
 import android.content.Intent as AndroidIntent
 
@@ -38,16 +39,17 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("gesture_recording")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Gesture Recording",
             tips = listOf(
                 "Tap **+ New Preset** to start recording a new gesture sequence",
-                "**Long-press** any action marker to edit its delay, duration, or type",
+                "Tap **Add**, place several markers, then tap **Done**. Hold a marker to edit timing.",
                 "Use the **play button** to replay a recorded gesture preset"
             ),
-            icon = Icons.Default.TouchApp,
-            iconColor = Color(0xFF448AFF),
-            youtubeLink = YouTubeTutorials.GESTURE,
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Gesture,
+            tutorial = Tutorial.GESTURE,
+            onShowWalkthrough = { startWalkthrough("gesture_recording") },
             onDismiss = { onboardingPrefs.markTipSeen("gesture_recording"); showTip = false }
         )
     }
@@ -123,23 +125,25 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     if (showNewDialog) {
         NewPresetDialog(
             existingPresetNames = presetsState.toSet(),
-            onCreate = { newName ->
-                val nameTrim = newName.trim()
-                when {
-                    nameTrim.isEmpty() -> {
-                        Toast.makeText(context, "Preset name is required", Toast.LENGTH_SHORT).show()
-                    }
-                    PresetManager.presetExists(context, nameTrim) -> {
-                        Toast.makeText(context, "A preset with this name already exists", Toast.LENGTH_SHORT).show()
-                    }
-                    else -> {
-                        PresetManager.savePreset(context, nameTrim, emptyList())
+            onCreate = { name ->
+                val created = try {
+                    withContext(Dispatchers.IO) { PresetManager.createPreset(context, name) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                when (created) {
+                    null -> "Couldn’t save the preset. Check available storage and try again."
+                    false -> "A preset with this name already exists"
+                    true -> {
+                        showNewDialog = false
                         onboardingPrefs.hasCreatedFirstAutomation = true
                         coroutineScope.launch { loadPresets(context, presetsState) }
-                        startOverlayIfAllowed(nameTrim)
+                        startOverlayIfAllowed(name)
+                        null
                     }
                 }
-                showNewDialog = false
             },
             onCancel = { showNewDialog = false }
         )
@@ -149,11 +153,18 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
         ConfirmDeleteDialog(
             presetName = presetName,
             onConfirm = {
-                PresetManager.deletePreset(context, presetName)
-                // Stop the overlay service if it's running for this preset
-                context.stopService(AndroidIntent(context, OverlayService::class.java))
-                coroutineScope.launch { loadPresets(context, presetsState) }
                 confirmDeleteFor = null
+                coroutineScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { PresetManager.deletePreset(context, presetName) }
+                        context.stopService(AndroidIntent(context, OverlayService::class.java))
+                        loadPresets(context, presetsState)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Couldn’t delete the preset.", Toast.LENGTH_SHORT).show()
+                    }
+                }
             },
             onCancel = { confirmDeleteFor = null }
         )
@@ -177,8 +188,8 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
     }
 
     if (showAccessibilityDisclosure) {
-        com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog(
-            showDialog = showAccessibilityDisclosure,
+        AccessibilityDisclosureDialog(
+            purpose = R.string.accessibility_for_gestures,
             onDismiss = { 
                 showAccessibilityDisclosure = false 
                 pendingPresetName = null
@@ -186,24 +197,23 @@ fun GestureRecordingScreen(onBack: () -> Unit = {}) {
             onContinue = {
                 showAccessibilityDisclosure = false
                 permissionHelper.requestAccessibilityPermission()
-            },
-            title = "Accessibility Service Required",
-            description = "Autonion uses the Accessibility Service to simulate touch gestures and clicks during playback, and to record your inputs. We do not use this to collect personal data or observe your typing.",
-            icon = Icons.Rounded.AccessibilityNew
+            }
         )
     }
 }
 
 /** Helper: load presets into the compose list (runs IO dispatcher) */
 private suspend fun loadPresets(context: Context, stateList: MutableList<String>) {
-    withContext(Dispatchers.IO) {
-        val list = PresetManager.listPresets(context)
-        // switch to main implicitly when updating state in Compose; but to be explicit:
-        withContext(Dispatchers.Main) {
-            stateList.clear()
-            stateList.addAll(list)
-        }
+    val list = try {
+        withContext(Dispatchers.IO) { PresetManager.listPresets(context) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        Toast.makeText(context, "Couldn’t load gesture presets.", Toast.LENGTH_SHORT).show()
+        return
     }
+    stateList.clear()
+    stateList.addAll(list)
 }
 
 

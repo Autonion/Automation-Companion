@@ -446,33 +446,13 @@ class PerceptionLayer(private val context: Context, modelFile: String? = null) {
      * when a matching node is found.
      */
     fun detectWithAccessibilityAugmentation(bitmap: Bitmap): List<UIElement> {
-        // 1. Run standard YOLO detection
         val yoloElements = detect(bitmap)
-
-        // 2. Get accessibility gap-fill elements (elements YOLO missed)
-        val gapFills = try {
-            AccessibilityAugmenter.getUndetectedElements(yoloElements)
-        } catch (e: Exception) {
-            Log.w(TAG, "Accessibility augmentation failed: ${e.message}")
-            emptyList()
-        }
-
-        // 3. Enrich YOLO elements with accessibility text where available
-        val enrichedYolo = try {
-            AccessibilityAugmenter.enrichWithAccessibilityText(yoloElements)
-        } catch (e: Exception) {
-            Log.w(TAG, "Accessibility text enrichment failed: ${e.message}")
+        return try {
+            AccessibilityAugmenter.detectWithText(yoloElements)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Accessibility augmentation failed", e)
             yoloElements
         }
-
-        // 4. Combine: enriched YOLO + accessibility gap-fills
-        val combined = enrichedYolo + gapFills
-
-        if (gapFills.isNotEmpty()) {
-            Log.d(TAG, "Augmented detection: ${yoloElements.size} YOLO + ${gapFills.size} a11y = ${combined.size} total")
-        }
-
-        return combined
     }
 
     fun close() {

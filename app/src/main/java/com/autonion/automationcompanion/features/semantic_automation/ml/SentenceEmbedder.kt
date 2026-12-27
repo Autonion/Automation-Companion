@@ -201,7 +201,7 @@ class SentenceEmbedder(context: Context) {
 
             return embedding
         } catch (e: Throwable) {
-            Log.e(TAG, "Error encoding text with SentenceEmbedder: '$text'", e)
+            Log.e(TAG, "Sentence embedding failed", e)
             return FloatArray(EMBEDDING_DIM)
         }
     }

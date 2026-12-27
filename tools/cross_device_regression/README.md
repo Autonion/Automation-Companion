@@ -14,7 +14,7 @@ and flow ownership/transaction matching. It also verifies saved paired endpoint
 restoration, preserved deselection, network-triggered NSD restart, silent empty
 scan recovery, preservation of healthy sockets/PIN pairing during refresh, and
 flow loading from an authenticated pre-login helper, and preservation of the
-authenticated connection mode against stale discovery metadata. All 20 scenarios pass.
+authenticated connection mode against stale discovery metadata. They also check a change of endpoint during Windows sign-in, certificate rotation and invalidation of helper trust on re-pairing.
 They do not invoke Windows unlock or
 access real credentials.
 
@@ -23,8 +23,8 @@ the production Android identity encoder with a synthetic token. The Agent's
 `windows/unlock_helper/testdata/gson-client-info.json` contains this wire fixture.
 Its native `prelogin_wire_test.cpp` runs the actual helper connection handler over
 loopback, using isolated synthetic persisted trust and flow metadata. Run the
-Agent's `tools/run_connection_native_tests.ps1` to check JSON decoding,
-authentication, flow retrieval without the app, and revocation across that boundary.
+Agent's `tools/run_connection_native_tests.ps1` with Python 3.10+ to check Windows TLS, JSON decoding,
+authentication, flow retrieval without the app, a simulated unlock request and revocation across that boundary.
 
 Also run `./gradlew.bat :app:testDebugUnitTest --tests "*cross_device_automation*"`
 to verify the real Android/OkHttp API compilation and the Gradle unit tests.

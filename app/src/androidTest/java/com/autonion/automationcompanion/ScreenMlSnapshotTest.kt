@@ -107,6 +107,7 @@ class ScreenMlSnapshotTest {
         val fixture = Fixture()
         try {
             repeat(2) {
+                fixture.core.pauseFrames()
                 val snapshot = withTimeout(5000) { fixture.core.captureFreshBitmap(4000) }
                 assertNotNull("An unchanged screen must still produce a snapshot", snapshot)
                 try {
@@ -146,13 +147,26 @@ class ScreenMlSnapshotTest {
             mapOf("captureWidth" to 32, "captureHeight" to 64, "captureDensity" to 160).forEach { (name, value) ->
                 MediaProjectionCore::class.java.getDeclaredField(name).apply { isAccessible = true }.setInt(core, value)
             }
+            // The private display is initially detached. An idle main looper does not
+            // guarantee that its Presentation has drawn the blue test frame yet.
+            val drawn = java.util.concurrent.CountDownLatch(1)
             instrumentation.runOnMainSync {
                 presentation = Presentation(context, display.display).apply {
                     requestWindowFeature(Window.FEATURE_NO_TITLE)
                     window!!.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
-                    setContentView(View(context).apply { setBackgroundColor(Color.BLUE) })
+                    setContentView(object : View(context) {
+                        init { setBackgroundColor(Color.BLUE) }
+                        override fun draw(canvas: android.graphics.Canvas) {
+                            super.draw(canvas)
+                            if (drawn.count > 0) postOnAnimation { drawn.countDown() }
+                        }
+                    })
                     show()
                 }
+            }
+            if (!drawn.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                close()
+                fail("Private display did not draw the test frame")
             }
             instrumentation.waitForIdleSync()
         }

@@ -23,6 +23,33 @@ class ScreenMlVisualTextTest {
         CapturedTextNode(lens, 900f, 530f, 1000f, 630f)
     )
 
+    @Test fun compositeAccessibilityCardReplaysAtItsLiveBoundsWithOrWithoutVisualOverlap() {
+        val title = "Mountain trail 12 opens for the winter"
+        fun page(top: Float, age: String, heading: String = title): AccessibilityAugmenter.Snapshot {
+            val card = UIElement("group", "button", .85f, RectF(20f,top,1000f,top+400f), source="accessibility")
+            return AccessibilityAugmenter.Snapshot(listOf(card), listOf(
+                CapturedTextNode(heading, 50f,top+32,970f,top+130),
+                CapturedTextNode("Daily Gazette", 50f,top+200,400f,top+256),
+                CapturedTextNode(age, 500f,top+200,640f,top+256),
+                CapturedTextNode("Next story", 50f,top+430,970f,top+580)
+            ))
+        }
+        val saved = page(800f,"4h").merge(emptyList()).single()
+        assertEquals("$title Daily Gazette 4h", saved.text)
+        val live = page(260f,"4h")
+        assertEquals(saved.text, live.merge(emptyList()).single().text)
+        assertEquals(260f, live.matches(saved).single().bounds.top, 0f)
+        val visual = bar.copy(bounds = live.elements.single().bounds, source = "yolo")
+        assertEquals(saved.text, live.merge(listOf(visual)).single().text)
+        assertEquals(260f, page(260f,"5h").matches(saved).single().bounds.top, 0f)
+        assertTrue(page(800f,"5h",title.replace("12","13")).matches(saved).isEmpty())
+        assertTrue(live.copy(text=live.text.drop(1)).matches(saved).isEmpty())
+        assertTrue(live.matches(saved.copy(label="input")).isEmpty())
+        val second = page(1050f,"4h")
+        val duplicate = AccessibilityAugmenter.Snapshot(live.elements + second.elements, live.text + second.text)
+        assertNull(duplicate.matches(saved).singleOrNull())
+    }
+
     @Test fun savedSearchBarAnchorMatchesJoinedLiveTextThroughHybridMatcher() {
         val snapshot = textNodes.map { it.textElement() }
         val captured = OcrMatching.enrichWithText(listOf(bar), snapshot).single()
@@ -101,6 +128,36 @@ class ScreenMlVisualTextTest {
             assertEquals(lens, AccessibilityAugmenter.enrichWithAccessibilityText(
                 listOf(bar), collected.map { it.textElement() }).single().text)
         } finally { node.recycle() }
+    }
+
+    @Test fun webContainersDoNotSwallowNestedLinksOrPasswordFields() {
+        @Suppress("DEPRECATION")
+        val node = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            isVisibleToUser = true
+            isScrollable = true
+            isFocusable = true
+            contentDescription = "Page"
+            setBoundsInScreen(Rect(0, 0, 1080, 2100))
+        }
+        assertTrue(AccessibilityAugmenter.snapshotFrom(node).elements.isEmpty())
+        node.className = "android.view.ViewGroup"
+        node.isScrollable = false
+        node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+        node.contentDescription = "Article link"
+        assertEquals("Article link", AccessibilityAugmenter.snapshotFrom(node).elements.single().text)
+        node.isPassword = true
+        val hidden = AccessibilityAugmenter.snapshotFrom(node)
+        assertTrue(hidden.text.isEmpty() && hidden.elements.isEmpty())
+    }
+
+    @Test fun pageSizedRegionLeavesArticleTextSelectableWithoutDuplicatingToolbar() {
+        val page = bar.copy(bounds = RectF(0f, 0f, 1080f, 2400f))
+        val title = CapturedTextNode("Article title", 72f, 800f, 816f, 904f)
+            .textElement().copy(source = "ocr")
+        val augmented = OcrMatching.withUncoveredLines(listOf(page, bar),
+            listOf(textNodes.first().textElement(), title), 2400)
+        assertEquals(listOf(page, bar, title), augmented)
     }
 
     private fun match(live: UIElement, text: String) = HybridElementMatcher.findBestMatch(

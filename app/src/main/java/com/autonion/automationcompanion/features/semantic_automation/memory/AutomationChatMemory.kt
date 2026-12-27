@@ -79,7 +79,7 @@ class AutomationChatMemory private constructor(context: Context) {
      */
     @Synchronized
     fun recordGoalStart(command: String) {
-        Log.d(TAG, "Goal started: $command")
+        Log.d(TAG, "Goal started")
         sessionMemory.add(UserMessage.from("Automation goal: $command"))
     }
 
@@ -94,7 +94,7 @@ class AutomationChatMemory private constructor(context: Context) {
      */
     @Synchronized
     fun recordGoalOutcome(command: String, outcome: String, success: Boolean, appUsed: String? = null) {
-        Log.d(TAG, "Goal outcome: '$command' → $outcome (success=$success)")
+        Log.d(TAG, "Goal completed (success=$success)")
 
         // Add to session memory
         val statusText = if (success) "✓ Completed" else "✗ Failed"
@@ -124,7 +124,7 @@ class AutomationChatMemory private constructor(context: Context) {
      */
     @Synchronized
     fun recordAgentTurn(userIntent: String, agentAction: String) {
-        Log.d(TAG, "Agent turn: '$userIntent' → $agentAction")
+        Log.d(TAG, "Agent turn recorded")
         sessionMemory.add(UserMessage.from("Sub-task: $userIntent"))
         sessionMemory.add(AiMessage.from("Result: $agentAction"))
     }

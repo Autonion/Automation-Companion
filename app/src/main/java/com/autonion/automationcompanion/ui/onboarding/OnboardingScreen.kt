@@ -1,556 +1,316 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
 package com.autonion.automationcompanion.ui.onboarding
 
-import android.content.ComponentName
-import android.content.Intent
-import android.provider.Settings
-import android.text.TextUtils
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
-import com.autonion.automationcompanion.features.gesture_recording_playback.overlay.AutomationService
+import com.autonion.automationcompanion.features.flow_automation.recorder.TraceOrb
+import com.autonion.automationcompanion.ui.AutomationRoutes
+import com.autonion.automationcompanion.ui.components.AppPanel
 import com.autonion.automationcompanion.ui.components.AuroraBackground
+import com.autonion.automationcompanion.ui.components.FeatureArt
+import com.autonion.automationcompanion.ui.components.HomeGlyph
+import com.autonion.automationcompanion.ui.components.HomeIcon
+import com.autonion.automationcompanion.ui.components.PanelRow
+import com.autonion.automationcompanion.ui.components.Panes
+import com.autonion.automationcompanion.ui.components.Workspace
+import com.autonion.automationcompanion.ui.components.panels
+import com.autonion.automationcompanion.ui.theme.KeyPurple
 import kotlinx.coroutines.launch
 
-private val AccentPurple = Color(0xFF7C4DFF)
-private val AccentBlue = Color(0xFF448AFF)
-private val AccentGreen = Color(0xFF00E676)
-private val CardBg = Color(0xFF1A1D2E)
-private val CardGlass = Color(0xFF1E2234)
+private val PrimaryFill = Brush.horizontalGradient(listOf(Color(0xFF6446C2), Color(0xFF495CB4)))
+private val brandViolet: Color
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFC4B7FF) else KeyPurple
 
-/**
- * First-launch onboarding wizard with 4 screens.
- *
- * Screen 1: Welcome
- * Screen 2: AI Setup (skip-friendly)
- * Screen 3: Permissions (skip-friendly)
- * Screen 4: Quick Start (pick a feature to try)
- *
- * @param onComplete        Called when onboarding is finished (navigates to home)
- * @param onNavigateToRoute Called when user picks a feature on the last screen
- */
+private val ActionShape = RoundedCornerShape(14.dp)
+
 @Composable
 fun OnboardingScreen(
     onComplete: () -> Unit,
     onNavigateToRoute: (String) -> Unit
 ) {
-    val pagerState = rememberPagerState(pageCount = { 3 })
+    val pager = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val onboardingPrefs = remember { OnboardingPreferences.getInstance(context) }
+    val preferences = remember(context) { OnboardingPreferences.getInstance(context) }
 
-    fun finishOnboarding(navigateTo: String? = null) {
-        onboardingPrefs.hasCompletedOnboarding = true
-        if (navigateTo != null) {
-            onNavigateToRoute(navigateTo)
-        } else {
-            onComplete()
-        }
+    fun finish(route: String? = null) {
+        preferences.hasCompletedOnboarding = true
+        if (route == null) onComplete() else onNavigateToRoute(route)
     }
 
-    AuroraBackground(forceDark = true) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Page indicators
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 48.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.Center
-            ) {
-                repeat(3) { index ->
-                    val isActive = pagerState.currentPage == index
-                    val width by animateDpAsState(
-                        targetValue = if (isActive) 24.dp else 8.dp,
-                        animationSpec = tween(300),
-                        label = "indicator"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .height(8.dp)
-                            .width(width)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                if (isActive) AccentPurple
-                                else Color.White.copy(alpha = 0.2f)
-                            )
-                    )
-                }
-            }
-
-            // Pages
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f)
-            ) { page ->
-                when (page) {
-                    0 -> WelcomePage()
-                    1 -> AISetupPage()
-                    2 -> QuickStartPage(
-                        onPickFeature = { route -> finishOnboarding(route) },
-                        onGoHome = { finishOnboarding() }
-                    )
-                }
-            }
-
-            // Bottom navigation
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Skip
-                if (pagerState.currentPage < 2) {
-                    TextButton(onClick = { finishOnboarding() }) {
-                        Text(
-                            "Skip",
-                            color = Color.White.copy(alpha = 0.5f),
-                            fontSize = 14.sp
+    AuroraBackground {
+        Workspace(Modifier.fillMaxSize().safeDrawingPadding()) { space ->
+            val folded = space.first != null
+            val pages: @Composable () -> Unit = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
+                        if (!folded) StepHeader(pager.currentPage, pager.pageCount)
+                        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+                            when (page) {
+                                0 -> WelcomePage(animateLogo = pager.currentPage == 0, showLogo = !folded) {
+                                    finish(AutomationRoutes.RESTORE)
+                                }
+                                1 -> AIOverviewPage()
+                                2 -> QuickStartPage(onPick = { finish(it) })
+                            }
+                        }
+                        val nextPage = pager.currentPage + 1
+                        OnboardingFooter(
+                            page = pager.currentPage,
+                            onNext = { scope.launch { pager.animateScrollToPage(nextPage) } },
+                            onFinish = { finish() }
                         )
                     }
-                } else {
-                    Spacer(Modifier.width(64.dp))
                 }
-
-                // Next / Get Started
-                if (pagerState.currentPage < 2) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(0.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(AccentPurple, AccentBlue)
-                                    ),
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .padding(horizontal = 28.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (pagerState.currentPage == 0) "Get Started"
-                                    else "Continue",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+            }
+            if (!folded) pages() else space.Panes(main = {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.widthIn(max = 480.dp)) { StepHeader(pager.currentPage, pager.pageCount) }
+                    Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                        when (pager.currentPage) {
+                            0 -> WelcomeLogo(animate = true)
+                            1 -> FeatureArt(HomeGlyph.Chat)
+                            else -> FeatureArt(HomeGlyph.Flow)
                         }
                     }
                 }
+            }, detail = pages)
+        }
+    }
+}
+
+@Composable
+private fun StepHeader(page: Int, pageCount: Int) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.autonion_logo), null, Modifier.size(28.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.app_name), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.width(8.dp))
+            Text("Step ${page + 1} of $pageCount", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(pageCount) { index ->
+                Spacer(
+                    Modifier.weight(1f).height(3.dp)
+                        .background(if (index <= page) brandViolet else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                )
             }
         }
     }
 }
 
-// ═════════════════════════════════════════════════════════════
-//  PAGE 1: WELCOME
-// ═════════════════════════════════════════════════════════════
-
 @Composable
-private fun WelcomePage() {
-    val infiniteTransition = rememberInfiniteTransition(label = "welcome")
-    val iconScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "icon_pulse"
+private fun WelcomeLogo(animate: Boolean) {
+    val haloStrength = if (isSystemInDarkTheme()) 1f else 0.4f
+    val pulse = if (animate) {
+        rememberInfiniteTransition(label = "Welcome halo").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "Halo intensity"
+        )
+    } else null
+    Image(
+        painter = painterResource(R.drawable.autonion_logo),
+        contentDescription = null,
+        modifier = Modifier.size(96.dp).drawWithCache {
+            val radius = size.minDimension * 0.80f
+            val halo = Brush.radialGradient(
+                0f to Color(0xFF6255EA),
+                0.52f to Color(0xFF7865F6),
+                0.74f to Color(0x667D63F2),
+                1f to Color(0x007D63F2),
+                center = size.center,
+                radius = radius
+            )
+            onDrawBehind {
+                val phase = pulse?.value ?: 0.5f
+                scale(0.93f + 0.12f * phase) {
+                    drawCircle(halo, radius, alpha = (0.34f + 0.26f * phase) * haloStrength)
+                }
+            }
+        }
     )
+}
 
+@Composable
+private fun WelcomePage(animateLogo: Boolean, showLogo: Boolean, onRestore: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // App icon
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .scale(iconScale)
-                .clip(RoundedCornerShape(24.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(AccentPurple, AccentBlue)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.AutoAwesome,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(48.dp)
-            )
+        if (showLogo) WelcomeLogo(animateLogo)
+        Spacer(Modifier.height(12.dp))
+        PageHeading("Welcome to Autonion", centered = true)
+        Spacer(Modifier.height(7.dp))
+        PageSummary("Replay taps and swipes on your phone, and send commands to your connected PC.", centered = true)
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onRestore) {
+            HomeIcon(HomeGlyph.Backup, Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Restore from a backup", color = brandViolet, fontWeight = FontWeight.SemiBold)
         }
-
-        Spacer(Modifier.height(32.dp))
-
-        Text(
-            "Welcome to Autonion",
-            color = Color.White,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            "AI-Powered Automation for Android",
-            color = Color.White.copy(alpha = 0.5f),
-            fontSize = 16.sp,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(40.dp))
-
-        // Benefits
-        BenefitRow(Icons.Default.TouchApp, "Record & replay gestures across any app")
-        Spacer(Modifier.height(16.dp))
-        BenefitRow(Icons.Default.SmartToy, "Smart automation that assists with natural language tasks")
-        Spacer(Modifier.height(16.dp))
-        BenefitRow(Icons.Default.Devices, "Control your desktop from your phone")
     }
 }
 
 @Composable
-private fun BenefitRow(icon: ImageVector, text: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(AccentPurple.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = AccentPurple,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-        Spacer(Modifier.width(14.dp))
-        Text(
-            text,
-            color = Color.White.copy(alpha = 0.8f),
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-            modifier = Modifier.weight(1f)
-        )
-    }
+private fun PageHeading(text: String, centered: Boolean = false) {
+    Text(
+        text, modifier = Modifier.fillMaxWidth().semantics { heading() },
+        color = MaterialTheme.colorScheme.onSurface, fontSize = 32.sp, lineHeight = 38.sp, letterSpacing = (-1).sp,
+        fontWeight = FontWeight.Bold, textAlign = if (centered) TextAlign.Center else TextAlign.Start
+    )
 }
 
-// ═════════════════════════════════════════════════════════════
-//  PAGE 2: AI SETUP
-// ═════════════════════════════════════════════════════════════
+@Composable
+private fun PageSummary(text: String, centered: Boolean = false) {
+    Text(
+        text, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp,
+        textAlign = if (centered) TextAlign.Center else TextAlign.Start
+    )
+}
 
 @Composable
-private fun AISetupPage() {
+private fun ToolPage(title: String, summary: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 23.dp)
     ) {
-        Icon(
-            Icons.Default.Psychology,
-            contentDescription = null,
-            tint = AccentPurple,
-            modifier = Modifier.size(56.dp)
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        Text(
-            "Power Up with AI",
-            color = Color.White,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            "Connecting to an AI model unlocks Omni-Chat,\nSemantic Automation, and smarter assistance.",
-            color = Color.White.copy(alpha = 0.5f),
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 20.sp
-        )
-
-        Spacer(Modifier.height(32.dp))
-
-        // AI option cards (now neutral glassmorphic to avoid selected-state confusion)
-        AIOptionCard(
-            emoji = "☁️",
-            title = "Cloud API",
-            subtitle = "OpenAI, Groq, or any compatible service"
-        )
-        Spacer(Modifier.height(12.dp))
-        AIOptionCard(
-            emoji = "🖥️",
-            title = "Ollama Server",
-            subtitle = "Run models on your PC"
-        )
-        Spacer(Modifier.height(12.dp))
-        AIOptionCard(
-            emoji = "📱",
-            title = "On-Device SLM",
-            subtitle = "Run a small model directly on your phone"
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        Text(
-            "You can configure this later in Omni-Chat settings ⚙",
-            color = Color.White.copy(alpha = 0.35f),
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-        )
+        PageHeading(title)
+        Spacer(Modifier.height(7.dp))
+        PageSummary(summary)
+        Spacer(Modifier.height(23.dp))
+        content()
     }
 }
 
 @Composable
-private fun AIOptionCard(
-    emoji: String,
-    title: String,
-    subtitle: String
-) {
-    Surface(
-        color = CardGlass,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-        modifier = Modifier.fillMaxWidth()
+private fun AIOverviewPage() {
+    ToolPage(
+        "Where your AI runs",
+        "Browse feature FAQs offline. Connect a model to ask questions and run simple commands."
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(emoji, fontSize = 24.sp)
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontSize = 12.sp
+        val colors = MaterialTheme.colorScheme
+        AppPanel {
+            Column(Modifier.fillMaxWidth().background(panels.tint).padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HomeIcon(HomeGlyph.Chat, Modifier.size(32.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Omni-Chat", Modifier.weight(1f), color = panels.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Example", color = panels.sub, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                ChatBubble("How do I replay a swipe?", Modifier.align(Alignment.End), colors.primaryContainer, colors.onPrimaryContainer)
+                Spacer(Modifier.height(6.dp))
+                ChatBubble(
+                    "In Gesture Recording, add a swipe, save the preset, then replay it.",
+                    Modifier.padding(end = 28.dp), colors.surfaceContainerHighest, colors.onSurface
                 )
             }
+            PanelRow(HomeGlyph.Device, "On this device", "Run a small model on your phone.")
+            PanelRow(HomeGlyph.Devices, "Ollama on desktop",
+                "Use a local model through your paired Autonion Agent.", divider = true)
+            PanelRow(HomeGlyph.Cloud, "Cloud API",
+                "Send prompts to the provider you choose.", divider = true)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("Set up a model later in Omni-Chat settings.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp)
         }
     }
 }
 
-// ═════════════════════════════════════════════════════════════
-//  PAGE 4: QUICK START
-// ═════════════════════════════════════════════════════════════
+@Composable
+private fun ChatBubble(text: String, modifier: Modifier, background: Color, contentColor: Color) {
+    Text(
+        text, modifier.background(background, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
+        color = contentColor, fontSize = 12.sp, lineHeight = 17.sp
+    )
+}
 
 @Composable
-private fun QuickStartPage(
-    onPickFeature: (String) -> Unit,
-    onGoHome: () -> Unit
-) {
+private fun QuickStartPage(onPick: (String) -> Unit) {
+    ToolPage("Pick your first tool", "Try a tool now, or explore the options on Home.") {
+        AppPanel {
+            PanelRow(HomeGlyph.Gesture, "Gesture Recording", "Record and replay taps and swipes.",
+                onClick = { onPick(AutomationRoutes.GESTURE) })
+            PanelRow(HomeGlyph.Flow, "Flow Builder", "Link actions in a visual editor.",
+                onClick = { onPick(AutomationRoutes.FLOW_BUILDER) }, divider = true)
+            PanelRow(null, "Record with assistance", "Review steps with Trace in Flow Builder on Android 11 or later.",
+                onClick = { onPick(AutomationRoutes.SEMANTIC_AUTOMATION) }, divider = true,
+                leading = { TraceOrb(Modifier.size(30.dp), compactIdle = true) })
+            PanelRow(HomeGlyph.Devices, "Cross-Device Sync", "Send commands to your PC.",
+                onClick = { onPick(AutomationRoutes.CROSS_DEVICE) }, divider = true)
+        }
+    }
+}
+
+@Composable
+private fun OnboardingFooter(page: Int, onNext: () -> Unit, onFinish: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            "What do you want to do first?",
-            color = Color.White,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            "Pick a feature to explore, or jump to the home screen.",
-            color = Color.White.copy(alpha = 0.5f),
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(32.dp))
-
-        QuickStartCard(
-            emoji = "🎯",
-            title = "Record Gestures",
-            subtitle = "Replay taps, swipes, and complex gestures",
-            color = AccentBlue,
-            onClick = { onPickFeature("feature/gesture_recording_playback") }
-        )
-        Spacer(Modifier.height(12.dp))
-        QuickStartCard(
-            emoji = "🔄",
-            title = "Build Automation Flows",
-            subtitle = "Visual drag-and-drop automation builder",
-            color = AccentPurple,
-            onClick = { onPickFeature("feature/flow_builder") }
-        )
-        Spacer(Modifier.height(12.dp))
-        QuickStartCard(
-            emoji = "🤖",
-            title = "Try Semantic Automation",
-            subtitle = "Automate with natural language commands",
-            color = Color(0xFFFF9800),
-            onClick = { onPickFeature("feature/semantic_automation") }
-        )
-        Spacer(Modifier.height(12.dp))
-        QuickStartCard(
-            emoji = "🖥️",
-            title = "Control My Desktop",
-            subtitle = "Send commands to your connected PC",
-            color = AccentGreen,
-            onClick = { onPickFeature("feature/cross_device_automation") }
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        TextButton(onClick = onGoHome) {
-            Text(
-                "Go to Home →",
-                color = Color.White.copy(alpha = 0.5f),
-                fontSize = 14.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickStartCard(
-    emoji: String,
-    title: String,
-    subtitle: String,
-    color: Color,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        color = color.copy(alpha = 0.1f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.2f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(emoji, fontSize = 28.sp)
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontSize = 12.sp
-                )
+        if (page == 2) {
+            OutlinedButton(
+                onClick = onFinish, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = ActionShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)
+            ) { Text("Go to home") }
+        } else {
+            Button(
+                onClick = onNext, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).background(PrimaryFill, ActionShape),
+                shape = ActionShape, colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)
+            ) {
+                Text(if (page == 0) "Get Started" else "Continue", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(18.dp))
             }
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.3f),
-                modifier = Modifier.size(20.dp)
-            )
+            TextButton(onClick = onFinish) { Text("Skip onboarding", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
-}
-
-// ═════════════════════════════════════════════════════════════
-//  UTILITY
-// ═════════════════════════════════════════════════════════════
-
-private fun isAccessibilityServiceEnabled(context: android.content.Context): Boolean {
-    val expectedComponentName = ComponentName(context, AutomationService::class.java)
-    val enabledServicesSetting = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-
-    val colonSplitter = TextUtils.SimpleStringSplitter(':')
-    colonSplitter.setString(enabledServicesSetting)
-
-    while (colonSplitter.hasNext()) {
-        val componentNameString = colonSplitter.next()
-        val enabledComponent = ComponentName.unflattenFromString(componentNameString)
-        if (enabledComponent != null && enabledComponent == expectedComponentName) return true
-    }
-    return false
 }

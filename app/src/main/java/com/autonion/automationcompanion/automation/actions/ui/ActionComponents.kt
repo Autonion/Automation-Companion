@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.automation.actions.ui
 
+import com.autonion.automationcompanion.automation.actions.models.SmsRecipients
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -25,6 +26,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.autonion.automationcompanion.automation.actions.models.ConfiguredAction
@@ -99,6 +102,7 @@ internal fun ActionRow(
             }
 
             Switch(
+                modifier = Modifier.semantics { contentDescription = label },
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = enabled
@@ -249,14 +253,16 @@ internal fun DndActionConfig() {
 
 /**
  * Send SMS action configuration UI.
- * Requires user to provide message and select at least one contact.
+ * Requires a message and at least one typed or selected phone number.
  */
 @Composable
 internal fun SmsActionConfig(
     action: ConfiguredAction.SendSms,
-    onActionChanged: (ConfiguredAction.SendSms) -> Unit,
-    onPickContactClicked: () -> Unit
+    onActionChanged: (ConfiguredAction.SendSms) -> Unit
 ) {
+    val pickNumber = rememberPhoneNumberPicker { number ->
+        onActionChanged(action.copy(contactsCsv = SmsRecipients.append(action.contactsCsv, number)))
+    }
     Column {
         OutlinedTextField(
             value = action.message,
@@ -270,29 +276,28 @@ internal fun SmsActionConfig(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Button(
-            onClick = onPickContactClicked,
+        val invalid = action.contactsCsv.isNotBlank() && SmsRecipients.encode(action.contactsCsv) == null
+        OutlinedTextField(
+            value = action.contactsCsv,
+            onValueChange = { onActionChanged(action.copy(contactsCsv = it)) },
+            label = { Text("Phone numbers") },
+            placeholder = { Text("+1 202 555 0100") },
+            isError = invalid,
+            supportingText = {
+                Text(if (invalid) "Check each phone number. Separate numbers with a semicolon."
+                    else "Type a number or choose a contact. Use a semicolon between numbers.")
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+        OutlinedButton(
+            onClick = pickNumber,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(Icons.Rounded.Contacts, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Select contact")
-        }
-
-        if (action.contactsCsv.isBlank()) {
-            Text(
-                "⚠ Select at least one contact",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        } else {
-            Text(
-                action.contactsCsv,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            Text("Add from contacts")
         }
     }
 }

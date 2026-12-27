@@ -300,6 +300,44 @@ class VisionPresetSaveTest {
         }
     }
 
+    @Test fun cropOnlyFlowOmitsBothScreenshotReferences() = Fixture().use { f ->
+        val (model, _) = f.model()
+        f.main { model.loadImage(f.source.absolutePath) }
+        f.ready(model)
+        val completed = CountDownLatch(1)
+        val savedFile = AtomicReference<String>()
+        f.main {
+            model.addRegion(Rect(5, 5, 65, 65))
+            model.updateRegionThreshold(1, 0.91f)
+            model.saveForFlowMode(f.key, keepScreenshot = false) { savedFile.set(it); completed.countDown() }
+        }
+        assertTrue(completed.await(10, TimeUnit.SECONDS))
+        val jsonFile = File(savedFile.get())
+        val preset = Json.decodeFromString<VisionPreset>(jsonFile.readText())
+        try {
+            assertNull(preset.captureImagePath)
+            assertNull(preset.regions.single().sourceCapturePath)
+            assertTrue(File(preset.regions.single().templatePath).length() > 0)
+            val (editor, _) = f.model()
+            val reopened = CountDownLatch(1)
+            val restored = AtomicReference<Boolean>()
+            f.main {
+                editor.loadFlowPreset(jsonFile.readText(), f.source.path) { stored ->
+                    restored.set(stored)
+                    reopened.countDown()
+                }
+            }
+            assertTrue(reopened.await(10, TimeUnit.SECONDS))
+            assertFalse(restored.get())
+            val target = editor.regions.value.single()
+            assertEquals(f.source.path, target.sourceCapturePath)
+            assertEquals(0.91f, target.matchThreshold, 0.001f)
+        } finally {
+            preset.regions.forEach { File(it.templatePath).delete() }
+            jsonFile.delete()
+        }
+    }
+
     @Test fun flowSavePreservesSettingsWithoutCreatingStandalonePreset() = Fixture().use { f ->
         val (model, _) = f.model()
         f.main { model.loadImage(f.source.absolutePath) }

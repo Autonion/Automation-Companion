@@ -1,27 +1,33 @@
 // file: EnableLocationActivity.kt
 package com.autonion.automationcompanion.features.system_context_automation.location.ui
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.location_receiver.TrackingForegroundService
+import com.autonion.automationcompanion.features.system_context_automation.location.helpers.LocationAutomationController
 import java.util.concurrent.Executor
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.TileToggleFeature
-import com.autonion.automationcompanion.features.system_context_automation.location.isAccessibilityEnabled
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 
 
 class EnableLocationActivity : AppCompatActivity() {
 
     private lateinit var executor: Executor
+    private var showAccessibilityDisclosure by mutableStateOf(false)
+    private var loading by mutableStateOf(false)
 
     // ActivityResult launcher for opening app settings (application details)
     private val openPanelLauncher =
@@ -34,27 +40,34 @@ class EnableLocationActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         executor = ContextCompat.getMainExecutor(this)
 
-        // Compose UI host (call your composable here)
-        setContent {
+        showAccessibilityDisclosure = savedInstanceState?.getBoolean("reviewAccessibility") == true
+        setEdgeToEdgeContent {
             AppTheme {
                 EnableLocationScreen(
                     openLocationPanel = { openLocationPanel() },
-                    onFinishSuccess = {
-                        setResult(RESULT_OK)
+                    loading = loading
+                )
+                AccessibilityDisclosureDialog(
+                    showDialog = showAccessibilityDisclosure,
+                    purpose = R.string.accessibility_for_location_tile,
+                    onDismiss = { finish() },
+                    onContinue = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         finish()
-                    },
-                    onFinishFailure = {
-                        setResult(RESULT_CANCELED)
-                        finish()
-                    },
-                    attemptBiometricAuth = { callback ->
-                        // Provide a lambda the composable can call to request biometric auth.
-                        // callback: (Boolean) -> Unit
-                        attemptBiometric { ok -> callback(ok) }
                     }
                 )
             }
         }
+        if (savedInstanceState == null) {
+            attemptBiometric { success ->
+                if (success) tryAccessibilityToggleOrFinish() else openLocationPanel()
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("reviewAccessibility", showAccessibilityDisclosure)
+        super.onSaveInstanceState(outState)
     }
 
     private fun attemptBiometric(onResult: (Boolean) -> Unit) {
@@ -109,28 +122,17 @@ class EnableLocationActivity : AppCompatActivity() {
         openPanelLauncher.launch(panel)
     }
 
-    fun requestAccessibilityPermission(context: Context) {
-        context.startActivity(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    }
-
-
     private fun tryAccessibilityToggleOrFinish() {
-
-        if (!isAccessibilityEnabled(this)) {
-            requestAccessibilityPermission(this)
-            setResult(RESULT_CANCELED)
-            finish()
+        if (!PermissionUtils.isAccessibilityServiceEnabled(this)) {
+            showAccessibilityDisclosure = true
             return
         }
 
+        loading = true
         TileToggleFeature.toggleLocation { success ->
             runOnUiThread {
                 if (success) {
-                    TrackingForegroundService.start(this)
+                    LocationAutomationController.requestReconcile(this)
                     setResult(RESULT_OK)
                 } else {
                     setResult(RESULT_CANCELED)

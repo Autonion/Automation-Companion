@@ -47,7 +47,7 @@ class RuleEngine(
                 if (checkConditions(rule.conditions, event)) {
                     // 3. Execute Actions
                     Log.i(TAG, "Rule '${rule.name}' matched — executing ${rule.actions.size} actions")
-                    DebugLogger.success(
+                    DebugLogger.info(
                         context, LogCategory.CROSS_DEVICE_SYNC,
                         "Rule matched: ${rule.name}",
                         "Executing ${rule.actions.size} actions",

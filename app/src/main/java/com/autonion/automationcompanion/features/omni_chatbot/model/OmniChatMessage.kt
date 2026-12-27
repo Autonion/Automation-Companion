@@ -40,6 +40,10 @@ enum class ResponseMode(val label: String, val emoji: String) {
     /** RAG-based answer from knowledge docs */
     KNOWLEDGE("Knowledge", "📚"),
 
+    ON_DEVICE_AI("On-device AI", "✦"),
+    OLLAMA_AI("Local Ollama", "✦"),
+    CLOUD_AI("Cloud AI", "✦"),
+
     /** LLM conversational response */
     CHAT("Chat", "💬"),
 
@@ -57,6 +61,9 @@ enum class ResponseMode(val label: String, val emoji: String) {
  * Optional interactive widget attached to a chat message.
  */
 sealed class ActionWidget {
+    /** Only the provider ID is saved. Support destinations never come from generated text. */
+    data class ProviderHelp(val provider: ProviderSupport) : ActionWidget()
+
     /** Stop button for scheduled/long-running tasks */
     data class StopButton(val taskId: String) : ActionWidget()
 
@@ -80,19 +87,11 @@ data class FAQChip(
  */
 object ContextualFAQs {
     private val homeChips = listOf(
-        FAQChip("What can Autonion do?", "What can I do?"),
-        FAQChip("How do I connect my desktop?", "Connect desktop"),
-        FAQChip("How to set up Ollama?", "Set up Ollama"),
-        FAQChip("What is Semantic Automation?", "Semantic Automation"),
-        FAQChip("How to sync clipboard?", "Clipboard sync")
-    )
-
-    private val semanticChips = listOf(
-        FAQChip("How does Semantic Automation work?", "How AI works"),
-        FAQChip("Why is automation doing random things?", "Random actions fix"),
-        FAQChip("How to change the AI model?", "Change model"),
-        FAQChip("What prompts work best?", "Best prompts"),
-        FAQChip("How to stop automation?", "Stop automation")
+        FAQChip("What automations can I create?", "What can I do?"),
+        FAQChip("How do I connect my desktop to the Android app?", "Connect desktop"),
+        FAQChip("How do I set up Ollama for the AI features?", "Set up Ollama"),
+        FAQChip("Where did Semantic Automation go?", "Record with assistance"),
+        FAQChip("How do I sync clipboard between devices?", "Clipboard sync")
     )
 
     private val crossDeviceChips = listOf(
@@ -110,9 +109,12 @@ object ContextualFAQs {
     )
 
     private val flowBuilderChips = listOf(
-        FAQChip("How to create a flow?", "Create flow"),
-        FAQChip("What triggers are available?", "Available triggers"),
-        FAQChip("How to chain actions?", "Chain actions")
+        FAQChip("How to use the Flow Builder?", "Create a flow"),
+        FAQChip("How do I use Show me on screen?", "Show me on screen"),
+        FAQChip("Can I add another node after the first recording?", "Add next step"),
+        FAQChip("How do I retry when an image is missing?", "Retry conditions"),
+        FAQChip("Where are my Flow Builder drafts?", "Drafts"),
+        FAQChip("What can the Flow Builder assistant send off my phone?", "Recording privacy")
     )
 
     private val defaultChips = homeChips
@@ -124,10 +126,9 @@ object ContextualFAQs {
         return when {
             route == null -> defaultChips
             route == "home" -> homeChips
-            route.contains("semantic") -> semanticChips
+            route.contains("semantic") || route.contains("flow_builder") -> flowBuilderChips
             route.contains("cross_device") -> crossDeviceChips
             route.contains("debugger") -> debuggerChips
-            route.contains("flow_builder") -> flowBuilderChips
             else -> defaultChips
         }
     }

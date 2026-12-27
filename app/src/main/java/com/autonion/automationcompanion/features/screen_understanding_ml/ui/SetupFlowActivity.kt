@@ -7,15 +7,16 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Screenshot
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -62,7 +63,7 @@ class SetupFlowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 SetupFlowScreen()
             }
@@ -129,11 +130,9 @@ class SetupFlowActivity : ComponentActivity() {
             checkPermissionsAndStart()
         }
 
-        PermissionDisclosureDialog(
+        AccessibilityDisclosureDialog(
             showDialog = showAccessibilityDisclosure,
-            title = "Accessibility Service Required",
-            description = "Autonion needs Accessibility Service to automate screen interactions and taps for UI Recognition AI. Please enable it in the next screen.",
-            icon = Icons.Default.Accessibility,
+            purpose = R.string.accessibility_for_screen,
             onDismiss = {
                 showAccessibilityDisclosure = false
                 finish()

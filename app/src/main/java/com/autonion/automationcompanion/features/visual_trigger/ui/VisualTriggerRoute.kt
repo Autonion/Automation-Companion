@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.visual_trigger.ui
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -18,10 +19,11 @@ import com.autonion.automationcompanion.features.gesture_recording_playback.over
 import com.autonion.automationcompanion.features.visual_trigger.service.CaptureOverlayService
 import com.autonion.automationcompanion.features.visual_trigger.service.VisionExecutionService
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Screenshot
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
+import com.autonion.automationcompanion.R
+import com.autonion.automationcompanion.ui.components.AccessibilityDisclosureDialog
 import com.autonion.automationcompanion.features.system_context_automation.shared.ui.PermissionDisclosureDialog
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
@@ -47,6 +49,7 @@ fun VisualTriggerRoute(
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("visual_trigger")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Visual Trigger",
             tips = listOf(
@@ -54,9 +57,9 @@ fun VisualTriggerRoute(
                 "Set the **action** to run when the image is detected on screen",
                 "Requires **Accessibility** and **Screen Capture** permissions"
             ),
-            icon = Icons.Default.Screenshot,
-            iconColor = androidx.compose.ui.graphics.Color(0xFF00E676),
-            youtubeLink = YouTubeTutorials.VISUAL_TRIGGER,
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Visual,
+            tutorial = Tutorial.VISUAL_TRIGGERS,
+            onShowWalkthrough = { startWalkthrough("visual_trigger") },
             onDismiss = { onboardingPrefs.markTipSeen("visual_trigger"); showTip = false }
         )
     }
@@ -140,11 +143,9 @@ fun VisualTriggerRoute(
         showMediaProjectionDisclosure = true
     }
 
-    PermissionDisclosureDialog(
+    AccessibilityDisclosureDialog(
         showDialog = showAccessibilityDisclosure,
-        title = "Accessibility Service Required",
-        description = "Autonion needs Accessibility Service to automate screen interactions and taps for Visual Triggers. Please enable it in the next screen.",
-        icon = Icons.Default.Accessibility,
+        purpose = R.string.accessibility_for_visual,
         onDismiss = { showAccessibilityDisclosure = false },
         onContinue = {
             showAccessibilityDisclosure = false

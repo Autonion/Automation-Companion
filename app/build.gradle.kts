@@ -1,9 +1,18 @@
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
     id("com.google.devtools.ksp")
 }
+
+// Opt in with -PautonionLanPreview=true for a separate installation and test desktop.
+// Inherit the same target SDK and local network permission as the regular app.
+val lanPreviewEnabled = providers.gradleProperty("autonionLanPreview").orNull == "true"
 
 android {
     namespace = "com.autonion.automationcompanion"
@@ -14,9 +23,9 @@ android {
     defaultConfig {
         applicationId = "com.autonion.automationcompanion"
         minSdk = 24
-        targetSdk = 36
-        versionCode = 15
-        versionName = "1.1.5"
+        targetSdk = 37
+        versionCode = 16
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -38,6 +47,14 @@ android {
     }
 
     buildTypes {
+        if (lanPreviewEnabled) {
+            create("lanPreview") {
+                initWith(getByName("debug"))
+                // Keep temporary pairings and permission changes off existing installs.
+                applicationIdSuffix = ".lanpreview"
+                matchingFallbacks += "debug"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -45,6 +62,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    if (lanPreviewEnabled) {
+        testBuildType = "lanPreview"
+        sourceSets.getByName("lanPreview").kotlin.directories.add("src/debug/java")
+        // Compare visibility against the same preview installation and saved rules.
+        if (providers.gradleProperty("autonionScopedPicker").orNull == "true") {
+            sourceSets.getByName("lanPreview").manifest.srcFile("src/lanPreview/ScopedPickerManifest.xml")
         }
     }
 
@@ -78,6 +104,58 @@ configurations.matching { it.name == "composeMappingProducerClasspath" }.configu
     }
 }
 
+// The 0.1.7 JNI logger passes the first 100 bytes of every prompt to logcat,
+// including in release builds. Redact only the constant format string in a
+// private copy. Keep the ELF size and offsets unchanged, and fail closed on
+// dependency changes until the upstream logger has been reviewed again.
+abstract class PreparePrivateLlama : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
+    abstract val sourceAar: ConfigurableFileCollection
+
+    @get:OutputFile
+    abstract val outputAar: RegularFileProperty
+
+    @TaskAction
+    fun prepare() {
+        val source = sourceAar.singleFile
+        val digest = MessageDigest.getInstance("SHA-256").digest(source.readBytes())
+        check(digest.joinToString("") { "%02x".format(it) } ==
+            "ddcbbebd5d4f785874675b39008a090285a8987b795c1b27943c91400fe6480d") {
+            "Review the new llama-kotlin-android native logger before packaging it"
+        }
+        val format = "Prompt: %.100s...".toByteArray()
+        val redacted = "Prompt redacted".toByteArray().copyOf(format.size)
+        val sanitized = mutableSetOf<String>()
+        ZipFile(source).use { input ->
+            ZipOutputStream(outputAar.get().asFile.outputStream().buffered()).use { output ->
+                for (entry in input.entries()) {
+                    val bytes = input.getInputStream(entry).use { it.readBytes() }
+                    if (entry.name.endsWith("/libllama-android.so")) {
+                        val marker = bytes.toString(Charsets.ISO_8859_1)
+                        val index = marker.indexOf("Prompt: %.100s...\u0000")
+                        check(index >= 0 && marker.lastIndexOf("Prompt: %.100s...") == index)
+                        redacted.copyInto(bytes, index)
+                        sanitized.add(entry.name)
+                    }
+                    output.putNextEntry(ZipEntry(entry.name).apply { time = 0L })
+                    output.write(bytes)
+                    output.closeEntry()
+                }
+            }
+        }
+        check(sanitized == setOf("jni/arm64-v8a/libllama-android.so", "jni/x86_64/libllama-android.so"))
+    }
+}
+
+val llamaSource by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val privateLlama = tasks.register<PreparePrivateLlama>("preparePrivateLlama") {
+    sourceAar.from(llamaSource)
+    outputAar.set(layout.buildDirectory.file("generated/private-llama/llama-kotlin-android.aar"))
+}
+
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(libs.java.websocket)
@@ -96,6 +174,7 @@ dependencies {
     implementation(libs.androidx.ui) // adjust if you have BOM or catalog entry
     //implementation("androidx.compose.material3:material3:1.4.0")
     implementation(libs.androidx.activity.compose)
+    implementation("androidx.window:window:1.5.0")
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.litert.support.api)
@@ -105,6 +184,7 @@ dependencies {
 
     //Location Based Trigger
     implementation(libs.play.services.location)
+    implementation("androidx.core.locationbutton:locationbutton-compose:1.0.0-alpha01")
     implementation(libs.androidx.biometric)
     implementation(libs.osmdroid.android)
     implementation(libs.androidx.preference)
@@ -173,7 +253,7 @@ dependencies {
     // Security — Encrypted SharedPreferences for API key storage
     implementation(libs.androidx.security.crypto)
 
-    // Play Age Signals API (Texas SB 2420 compliance)
+    // Play Age Signals determines applicable sharing features for the current user.
     implementation(libs.play.age.signals)
     implementation(libs.kotlinx.coroutines.play.services)
 
@@ -182,5 +262,6 @@ dependencies {
     implementation(libs.play.app.update.ktx)
 
     // llama.cpp Kotlin wrapper (for GGUF on-device SLM inference)
-    implementation(libs.llama.kotlin.android)
+    llamaSource(libs.llama.kotlin.android)
+    implementation(files(privateLlama.flatMap { it.outputAar }))
 }

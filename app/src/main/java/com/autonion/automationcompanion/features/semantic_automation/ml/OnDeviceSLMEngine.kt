@@ -110,7 +110,7 @@ class OnDeviceSLMEngine(
                 val startTime = System.currentTimeMillis()
                 val rawResponse = inference.generateResponse(prompt)
                 val elapsed = System.currentTimeMillis() - startTime
-                Log.d(TAG, "MediaPipe response in ${elapsed}ms: $rawResponse")
+                Log.d(TAG, "MediaPipe response in ${elapsed}ms (${rawResponse.length} chars)")
 
                 parseJsonResponse(rawResponse)
             }
@@ -264,7 +264,7 @@ class OnDeviceSLMEngine(
                 "SCROLL_UP" -> com.autonion.automationcompanion.features.screen_understanding_ml.model.ActionType.SCROLL_UP
                 "FINISH" -> com.autonion.automationcompanion.features.screen_understanding_ml.model.ActionType.FINISH
                 else -> {
-                    Log.w(TAG, "Unknown action: $actionStr, defaulting to CLICK")
+                    Log.w(TAG, "Unrecognized action, defaulting to CLICK")
                     com.autonion.automationcompanion.features.screen_understanding_ml.model.ActionType.CLICK
                 }
             }
@@ -277,7 +277,7 @@ class OnDeviceSLMEngine(
                 description = "SLM: $actionStr on element[$elementIndex]"
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse SLM response", e)
+            Log.e(TAG, "Failed to parse SLM response (${e.javaClass.simpleName})")
             null
         }
     }

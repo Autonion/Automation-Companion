@@ -4,56 +4,34 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.LocationManager
 import android.os.Bundle
 import android.os.Build
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import com.autonion.automationcompanion.ui.theme.setEdgeToEdgeContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.autonion.automationcompanion.features.system_context_automation.location.engine.accessibility.isAutomationAccessibilityEnabled
 import com.autonion.automationcompanion.features.system_context_automation.location.ui.SlotConfigActivity
 import com.autonion.automationcompanion.ui.theme.AppTheme
 import com.autonion.automationcompanion.features.system_context_automation.shared.utils.PermissionUtils
 
+internal val LOCATION_DISCLOSURE =
+    "Autonion collects precise location data to run actions inside a chosen area during its schedule and to match Wi-Fi networks by name, " +
+    "even when the app is closed or not in use. Only rules you enable use this access. Rules for any Wi-Fi network work without location.\n\n" +
+    "You can enter coordinates manually or choose a place on a web map. Autonion opens the map without sending your coordinates or radius."
+
 class LocationSlotsActivity : ComponentActivity() {
     private val locationPermissions = LocationPermissionFlow(this)
-    private val locationSettingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (isLocationEnabled()) {
-                openSlotConfig()
-            } else {
-                Toast.makeText(this, "Enable Location before creating an automation", Toast.LENGTH_LONG).show()
-            }
-        }
-
-    private val accessibilitySettingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (isAutomationAccessibilityEnabled(this)) {
-                continueAddFlow()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Accessibility still not enabled",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
-
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        setContent {
+        setEdgeToEdgeContent {
             AppTheme {
                 LocationSlotsScreen(
-                    onAddClicked = {
-                        onAddSlotClicked()
-                    },
+                    onAddClicked = { openSlotConfig() },
                     onEditSlot = { slotId ->
                         startActivity(
                             Intent(this, SlotConfigActivity::class.java)
@@ -68,39 +46,18 @@ class LocationSlotsActivity : ComponentActivity() {
         }
     }
 
-    private fun isLocationEnabled(): Boolean {
-        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) lm.isLocationEnabled
-        else lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-    }
-    private fun onAddSlotClicked() {
-        if (!isAutomationAccessibilityEnabled(this)) {
-            accessibilitySettingsLauncher.launch(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            )
-            return
-        }
-
-        continueAddFlow()
-    }
-
-
     private fun openSlotConfig() {
         startActivity(Intent(this, SlotConfigActivity::class.java))
     }
 
-    private fun continueAddFlow() {
-        locationPermissions.request {
-            if (isLocationEnabled()) openSlotConfig()
-            else locationSettingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-        }
-    }
-
-
 }
 
-/** Sequential geofencing consent shared by the list and the editor. */
-internal class LocationPermissionFlow(private val activity: ComponentActivity) {
+/** Foreground and background are separate decisions, with one disclosure for both uses. */
+internal class LocationPermissionFlow(
+    private val activity: ComponentActivity,
+    private val namedWifi: Boolean = false
+) {
+    private val purpose = if (namedWifi) "named Wi-Fi triggers" else "geofence triggers"
     private var pendingAction: (() -> Unit)? = null
     private var requestingForegroundInSettings = false
 
@@ -125,7 +82,7 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
             if (!androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_FINE_LOCATION)) {
                 android.app.AlertDialog.Builder(activity)
                     .setTitle("Precise Location Required")
-                    .setMessage("Open Permissions → Location in app settings and allow precise location to use geofence triggers.")
+                    .setMessage("Open Permissions → Location in app settings and allow precise location to use $purpose.")
                     .setPositiveButton("Open Settings") { _, _ ->
                         requestingForegroundInSettings = true
                         openAppSettings()
@@ -135,7 +92,7 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
                     .show()
             } else {
                 pendingAction = null
-                Toast.makeText(activity, "Precise location is required for geofence triggers", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Precise location is required for $purpose", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -144,18 +101,16 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
         pendingAction = onGranted
         if (PermissionUtils.isLocationPermissionGranted(activity)) {
             finishRequest()
-        } else if (hasFinePermission()) {
-            requestBackground()
         } else if (showDisclosure) {
             android.app.AlertDialog.Builder(activity)
                 .setTitle("Location Permission Required")
-                .setMessage("Autonion uses precise location to enable geofence triggers, including when the app is closed or not in use. We do not share your location data.")
-                .setPositiveButton("Continue") { _, _ -> requestForeground() }
+                .setMessage(LOCATION_DISCLOSURE)
+                .setPositiveButton("Continue") { _, _ -> requestMissingPermission() }
                 .setNegativeButton("Cancel") { _, _ -> pendingAction = null }
                 .setOnCancelListener { pendingAction = null }
                 .show()
         } else {
-            requestForeground()
+            requestMissingPermission()
         }
     }
 
@@ -163,7 +118,8 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
         activity, Manifest.permission.ACCESS_FINE_LOCATION
     ) == PackageManager.PERMISSION_GRANTED
 
-    private fun requestForeground() {
+    private fun requestMissingPermission() {
+        if (hasFinePermission()) return requestBackground()
         foregroundLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
@@ -172,10 +128,13 @@ internal class LocationPermissionFlow(private val activity: ComponentActivity) {
             finishRequest()
             return
         }
+        val explanation = if (namedWifi)
+            "Autonion needs background location to check Wi-Fi names while the app is closed. Leave the name blank to skip this."
+        else "Geofence triggers need location access while Autonion is closed."
         val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            "Geofence triggers need location access while Autonion is closed. Open Permissions → Location and choose '${activity.packageManager.backgroundPermissionOptionLabel}'. Keep precise location enabled."
+            "$explanation Open Permissions → Location and choose '${activity.packageManager.backgroundPermissionOptionLabel}'. Keep precise location enabled."
         } else {
-            "Geofence triggers need location access while Autonion is closed. Choose 'Allow all the time' in the next permission prompt."
+            "$explanation Choose 'Allow all the time' in the next permission prompt."
         }
         android.app.AlertDialog.Builder(activity)
             .setTitle("Allow Location in the Background")

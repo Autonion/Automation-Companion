@@ -1,5 +1,6 @@
 package com.autonion.automationcompanion.features.cross_device_automation.networking
 
+import com.autonion.automationcompanion.features.cross_device_automation.engine.RemoteTarget
 import android.content.Context
 import android.util.Log
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
@@ -13,7 +14,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import okhttp3.*
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
+import com.autonion.automationcompanion.features.flow_automation.data.ListFlowsRequest
+import com.autonion.automationcompanion.features.flow_automation.data.TriggerFlowRequest
 
 /** All connection lifecycle mutations run through one event queue. Socket callbacks carry
  * their attempt, so a late callback can never close or authenticate a replacement. */
@@ -22,10 +24,6 @@ class NetworkingManager(
     private val deviceRepository: DeviceRepository,
     private val eventReceiver: EventReceiver,
     private val deviceAuthManager: DeviceAuthManager,
-    private val client: WebSocket.Factory = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(15, TimeUnit.SECONDS).build(),
     private val retryDelayMs: Long = 250L
 ) {
     companion object { private const val TAG = "NetworkingManager" }
@@ -37,6 +35,7 @@ class NetworkingManager(
         fun onAgentVersionReceived(deviceId: String, agentVersion: String?, minCompanionVersion: String?) {}
         fun onPairingRequired(deviceId: String, deviceName: String) {}
         fun onPairingSuccess(deviceId: String) {}
+        fun onPairingClosed(deviceId: String) {}
         fun onPairingFailed(deviceId: String, error: String) {}
     }
 
@@ -45,6 +44,8 @@ class NetworkingManager(
         var authenticated = false
         var agentId: String? = device.agentId
         var secret = ""
+        var pairingSubmitted = false
+        var helperSecret = ""
         var timeout: Job? = null
     }
 
@@ -55,7 +56,8 @@ class NetworkingManager(
     private val retryJobs = mutableMapOf<String, Job>()
     private val retryCounts = mutableMapOf<String, Int>()
     private val blockedDevices = mutableSetOf<String>()
-    private val activeConnections = ConcurrentHashMap<String, WebSocket>()
+    private data class Connection(val socket: WebSocket, val serviceOnly: Boolean)
+    private val activeConnections = ConcurrentHashMap<String, Connection>()
     private val gson = Gson()
     private var collectionJob: Job? = null
     @Volatile private var enabled = false
@@ -77,9 +79,17 @@ class NetworkingManager(
 
     private fun post(event: suspend () -> Unit) { events.trySend(event) }
     fun hasActiveConnections(): Boolean = enabled && activeConnections.isNotEmpty()
+    internal fun hasClipboardPeer(): Boolean = enabled && activeConnections.values.any { !it.serviceOnly }
+
+    // The pre-login helper is a distinct connection, never a clipboard recipient.
+    internal fun broadcastClipboard(event: Any) {
+        activeConnections.forEach { (id, peer) ->
+            if (enabled && !peer.serviceOnly && activeConnections[id] === peer) send(id, peer.socket, event)
+        }
+    }
     fun connectedDeviceIds(): Set<String> = if (enabled) activeConnections.keys.toSet() else emptySet()
 
-    @Synchronized fun start() {
+    @Synchronized fun start(onRestored: (() -> Unit)? = null) {
         if (enabled) return
         enabled = true
         val epoch = ++generation
@@ -92,6 +102,8 @@ class NetworkingManager(
                     deviceRepository.mutateDevice(saved.id) { it.copy(isSelected = saved.isSelected) }
                 }
             }
+            if (!enabled || generation != epoch) return@launch
+            onRestored?.invoke()
             deviceRepository.getAllDevices().collect { devices ->
                 devices.forEach { deviceAuthManager.rememberDevice(it) }
                 val selected = devices.filter { it.isSelected }
@@ -104,9 +116,32 @@ class NetworkingManager(
         }
     }
 
+    fun refreshRoutes() = post { if (enabled) reconcile() }
+
+    /** A direct address only changes the route to a previously verified identity. */
+    internal fun useAddress(id: String, address: String, port: Int) = post {
+        if (!enabled || !DesktopLan.validAddress(address) || port !in 1..65535 ||
+            !DesktopLan.canUseAddress(context)) return@post
+        val device = deviceRepository.getDeviceById(id) ?: return@post
+        val agent = device.agentId ?: return@post
+        val pin = deviceAuthManager.trustedPin(agent)
+        if (device.isConnected || device.isServiceOnly || !device.isPaired || !AgentTransport.valid(pin) ||
+            deviceAuthManager.trustedSecret(agent, requireNotNull(pin)).isNullOrBlank()) return@post
+        retryJobs.remove(id)?.cancel()
+        retryCounts.remove(id)
+        blockedDevices.remove(id)
+        deviceRepository.mutateDevice(id) {
+            it.copy(ipAddress = address, port = port, tlsFingerprint = pin, isSelected = true,
+                discoveredNetwork = null, manualAddress = true, status = DeviceStatus.UNKNOWN)
+        }
+        reconcile()
+    }
+
     /** Fresh network/discovery evidence should not wait behind an old failure backoff. */
-    fun retrySelectedConnections(deviceId: String? = null) = post {
+    fun retrySelectedConnections(deviceId: String? = null, chosen: Boolean = false) = post {
         if (!enabled) return@post
+        // Explicit reselection after pairing failed can start a fresh handshake.
+        if (chosen && deviceId != null) blockedDevices.remove(deviceId)
         for (device in deviceRepository.getSelectedDevices().first()) {
             if (deviceId != null && device.id != deviceId) continue
             val attempt = attempts[device.id]
@@ -128,6 +163,7 @@ class NetworkingManager(
         collectionJob = null
         // Immediately prevent callers from sending new commands during shutdown.
         activeConnections.clear()
+        AgentTransport.clear()
         post {
             retryJobs.values.forEach { it.cancel() }; retryJobs.clear()
             retryCounts.clear(); blockedDevices.clear()
@@ -138,41 +174,78 @@ class NetworkingManager(
     }
 
     private suspend fun reconcile() {
-        val selected = deviceRepository.getSelectedDevices().first().associateBy { it.id }
-        blockedDevices.retainAll(selected.keys)
+        val saved = deviceRepository.getSelectedDevices().first()
+        blockedDevices.retainAll(saved.map { it.id }.toSet())
+        val selected = saved.associateBy { it.id }
         for ((id, attempt) in attempts.toMap()) {
             val device = selected[id]
-            if (device == null || endpoint(device) != attempt.endpoint || attempt.generation != generation) {
+            if (device == null || !wanted(attempt, device)) {
                 retryJobs.remove(id)?.cancel()
-                finish(attempt, retry = false, reason = "Selection or address changed")
+                finish(attempt, retry = false, reason = "Selection, network access or address changed")
             }
         }
-        for (id in retryJobs.keys.toList()) if (id !in selected) {
+        for (id in retryJobs.keys.toList()) if (selected[id]?.let { DesktopLan.canConnect(context, it) } != true) {
             retryJobs.remove(id)?.cancel(); retryCounts.remove(id)
+            setState(id, ConnectionState.DISCONNECTED)
         }
         for (device in selected.values) {
             if (device.id !in attempts && device.id !in retryJobs && device.id !in blockedDevices) connect(device)
         }
     }
 
-    private fun endpoint(device: Device): String = "${device.ipAddress}:${device.port}"
+    private fun endpoint(device: Device): String =
+        "${device.ipAddress}:${device.port}:${device.tlsFingerprint}:${device.isServiceOnly}:${device.discoveredNetwork}:${device.manualAddress}"
     private fun current(attempt: Attempt): Boolean = enabled && attempt.generation == generation &&
         attempts[attempt.device.id] === attempt
 
-    private suspend fun wanted(attempt: Attempt): Boolean = current(attempt) &&
-        deviceRepository.getDeviceById(attempt.device.id)?.let {
-            it.isSelected && endpoint(it) == attempt.endpoint
-        } == true
+    private fun wanted(attempt: Attempt, device: Device): Boolean {
+        if (!current(attempt) || !device.isSelected || endpoint(device) != attempt.endpoint) return false
+        if (device.status != DeviceStatus.UNADVERTISED) return DesktopLan.canConnect(context, device)
+        // Keep the authenticated session only while the original WebSocket is live.
+        // The Agent client also checks Android access on each Ollama request.
+        return attempt.authenticated && activeConnections[device.id]?.socket === attempt.socket &&
+            device.canKeepSocketFrom(attempt.device)
+    }
+
+    private suspend fun wanted(attempt: Attempt): Boolean =
+        deviceRepository.getDeviceById(attempt.device.id)?.let { wanted(attempt, it) } == true
+
+    @Synchronized private fun publishOllamaAccess(attempt: Attempt, token: String?) {
+        val device = attempt.device
+        if (!current(attempt) || !attempt.authenticated || device.isServiceOnly) return
+        // Discovery expiry alone doesn't end the paired session. wanted() still retires it
+        // on route/identity changes, deselection and permission loss.
+        AgentTransport.update(device, token) {
+            enabled && generation == attempt.generation &&
+                activeConnections[device.id]?.socket === attempt.socket &&
+                DesktopLan.canUseAgentSession(context, device)
+        }
+    }
 
     private suspend fun setState(id: String, state: ConnectionState) {
-        deviceRepository.mutateDevice(id) { it.copy(connectionState = state) }
+        deviceRepository.mutateDevice(id) {
+            if (state == ConnectionState.DISCONNECTED && it.status == DeviceStatus.UNADVERTISED)
+                it.copy(connectionState = state, status = DeviceStatus.OFFLINE, discoveredNetwork = null)
+            else it.copy(connectionState = state)
+        }
     }
 
     private suspend fun connect(device: Device) {
         if (!enabled || !device.isSelected || device.id in attempts || endpoint(device) in endpoints) return
+        if (!DesktopLan.canConnect(context, device)) return
+        // Discovery supplies a route. Only the signed-in Agent supplies the helper certificate pin.
+        val agent = device.agentId
+        val helper = if (device.isServiceOnly && agent != null) deviceAuthManager.helperTrust(agent) else null
+        val pin = if (device.isServiceOnly) helper?.first else device.tlsFingerprint
+        if (agent.isNullOrBlank() || !AgentTransport.valid(pin)) {
+            listener?.onPairingFailed(device.id, if (device.isServiceOnly)
+                "Sign in to Windows and connect to the updated Agent once to enable secure remote unlock."
+            else "Update Autonion Agent to connect over encrypted Wi-Fi.")
+            return
+        }
         val request = try {
             require(device.ipAddress.isNotBlank() && device.port in 1..65535)
-            Request.Builder().url(HttpUrl.Builder().scheme("http").host(device.ipAddress)
+            Request.Builder().url(HttpUrl.Builder().scheme("https").host(AgentTransport.host(requireNotNull(pin)))
                 .port(device.port).addPathSegment("automation").build()).build()
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "Invalid endpoint for ${device.name}: ${e.message}")
@@ -180,13 +253,20 @@ class NetworkingManager(
             return
         }
         val attempt = Attempt(device, generation, endpoint(device))
-        attempt.secret = deviceAuthManager.secretForAgent(attempt.agentId)
+        attempt.secret = if (device.isServiceOnly) requireNotNull(helper).second
+            else deviceAuthManager.trustedSecret(agent, requireNotNull(pin)).orEmpty()
+        if (device.manualAddress && attempt.secret.isBlank()) return
         attempts[device.id] = attempt; endpoints[attempt.endpoint] = attempt
         setState(device.id, ConnectionState.CONNECTING)
         try {
-            attempt.socket = client.newWebSocket(request, object : WebSocketListener() {
+            val transport = AgentTransport.client(device.copy(tlsFingerprint = pin))
+            attempt.socket = transport.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = post {
                     if (!wanted(attempt)) { finish(attempt, false, "Obsolete connection"); return@post }
+                    if (device.isServiceOnly && deviceAuthManager.helperTrust(agent) != helper) {
+                        finish(attempt, false, "Unlock trust changed")
+                        return@post
+                    }
                     setState(device.id, ConnectionState.AUTHENTICATING)
                     val version = runCatching { context.packageManager
                         .getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "unknown"
@@ -207,6 +287,9 @@ class NetworkingManager(
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = post { closed(attempt, code, reason) }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = post {
+                    if (device.isServiceOnly && current(attempt) && t is javax.net.ssl.SSLException) {
+                        listener?.onPairingFailed(device.id, "Couldn’t verify the unlock service. Update the Agent and reconnect while signed in to Windows.")
+                    }
                     closed(attempt, 1006, t.message ?: "Connection failed")
                 }
             })
@@ -224,7 +307,7 @@ class NetworkingManager(
 
     private suspend fun closed(attempt: Attempt, code: Int, reason: String) {
         if (attempts[attempt.device.id] !== attempt) return
-        if (code == 4001) revoke(attempt)
+        if (code == 4001 && attempt.authenticated && !attempt.device.isServiceOnly) revoke(attempt)
         else {
             if (code == 4003) blockedDevices.add(attempt.device.id)
             finish(attempt, retry = code != 4003, reason = reason)
@@ -235,14 +318,18 @@ class NetworkingManager(
         val id = attempt.device.id
         if (attempts[id] !== attempt) return
         attempts.remove(id)
+        AgentTransport.update(attempt.device, null)
         if (endpoints[attempt.endpoint] === attempt) endpoints.remove(attempt.endpoint)
         attempt.timeout?.cancel()
-        attempt.socket?.let { activeConnections.remove(id, it) }
+        activeConnections[id]?.takeIf { it.socket === attempt.socket }?.let { activeConnections.remove(id, it) }
         attempt.socket?.cancel()
-        setState(id, ConnectionState.DISCONNECTED)
+        // Stop dependent sessions before waiting on the repository to persist the disconnect.
         if (attempt.authenticated) listener?.onDeviceDisconnected(id)
+        setState(id, ConnectionState.DISCONNECTED)
+        if (!attempt.authenticated) listener?.onPairingClosed(id)
         Log.d(TAG, "Disconnected ${attempt.device.name}: $reason")
-        if (retry) scheduleReconnect(id)
+        if (retry && deviceRepository.getDeviceById(id)?.let { DesktopLan.canConnect(context, it) } == true)
+            scheduleReconnect(id)
     }
 
     private suspend fun scheduleReconnect(id: String) {
@@ -264,13 +351,19 @@ class NetworkingManager(
         }
     }
 
-    fun submitPairingPin(deviceId: String, pin: String) = post {
+    fun submitPairingPin(deviceId: String, pin: String, verifiedFingerprint: String?) = post {
         val attempt = attempts[deviceId] ?: return@post
         if (!wanted(attempt)) return@post
-        attempt.secret = deviceAuthManager.secretForAgent(attempt.agentId)
+        if (attempt.device.isServiceOnly || !AgentTransport.valid(verifiedFingerprint) ||
+            attempt.device.tlsFingerprint != verifiedFingerprint || attempt.authenticated ||
+            !pin.matches(Regex("[0-9]{6}"))) return@post
+        attempt.secret = deviceAuthManager.newSecret()
+        attempt.helperSecret = deviceAuthManager.newSecret()
+        attempt.pairingSubmitted = true
         attempt.socket?.send(gson.toJson(mapOf(
             "type" to "pairing_submit", "pin" to pin.trim(), "deviceId" to deviceAuthManager.deviceId,
-            "deviceName" to deviceAuthManager.deviceName, "deviceSecret" to attempt.secret
+            "deviceName" to deviceAuthManager.deviceName, "deviceSecret" to attempt.secret,
+            "preloginSecret" to attempt.helperSecret
         )))
     }
 
@@ -293,12 +386,38 @@ class NetworkingManager(
 
     fun sendCommand(deviceId: String, command: Any): Boolean {
         if (!enabled) return false
-        val socket = activeConnections[deviceId] ?: return false
+        val peer = activeConnections[deviceId] ?: return false
+        if (peer.serviceOnly && command !is ListFlowsRequest && command !is TriggerFlowRequest) return false
+        return send(deviceId, peer.socket, command)
+    }
+
+    private fun send(deviceId: String, socket: WebSocket, command: Any): Boolean {
         val sent = socket.send(gson.toJson(command))
         if (!sent) post { attempts[deviceId]?.takeIf { it.socket === socket }?.let {
             finish(it, true, "Command send failed")
         } }
         return sent
+    }
+
+    // Keep the exact authenticated desktop connections selected when Start was pressed.
+    // A pre-login helper or a newly joined desktop must never receive remote keystrokes.
+    internal fun remoteTarget(): RemoteTarget {
+        val peers = activeConnections.filterValues { !it.serviceOnly }
+        return object : RemoteTarget {
+            override fun connected() = enabled && peers.isNotEmpty() &&
+                peers.all { (id, peer) -> activeConnections[id] === peer }
+
+            override fun sendKey(key: String): Boolean {
+                if (!connected()) return false
+                val command = mapOf(
+                    "type" to "key_press", "keyName" to key,
+                    "transactionId" to java.util.UUID.randomUUID().toString()
+                )
+                return peers.all { (id, peer) ->
+                    enabled && activeConnections[id] === peer && send(id, peer.socket, command)
+                }
+            }
+        }
     }
 
     fun broadcast(event: Any) { connectedDeviceIds().forEach { sendCommand(it, event) } }
@@ -313,20 +432,48 @@ class NetworkingManager(
                 val agentId = jsonObject.get("agent_id")?.asString ?: attempt.agentId
                 val isServiceOnly = jsonObject.get("prelogin")?.asBoolean == true ||
                     jsonObject.get("agent")?.asString?.contains("prelogin", ignoreCase = true) == true
+                if (device.isServiceOnly && status in setOf("authentication_failed", "pairing_revoked")) {
+                    listener?.onPairingFailed(device.id, "Reconnect to the signed-in Agent to refresh remote unlock access.")
+                    finish(attempt, false, "Unlock access unavailable")
+                    return
+                }
+                if (agentId == null || agentId != device.agentId ||
+                    (device.isServiceOnly && (status != "authenticated" || !isServiceOnly)) ||
+                    (!device.isServiceOnly && isServiceOnly)) {
+                    finish(attempt, false, "Unexpected Agent identity")
+                    return
+                }
                 when (status) {
                     "authenticated", "paired_success" -> {
                         if (attempt.authenticated) return
                         attempt.agentId = agentId
-                        if (agentId != null) deviceAuthManager.markAgentPaired(agentId, attempt.secret)
+                        if (!device.isServiceOnly) {
+                            val fingerprint = requireNotNull(device.tlsFingerprint)
+                            if (status == "paired_success" && attempt.pairingSubmitted) {
+                                if (!deviceAuthManager.saveTrust(agentId, fingerprint, attempt.secret)) {
+                                    listener?.onPairingFailed(device.id, "Secure storage unavailable. Unlock and pair again.")
+                                    finish(attempt, false, "Could not save Agent trust")
+                                    return
+                                }
+                                deviceAuthManager.markAgentPaired(agentId, attempt.helperSecret)
+                            } else if (status != "authenticated" || attempt.secret.isBlank() ||
+                                attempt.secret != deviceAuthManager.trustedSecret(agentId, fingerprint)) {
+                                finish(attempt, false, "Agent needs a verified PIN")
+                                return
+                            }
+                            jsonObject.get("prelogin_tls_sha256")
+                                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                ?.asString?.let { deviceAuthManager.bindHelper(agentId, fingerprint, it) }
+                        }
                         attempt.authenticated = true
                         attempt.timeout?.cancel()
                         retryCounts.remove(device.id)
-                        activeConnections[device.id] = attempt.socket!!
+                        activeConnections[device.id] = Connection(attempt.socket!!, isServiceOnly)
                         deviceRepository.mutateDevice(device.id) { it.copy(
                             connectionState = ConnectionState.CONNECTED, isPaired = true,
                             isPairingRequired = false, agentId = agentId, isServiceOnly = isServiceOnly
                         ) }
-                        listener?.onAgentVersionReceived(device.id, jsonObject.get("version")?.asString,
+                        if (!isServiceOnly) listener?.onAgentVersionReceived(device.id, jsonObject.get("version")?.asString,
                             jsonObject.get("min_companion_version")?.asString)
                         listener?.onPairingSuccess(device.id)
                         deviceRepository.getDeviceById(device.id)?.let { listener?.onDeviceConnected(it) }
@@ -338,6 +485,12 @@ class NetworkingManager(
                         listener?.onPairingFailed(device.id, "Update the Desktop Agent and unlock helper to connect securely.")
                     }
                     "pairing_required" -> {
+                        if (device.manualAddress) {
+                            blockedDevices.add(device.id)
+                            finish(attempt, false, "Pair again using desktop discovery")
+                            listener?.onPairingFailed(device.id, "Choose the desktop again to verify its identity.")
+                            return
+                        }
                         attempt.agentId = agentId
                         deviceRepository.mutateDevice(device.id) { it.copy(
                             connectionState = ConnectionState.PAIRING, isPaired = false,
@@ -346,7 +499,8 @@ class NetworkingManager(
                         timeout(attempt, 130_000)
                         listener?.onPairingRequired(device.id, device.name)
                     }
-                    "pairing_revoked" -> revoke(attempt)
+                    "pairing_revoked" -> if (attempt.secret.isNotBlank() && !attempt.pairingSubmitted) revoke(attempt)
+                        else finish(attempt, false, "Unverified peer")
                     "pairing_failed" -> listener?.onPairingFailed(device.id,
                         jsonObject.get("error")?.asString ?: "Invalid PIN")
                     "pairing_busy" -> {
@@ -363,6 +517,12 @@ class NetworkingManager(
                 return
             }
             if (!attempt.authenticated) return
+            if (device.isServiceOnly && type != "flow_list_response" && type != "flow_trigger_response") return
+            if (type == "ollama_access") {
+                // A grant received just before Stop must not restore access after clear().
+                publishOllamaAccess(attempt, jsonObject.get("token")?.takeUnless { it.isJsonNull }?.asString)
+                return // Never log or forward session tokens to command handlers.
+            }
             listener?.onMessageReceived(device.id, text)
             // 3. Handle prompt/agent responses from Desktop.
             if (type == "prompt_response" || type == "agent_step_result") {
@@ -440,7 +600,7 @@ class NetworkingManager(
     private fun parseRawEventSafely(jsonObject: com.google.gson.JsonObject, defaultDeviceId: String): RawEvent {
         val id = jsonObject.get("id")?.asString ?: java.util.UUID.randomUUID().toString()
         val type = jsonObject.get("type")?.asString ?: ""
-        val sourceDeviceId = jsonObject.get("sourceDeviceId")?.asString
+        val sourceDeviceId = if (type.startsWith("clipboard.")) defaultDeviceId else jsonObject.get("sourceDeviceId")?.asString
             ?: jsonObject.get("source_device_id")?.asString
             ?: defaultDeviceId
 

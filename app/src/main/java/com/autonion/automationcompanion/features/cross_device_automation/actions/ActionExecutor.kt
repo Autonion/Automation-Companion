@@ -1,6 +1,10 @@
 package com.autonion.automationcompanion.features.cross_device_automation.actions
 
 import android.content.Context
+import com.autonion.automationcompanion.automation.actions.volume.VolumeAutomation
+import com.autonion.automationcompanion.automation.actions.volume.VolumeResult
+import com.autonion.automationcompanion.automation.actions.volume.desktopLevels
+import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import android.util.Log
 import com.autonion.automationcompanion.features.cross_device_automation.domain.DeviceRole
 import com.autonion.automationcompanion.features.cross_device_automation.domain.RuleAction
@@ -18,12 +22,18 @@ class ActionExecutor(
         createNotificationChannel()
     }
 
-    fun execute(action: RuleAction) {
+    internal suspend fun execute(action: RuleAction): VolumeResult? {
         if (action.targetDeviceId == null || action.targetDeviceId == "local") {
-             executeLocal(action)
+             if (action.type == "set_volume") {
+                return VolumeAutomation.apply(
+                    context, desktopLevels(action.parameters), LogCategory.CROSS_DEVICE_SYNC, "Desktop rule"
+                )
+            }
+            executeLocal(action)
         } else {
              executeRemote(action)
         }
+        return null
     }
 
     private fun executeLocal(action: RuleAction) {
@@ -42,29 +52,6 @@ class ActionExecutor(
                 } else {
                     Log.w("ActionExecutor", "DND Permission missing")
                     showNotification("Action Failed", "Grant DND permission to AutomationCompanion")
-                }
-            }
-            "set_volume" -> {
-                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-                try {
-                    action.parameters["ring_volume"]?.toIntOrNull()?.let { 
-                        audioManager.setStreamVolume(android.media.AudioManager.STREAM_RING, it, 0)
-                    }
-                    action.parameters["media_volume"]?.toIntOrNull()?.let { 
-                        audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, it, 0)
-                    }
-                    action.parameters["alarm_volume"]?.toIntOrNull()?.let { 
-                        audioManager.setStreamVolume(android.media.AudioManager.STREAM_ALARM, it, 0)
-                    }
-                    action.parameters["ringer_mode"]?.let { mode ->
-                        when(mode) {
-                            "SILENT" -> audioManager.ringerMode = android.media.AudioManager.RINGER_MODE_SILENT
-                            "VIBRATE" -> audioManager.ringerMode = android.media.AudioManager.RINGER_MODE_VIBRATE
-                            "NORMAL" -> audioManager.ringerMode = android.media.AudioManager.RINGER_MODE_NORMAL
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.e("ActionExecutor", "Failed to set volume", e)
                 }
             }
             "set_brightness" -> {
@@ -163,9 +150,8 @@ class ActionExecutor(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         val clip = android.content.ClipData.newPlainText("Automation", text)
                         clipboard.setPrimaryClip(clip)
-                        Log.i("ActionExecutor", "Clipboard Updated: $text")
-                    } catch (e: Exception) {
-                        Log.e("ActionExecutor", "Failed to set clipboard", e)
+                    } catch (_: RuntimeException) {
+                        Log.e("ActionExecutor", "Failed to set clipboard")
                     }
                 }
             }

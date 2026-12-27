@@ -27,7 +27,10 @@ data class VisionRegion(
     val searchHeight: Int? = null,
     val matchMode: VisionMatchMode = VisionMatchMode.STATIC,
     val movingMatchThreshold: Float = 0.80f,
-    val tapLeadMs: Int = 35
+    val tapLeadMs: Int = 35,
+    // A crop-only recording discards its screenshot. Retain just the original pixel dimensions.
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0
 ) {
     val effectiveThreshold: Float
         get() = if (matchMode == VisionMatchMode.MOVING) movingMatchThreshold else matchThreshold

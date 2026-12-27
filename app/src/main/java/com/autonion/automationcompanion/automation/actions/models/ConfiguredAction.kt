@@ -14,15 +14,12 @@ package com.autonion.automationcompanion.automation.actions.models
  * This model is trigger-agnostic: any system context (location, battery, app state, time, etc.)
  * can construct and reuse these actions without modification.
  */
-sealed class ConfiguredAction {
-    /**
-     * Send SMS action configuration.
-     * Requires: non-empty message and at least one contact
-     */
+sealed class ConfiguredAction : java.io.Serializable {
+    /** Raw Android stream indices. Ranges depend on the device and output route. */
     data class Audio(
-        val ringVolume: Int,      // 0-7
-        val mediaVolume: Int,     // 0-15
-        val alarmVolume: Int = 8, // 0-15 (default 8)
+        val ringVolume: Int,
+        val mediaVolume: Int,
+        val alarmVolume: Int = 8,
         val ringerMode: RingerMode = RingerMode.NORMAL // NORMAL, VIBRATE, SILENT
     ) : ConfiguredAction()
 

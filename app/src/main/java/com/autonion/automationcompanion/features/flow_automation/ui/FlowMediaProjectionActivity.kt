@@ -1,5 +1,7 @@
 package com.autonion.automationcompanion.features.flow_automation.ui
 
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderOverlay
+import com.autonion.automationcompanion.features.flow_automation.recorder.RecorderProjectionService
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -36,6 +38,8 @@ import com.autonion.automationcompanion.ui.theme.AppTheme
 class FlowMediaProjectionActivity : ComponentActivity() {
 
     companion object {
+        const val ACTION_RESTART_CAPTURE = "ACTION_RESTART_CAPTURE"
+        const val ACTION_RECORD_CROP = "ACTION_RECORD_ASSISTED_CROP"
         const val ACTION_START_VISUAL_OVERLAY = "ACTION_START_VISUAL_OVERLAY"
         const val ACTION_START_SCREEN_ML = "ACTION_START_SCREEN_ML"
         const val ACTION_RUN_FLOW = "ACTION_RUN_FLOW"
@@ -57,10 +61,11 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
 
-        fun flowRecoveryIntent(context: Context, flowId: String): Intent =
+        fun flowRecoveryIntent(context: Context, flowId: String, runId: String): Intent =
             Intent(context, FlowMediaProjectionActivity::class.java).apply {
                 action = ACTION_RUN_FLOW
                 putExtra(EXTRA_FLOW_ID, flowId)
+                putExtra(EXTRA_CAPTURE_RECOVERY_ID, runId)
                 putExtra(EXTRA_RECOVERY_REQUEST, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
@@ -80,6 +85,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
 
     private var showMediaProjectionDisclosure by mutableStateOf(true)
     private var requiresFullScreenCapture by mutableStateOf(false)
+    private var grantDelivered = false
     private var projectionRequestStarted = false
     private val isRecoveryRequest: Boolean
         get() = intent.getBooleanExtra(EXTRA_RECOVERY_REQUEST, false)
@@ -93,13 +99,24 @@ class FlowMediaProjectionActivity : ComponentActivity() {
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             when (intent.action) {
-                ACTION_START_VISUAL_OVERLAY -> {
+                ACTION_RECORD_CROP -> {
+                    val id = intent.getStringExtra("recorder")
+                    if (RecorderOverlay.forGrant(id) != null) {
+                        ContextCompat.startForegroundService(this, Intent(this, RecorderProjectionService::class.java)
+                            .putExtra("recorder", id).putExtra("data", result.data))
+                        grantDelivered = true
+                    }
+                }
+                ACTION_START_VISUAL_OVERLAY, ACTION_RESTART_CAPTURE -> {
                     val nodeId = intent.getStringExtra(EXTRA_NODE_ID)
                     val serviceIntent = Intent(this, CaptureOverlayService::class.java).apply {
                         action = "ACTION_START_OVERLAY" // Needs to match CaptureOverlayService onStartCommand
                         putExtra("EXTRA_RESULT_CODE", result.resultCode)
                         putExtra("EXTRA_RESULT_DATA", result.data)
-                        putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, true)
+                        putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, intent.action == ACTION_START_VISUAL_OVERLAY ||
+                            intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false))
+                        putExtra("EXTRA_PRESET_NAME", intent.getStringExtra("EXTRA_PRESET_NAME"))
+                        putExtra("EXTRA_APPEND_TO_PRESET_ID", intent.getStringExtra("EXTRA_APPEND_TO_PRESET_ID"))
                         putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID, nodeId)
                         intent.getStringExtra("EXTRA_FLOW_VISION_JSON")?.let { putExtra("EXTRA_FLOW_VISION_JSON", it) }
                         intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false).let { if (it) putExtra("EXTRA_CLEAR_ON_START", true) }
@@ -115,20 +132,23 @@ class FlowMediaProjectionActivity : ComponentActivity() {
                         putExtra(FlowOverlayContract.EXTRA_FLOW_MODE, true)
                         putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID, nodeId)
                         intent.getStringExtra("EXTRA_FLOW_ML_JSON")?.let { putExtra("EXTRA_FLOW_ML_JSON", it) }
-                        intent.getStringExtra("EXTRA_FLOW_NODE_MODE")?.let { putExtra("EXTRA_FLOW_NODE_MODE", it) }
+                        intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE)?.let {
+                            putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE, it)
+                        }
                         intent.getBooleanExtra("EXTRA_CLEAR_ON_START", false).let { if (it) putExtra("EXTRA_CLEAR_ON_START", true) }
                     }
                     androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
                 }
                 ACTION_RUN_FLOW -> {
                     val flowId = intent.getStringExtra(EXTRA_FLOW_ID) ?: ""
-                    val serviceIntent = FlowExecutionService.createIntent(
+                    FlowExecutionService.start(
                         context = this,
                         flowId = flowId,
                         resultCode = result.resultCode,
-                        resultData = result.data
+                        resultData = result.data,
+                        recoverRunId = if (isRecoveryRequest) intent.getStringExtra(EXTRA_CAPTURE_RECOVERY_ID)
+                            ?: "" else null
                     )
-                    androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
                 }
                 ACTION_RECOVER_VISUAL_TRIGGER -> {
                     val presetId = intent.getStringExtra(EXTRA_PRESET_ID) ?: return@registerForActivityResult
@@ -172,7 +192,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         projectionRequestStarted = savedInstanceState?.getBoolean("projectionRequestStarted") ?: false
         requiresFullScreenCapture = shouldRequireFullScreenCapture()
-        showMediaProjectionDisclosure = !isRecoveryRequest
+        showMediaProjectionDisclosure = !isRecoveryRequest && !projectionRequestStarted
 
         if (isRecoveryRequest) {
             registerReceiver(userPresentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
@@ -180,11 +200,28 @@ class FlowMediaProjectionActivity : ComponentActivity() {
 
         setContent {
             AppTheme {
-                PermissionDisclosureDialog(
+                if (intent.action == ACTION_RESTART_CAPTURE && showMediaProjectionDisclosure) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { finish() },
+                        title = { androidx.compose.material3.Text("Screen sharing stopped") },
+                        text = { androidx.compose.material3.Text("Allow screen sharing again to capture a new image. Saved targets are safe.") },
+                        dismissButton = { androidx.compose.material3.TextButton(onClick = { finish() }) { androidx.compose.material3.Text("Close") } },
+                        confirmButton = {
+                            androidx.compose.material3.Button(onClick = {
+                                showMediaProjectionDisclosure = false
+                                requestProjectionIfAvailable()
+                            }) { androidx.compose.material3.Text("Share again") }
+                        }
+                    )
+                } else PermissionDisclosureDialog(
                     showDialog = showMediaProjectionDisclosure,
                     title = "Screen Capture Required",
-                    description = if (requiresFullScreenCapture) {
-                        "Autonion needs to capture your screen to detect visual elements and execute automation flows. Because this flow switches apps, Android will request the entire display. Screen content is processed locally and is not stored or shared."
+                    description = if (intent.action == ACTION_RECORD_CROP) {
+                        "Android will share the display so Trace can capture the selected app. Text (OCR) reads words on this device and saves the line you choose. Image Match saves your selected crop. Finish recording to end sharing."
+                    } else if (intent.action == ACTION_START_VISUAL_OVERLAY) {
+                        "Use Capture image to select a region for this flow. Saved target images are stored locally. You can also choose to keep the full screenshot."
+                    } else if (requiresFullScreenCapture) {
+                        "Android will request the entire display so Autonion can locate visual targets during replay. Screen content is processed on this device and is not stored or shared."
                     } else {
                         "Autonion needs to capture your screen to detect visual elements and execute automation flows. The screen content is processed locally on your device and is not stored or shared."
                     },
@@ -214,6 +251,9 @@ class FlowMediaProjectionActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing && !grantDelivered && intent.action == ACTION_RECORD_CROP) {
+            RecorderOverlay.forGrant(intent.getStringExtra("recorder"))?.projectionEnded()
+        }
         if (isRecoveryRequest) runCatching { unregisterReceiver(userPresentReceiver) }
         super.onDestroy()
     }
@@ -236,6 +276,7 @@ class FlowMediaProjectionActivity : ComponentActivity() {
     }
 
     private fun shouldRequireFullScreenCapture(): Boolean {
+        if (intent.action == ACTION_RECORD_CROP) return true
         if (intent.action != ACTION_RUN_FLOW) return false
         val flowId = intent.getStringExtra(EXTRA_FLOW_ID) ?: return false
         val graph = FlowRepository(this).load(flowId) ?: return false

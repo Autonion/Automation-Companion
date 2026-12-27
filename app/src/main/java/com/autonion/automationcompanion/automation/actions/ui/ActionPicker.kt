@@ -30,7 +30,6 @@ import androidx.core.content.ContextCompat
 fun ActionPicker(
     configuredActions: List<ConfiguredAction>,
     onActionsChanged: (List<ConfiguredAction>) -> Unit,
-    onPickContactClicked: (actionIndex: Int) -> Unit,
     onPickAppClicked: (actionIndex: Int) -> Unit,
     dndDisabledReason: String? = null,
     context: Context
@@ -84,11 +83,11 @@ fun ActionPicker(
     }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val granted = permissions[Manifest.permission.SEND_SMS] == true &&
-                      permissions[Manifest.permission.READ_CONTACTS] == true
-        if (granted) {
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            android.widget.Toast.makeText(context, "SMS permission denied. Other actions are still available.", android.widget.Toast.LENGTH_LONG).show()
+        } else {
             if (configuredActions.none { it is ConfiguredAction.SendSms }) {
                 onActionsChanged(configuredActions + ConfiguredAction.SendSms("", ""))
             }
@@ -139,15 +138,10 @@ fun ActionPicker(
             onDismiss = { showSmsRationale = false },
             onContinue = {
                 showSmsRationale = false
-                smsPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.SEND_SMS,
-                        Manifest.permission.READ_CONTACTS
-                    )
-                )
+                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
             },
-            title = "SMS & Contacts Permissions Required",
-            description = "To send automated messages, Autonion needs SMS and Contacts permissions.",
+            title = "Allow automatic SMS?",
+            description = "When your trigger runs, Autonion sends the message to the numbers you choose without asking again. Carrier charges may apply.",
             icon = Icons.AutoMirrored.Rounded.Message
         )
     }
@@ -514,16 +508,14 @@ fun ActionPicker(
 
         ActionRow(
             label = "Send Message",
-            subtitle = "Auto-send SMS to a contact",
+            subtitle = "Automatically text the numbers you choose",
             icon = Icons.AutoMirrored.Rounded.Message,
             iconTint = commsColor,
             checked = smsAction != null,
             onCheckedChange = { enabled ->
                 if (enabled) {
                     val hasSms = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-                    val hasContact = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-
-                    if (!hasSms || !hasContact) {
+                    if (!hasSms) {
                         showSmsRationale = true
                     } else {
                         if (smsAction == null) {
@@ -545,11 +537,8 @@ fun ActionPicker(
                 action = smsAction ?: return@AnimatedConfigSection,
                 onActionChanged = { updated ->
                     onActionsChanged(
-                        configuredActions.map { if (it is ConfiguredAction.SendSms) updated else it }
+                        configuredActions.mapIndexed { index, item -> if (index == smsIndex) updated else item }
                     )
-                },
-                onPickContactClicked = {
-                    onPickContactClicked(smsIndex)
                 }
             )
         }

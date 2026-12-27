@@ -1,23 +1,20 @@
 package com.autonion.automationcompanion.features.flow_automation.ui
 
+import com.autonion.automationcompanion.features.omni_chatbot.ui.LocalStartWalkthrough
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -25,12 +22,13 @@ import androidx.navigation.compose.rememberNavController
 import com.autonion.automationcompanion.core.onboarding.OnboardingPreferences
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowExecutionService
 import com.autonion.automationcompanion.features.flow_automation.model.needsMediaProjection
+import com.autonion.automationcompanion.features.flow_automation.model.validationErrors
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorScreen
 import com.autonion.automationcompanion.features.flow_automation.ui.editor.FlowEditorViewModel
 import com.autonion.automationcompanion.features.flow_automation.ui.list.FlowListScreen
 import com.autonion.automationcompanion.features.flow_automation.ui.list.FlowListViewModel
 import com.autonion.automationcompanion.ui.components.FeatureTipSheet
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
 
 private const val INNER_NAV_ANIM_DURATION = 250
 
@@ -60,6 +58,7 @@ fun FlowBuilderMainScreen(
     var showTip by remember { mutableStateOf(!onboardingPrefs.hasTipBeenSeen("flow_builder")) }
 
     if (showTip) {
+        val startWalkthrough = LocalStartWalkthrough.current
         FeatureTipSheet(
             title = "Flow Builder",
             tips = listOf(
@@ -67,9 +66,9 @@ fun FlowBuilderMainScreen(
                 "Connect nodes by tapping an **output port** then the target node",
                 "**Long-press** a node for options like duplicate, delete, or configure"
             ),
-            icon = Icons.Default.AccountTree,
-            iconColor = Color(0xFF7C4DFF),
-            youtubeLink = YouTubeTutorials.FLOW_BUILDER,
+            icon = com.autonion.automationcompanion.ui.components.HomeGlyph.Flow,
+            tutorial = Tutorial.FLOW_BUILDER,
+            onShowWalkthrough = { startWalkthrough("flow_builder") },
             onDismiss = { onboardingPrefs.markTipSeen("flow_builder"); showTip = false }
         )
     }
@@ -87,27 +86,27 @@ fun FlowBuilderMainScreen(
             FlowListScreen(
                 viewModel = listViewModel,
                 onCreateNew = { navController.navigate("flow_editor/new") },
+                onRecord = { navController.navigate("flow_editor/new?record=true") },
                 onEditFlow = { flowId -> navController.navigate("flow_editor/$flowId") },
                 onRunFlow = { flowId -> startFlowService(context, flowId) },
                 onBack = onBack
             )
         }
 
-        composable("flow_editor/{flowId}") { backStackEntry ->
+        composable("flow_editor/{flowId}?record={record}", arguments = listOf(
+            androidx.navigation.navArgument("record") { type = androidx.navigation.NavType.BoolType; defaultValue = false }
+        )) { backStackEntry ->
             val flowId = backStackEntry.arguments?.getString("flowId") ?: "new"
             val editorViewModel: FlowEditorViewModel = viewModel()
 
             // Load or create
             LaunchedEffect(flowId) {
-                if (flowId == "new") {
-                    editorViewModel.createNewFlow("Untitled Flow")
-                } else {
-                    editorViewModel.loadFlow(flowId)
-                }
+                editorViewModel.initialize(flowId)
             }
 
             FlowEditorScreen(
                 viewModel = editorViewModel,
+                initialRecorderPrompt = if (backStackEntry.arguments?.getBoolean("record") == true) "" else null,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -117,12 +116,16 @@ fun FlowBuilderMainScreen(
 private fun startFlowService(context: Context, flowId: String) {
     // Load the flow to check if it needs MediaProjection
     val repository = com.autonion.automationcompanion.features.flow_automation.data.FlowRepository(context)
-    val graph = repository.load(flowId)
-    
-    val needsMediaProjection = graph?.reachableNodes()?.any {
+    val graph = repository.load(flowId) ?: return
+    graph.validationErrors().firstOrNull()?.let { error ->
+        android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
+        return
+    }
+    if (FlowExecutionService.activeRun.value != null) return
+    val needsMediaProjection = graph.reachableNodes().any {
         it is com.autonion.automationcompanion.features.flow_automation.model.VisualTriggerNode ||
         (it is com.autonion.automationcompanion.features.flow_automation.model.ScreenMLNode && it.needsMediaProjection())
-    } ?: false
+    }
 
     if (needsMediaProjection) {
         // Needs screen capture → go through FlowMediaProjectionActivity for permission
@@ -133,7 +136,6 @@ private fun startFlowService(context: Context, flowId: String) {
         context.startActivity(runIntent)
     } else {
         // No screen capture needed → start service directly
-        val serviceIntent = FlowExecutionService.createIntent(context = context, flowId = flowId)
-        androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
+        FlowExecutionService.start(context, flowId)
     }
 }

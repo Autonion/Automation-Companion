@@ -121,7 +121,7 @@ object AccessibilityTreeReader : AccessibilityFeature {
                 target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 // Small wait for focus to settle (accessibility dispatch is async)
                 Thread.sleep(300)
-                Log.d(TAG, "Re-focused editable node: '${target.text}'")
+                Log.d(TAG, "Re-focused editable node")
             }
         }
 
@@ -217,11 +217,11 @@ object AccessibilityTreeReader : AccessibilityFeature {
         val targetNode = findMatchingNode(root, element)
         val result = if (targetNode != null) {
             val clicked = performClickWithFallback(targetNode)
-            Log.d(TAG, "Direct click on '${element.text}' (${element.type}): $clicked")
+            Log.d(TAG, "Direct click (${element.type}) succeeded=$clicked")
             targetNode.recycle()
             clicked
         } else {
-            Log.w(TAG, "Could not find matching node for '${element.text}'")
+            Log.w(TAG, "No matching node for direct click")
             false
         }
 
@@ -367,7 +367,7 @@ object AccessibilityTreeReader : AccessibilityFeature {
                 }
             }
 
-            Log.d(TAG, "Set text '$text' on '${element.text}': $success")
+            Log.d(TAG, "Set text succeeded=$success")
             targetNode.recycle()
             success
         } else {

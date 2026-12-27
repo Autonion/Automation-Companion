@@ -1,13 +1,18 @@
 package com.autonion.automationcompanion.features.cross_device_automation
 
+import com.autonion.automationcompanion.features.cross_device_automation.engine.HardwareButtonMapper
 import android.content.Context
 import android.util.Log
+import com.autonion.automationcompanion.AccessibilityRouter
+import com.autonion.automationcompanion.features.cross_device_automation.event_source.ClipboardMonitor
+import kotlinx.coroutines.Dispatchers
 import com.autonion.automationcompanion.features.automation_debugger.DebugLogger
 import com.autonion.automationcompanion.features.automation_debugger.data.LogCategory
 import com.autonion.automationcompanion.features.flow_automation.data.DesktopFlowManager
 import kotlinx.coroutines.launch
 import com.autonion.automationcompanion.features.cross_device_automation.actions.ActionExecutor
 import com.autonion.automationcompanion.features.cross_device_automation.data.InMemoryDeviceRepository
+import com.autonion.automationcompanion.features.cross_device_automation.domain.activeDesktopTrigger
 import com.autonion.automationcompanion.features.cross_device_automation.data.InMemoryRuleRepository
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventEnricher
 import com.autonion.automationcompanion.features.cross_device_automation.event_pipeline.EventPipeline
@@ -18,6 +23,8 @@ import com.autonion.automationcompanion.features.cross_device_automation.tagging
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.autonion.automationcompanion.features.cross_device_automation.domain.RuleCondition
+import com.autonion.automationcompanion.features.cross_device_automation.domain.ConnectionState
 import kotlinx.coroutines.flow.first
 
 class CrossDeviceAutomationManager(private val context: Context) : NetworkingManager.NetworkingListener {
@@ -36,28 +43,38 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     private lateinit var ruleEngine: RuleEngine
     private lateinit var eventPipeline: EventPipeline
     private lateinit var hostManager: HostManager
-    private lateinit var clipboardMonitor: com.autonion.automationcompanion.features.cross_device_automation.event_source.ClipboardMonitor
-    private var isStarted = false
+    val discoveryMessage get() = hostManager.discoveryMessage
+    fun chooseDesktop() { if (isStarted) hostManager.chooseDesktop() }
+
+    private fun refreshLocalAccess() {
+        if (!isStarted) return
+        hostManager.refreshAccess()
+        networkingManager.refreshRoutes()
+    }
+    private lateinit var clipboardMonitor: ClipboardMonitor
+    private var clipboardRegistered = false
+    @Volatile private var isStarted = false
 
     // Desktop Flow Manager — lazy init after networkingManager is available
     val desktopFlowManager: DesktopFlowManager by lazy {
         DesktopFlowManager(context, this)
     }
 
-    // Background Execution Locks
-    private var wakeLock: android.os.PowerManager.WakeLock? = null
-    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
-
     // Preferences
-    private val prefs = context.getSharedPreferences("cross_device_prefs", Context.MODE_PRIVATE)
-    private val PREF_FEATURE_ENABLED = "feature_enabled"
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val PREF_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
 
     // Reactive StateFlow so the ViewModel updates when desktop pushes state changes
     private val _clipboardSyncEnabled = MutableStateFlow(false)
     val clipboardSyncStateFlow: StateFlow<Boolean> = _clipboardSyncEnabled.asStateFlow()
 
-    // Version compatibility warning — non-null when desktop requires a newer companion
+    private val _agentVersions = MutableStateFlow<Map<String, AgentVersion>>(emptyMap())
+    internal val agentVersions = _agentVersions.asStateFlow()
+    private fun publishVersions(versions: Map<String, AgentVersion>) {
+        _agentVersions.value = versions
+        _compatibilityWarning.value = versions.values.firstNotNullOfOrNull { it.warning }
+    }
+
     private val _compatibilityWarning = MutableStateFlow<String?>(null)
     val compatibilityWarning: StateFlow<String?> = _compatibilityWarning.asStateFlow()
 
@@ -100,19 +117,35 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         ruleEngine = RuleEngine(context, ruleRepository, actionExecutor) 
         
         eventPipeline = EventPipeline(context, enricher, taggingSystem) { event ->
-            if (::networkingManager.isInitialized) {
+            if (event.type.startsWith("clipboard.")) {
+                if (canSyncClipboard()) networkingManager.broadcastClipboard(event)
+            } else if (::networkingManager.isInitialized) {
                 networkingManager.broadcast(event)
             }
         }
         
         hostManager = HostManager(context, deviceRepository,
             onNetworkReady = { networkingManager.retrySelectedConnections() },
-            onDeviceResolved = { networkingManager.retrySelectedConnections(it) })
+            onDeviceResolved = { id, chosen -> networkingManager.retrySelectedConnections(id, chosen) })
         
-        val stateEvaluator = com.autonion.automationcompanion.features.cross_device_automation.state.StateEvaluator()
+        clipboardMonitor = ClipboardMonitor(eventPipeline, ::canSyncClipboard)
+    }
 
-        clipboardMonitor = com.autonion.automationcompanion.features.cross_device_automation.event_source.ClipboardMonitor(context, eventPipeline)
-        com.autonion.automationcompanion.AccessibilityRouter.register(clipboardMonitor)
+    private fun canSyncClipboard() = isStarted && isFeatureEnabled() && isClipboardSyncEnabled() &&
+        networkingManager.hasClipboardPeer()
+
+    private fun refreshClipboardMonitor() {
+        if (!::clipboardMonitor.isInitialized) return
+        scope.launch(Dispatchers.Main.immediate) {
+            val needed = canSyncClipboard()
+            if (needed == clipboardRegistered) return@launch
+            clipboardRegistered = needed
+            if (needed) AccessibilityRouter.register(clipboardMonitor)
+            else {
+                AccessibilityRouter.unregister(clipboardMonitor)
+                clipboardMonitor.stop()
+            }
+        }
     }
 
     fun isFeatureEnabled(): Boolean {
@@ -133,30 +166,27 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     }
 
     fun setClipboardSyncEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(PREF_CLIPBOARD_SYNC_ENABLED, enabled).apply()
-        _clipboardSyncEnabled.value = enabled
+        updateClipboardPreference(enabled)
 
-        // Send one-shot command to desktop (no polling)
         if (::networkingManager.isInitialized && isStarted) {
-            val command = mapOf(
+            networkingManager.broadcastClipboard(mapOf(
                 "type" to "clipboard.set_sync_enabled",
                 "payload" to mapOf("enabled" to enabled)
-            )
-            networkingManager.broadcast(command)
-            Log.d(TAG, "Sent clipboard sync ${if (enabled) "enabled" else "disabled"} to desktop")
+            ))
         }
     }
 
-    fun start() {
+    private fun updateClipboardPreference(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_CLIPBOARD_SYNC_ENABLED, enabled).apply()
+        _clipboardSyncEnabled.value = enabled
+        refreshClipboardMonitor()
+    }
+
+    @Synchronized fun start() {
         if (isStarted) return
         if (!isFeatureEnabled()) {
+            // Accessibility can reconnect repeatedly while sync is off. No user action occurred.
             Log.d(TAG, "Feature disabled by user. Not starting.")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Cross-device manager not started",
-                "Feature disabled by user.",
-                TAG
-            )
             return
         }
 
@@ -168,14 +198,18 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             "Initializing networking, event pipeline, and rule engine",
             TAG
         )
-        acquireLocks()
-        hostManager.startDiscovery()
-        networkingManager.start()
+        // Restore selections before Android can rediscover an approved but deselected desktop.
+        networkingManager.start {
+            synchronized(this) {
+                if (isStarted) hostManager.startDiscovery()
+            }
+        }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         if (!isStarted) return
         isStarted = false
+        refreshClipboardMonitor()
         Log.i(TAG, "CrossDeviceAutomationManager stopped")
         DebugLogger.info(
             context, LogCategory.CROSS_DEVICE_SYNC,
@@ -184,71 +218,19 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             TAG
         )
         hostManager.stopDiscovery()
+        HardwareButtonMapper.deactivate()
         networkingManager.stop()
-        releaseLocks()
         // Mark devices offline while preserving selection and pairing for reconnection.
         scope.launch {
             deviceRepository.markAllDevicesOffline()
         }
-        _compatibilityWarning.value = null
+        publishVersions(emptyMap())
         _activePairingDevice.value = null
         _pairingError.value = null
     }
 
-    private fun acquireLocks() {
-        try {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-            wakeLock = powerManager.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "AutomationCompanion::CrossDeviceWakeLock")
-            wakeLock?.acquire() // No timeout — released explicitly in releaseLocks()/stop()
-
-            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-            wifiLock = wifiManager.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AutomationCompanion::CrossDeviceWifiLock")
-            wifiLock?.acquire()
-            
-            Log.d(TAG, "Acquired WakeLock and WifiLock")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Acquired background execution locks",
-                "WakeLock and WifiLock obtained to ensure continuous operation.",
-                TAG
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to acquire locks", e)
-            DebugLogger.error(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Failed to acquire background execution locks",
-                "Error: ${e.message}",
-                TAG
-            )
-        }
-    }
-
-    private fun releaseLocks() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-            if (wifiLock?.isHeld == true) wifiLock?.release()
-            Log.d(TAG, "Released WakeLock and WifiLock")
-            DebugLogger.info(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Released background execution locks",
-                "WakeLock and WifiLock released.",
-                TAG
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to release locks", e)
-            DebugLogger.error(
-                context, LogCategory.CROSS_DEVICE_SYNC,
-                "Failed to release background execution locks",
-                "Error: ${e.message}",
-                TAG
-            )
-        }
-    }
-
-    // Called by AutomationService (Accessibility Service) which has permission to read clipboard in background
-    fun injectClipboardEvent(text: String) {
-        if (!isStarted || !isClipboardSyncEnabled()) return
-        // No-op for now, waiting for implementation
+    fun onAccessibilityDisconnected() {
+        HardwareButtonMapper.deactivate()
     }
 
     // --- Rule Sync Logic ---
@@ -259,7 +241,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         // Launch in IO scope to avoid blocking main thread
         scope.launch {
             val allRules = ruleRepository.getAllRules().first()
-            val desktopRules = allRules.filter { it.trigger.eventType == "browser.navigation" }
+            val desktopRules = allRules.filter { it.activeDesktopTrigger }
             
             val payloadRules = desktopRules.mapNotNull { rule ->
                 // Map the first condition to the criteria
@@ -308,53 +290,33 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     override fun onDeviceConnected(device: com.autonion.automationcompanion.features.cross_device_automation.domain.Device) {
         Log.d("CrossDeviceManager", "Device connected: ${device.name}")
-        syncRulesToDesktop(device.id)
+        if (!device.isServiceOnly) syncRulesToDesktop(device.id)
         desktopFlowManager.requestFlowList(device.id)
         // Push clipboard sync state to desktop on connect (one-shot, no polling)
-        if (!device.isServiceOnly) syncClipboardStateToDesktop(device.id)
+        if (!device.isServiceOnly) {
+            syncClipboardStateToDesktop(device.id)
+            refreshClipboardMonitor()
+        }
     }
 
     override fun onDeviceDisconnected(deviceId: String) {
+        refreshClipboardMonitor()
         Log.d("CrossDeviceManager", "Device disconnected: $deviceId")
-        _compatibilityWarning.value = null // Clear stale warnings
+        publishVersions(_agentVersions.value - deviceId)
+        HardwareButtonMapper.checkConnection()
         desktopFlowManager.onDeviceDisconnected(deviceId)
     }
 
     override fun onAgentVersionReceived(deviceId: String, agentVersion: String?, minCompanionVersion: String?) {
-        Log.d(TAG, "Desktop agent v$agentVersion (requires companion >= $minCompanionVersion)")
-
-        // Old desktop that doesn't send version at all → definitely outdated
-        if (agentVersion == null) {
-            _compatibilityWarning.value =
-                "Connected Desktop Agent is outdated and missing features like Flows. " +
-                "Please update to v$MIN_REQUIRED_AGENT_VERSION+ for full compatibility."
-            Log.w(TAG, _compatibilityWarning.value!!)
-            return
-        }
-
-        // New desktop, check if OUR version meets their minimum
-        if (minCompanionVersion != null) {
-            val ourVersion = try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
-            } catch (_: Exception) { "0.0.0" }
-
-            if (compareVersions(ourVersion, minCompanionVersion) < 0) {
-                _compatibilityWarning.value =
-                    "Desktop Agent v$agentVersion requires Companion v$minCompanionVersion+. " +
-                    "You have v$ourVersion. Please update for full compatibility."
-                Log.w(TAG, _compatibilityWarning.value!!)
-            } else {
-                _compatibilityWarning.value = null
-            }
-        } else {
-            _compatibilityWarning.value = null
-        }
+        val ours = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
+        publishVersions(_agentVersions.value + (deviceId to AgentVersion(agentVersion, minCompanionVersion, ours)))
     }
 
     override fun onPairingRequired(deviceId: String, deviceName: String) {
         Log.d(TAG, "Pairing required for device: $deviceName ($deviceId)")
         scope.launch {
             val device = deviceRepository.getDeviceById(deviceId)
+            if (device?.connectionState != ConnectionState.PAIRING) return@launch
             _activePairingDevice.value = device
             _pairingError.value = null
         }
@@ -362,6 +324,10 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     override fun onPairingSuccess(deviceId: String) {
         Log.d(TAG, "Pairing succeeded for device: $deviceId")
+        onPairingClosed(deviceId)
+    }
+
+    override fun onPairingClosed(deviceId: String) {
         if (_activePairingDevice.value?.id == deviceId) {
             _activePairingDevice.value = null
             _pairingError.value = null
@@ -376,7 +342,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     fun submitPairingPin(deviceId: String, pin: String) {
         if (::networkingManager.isInitialized) {
             _pairingError.value = null
-            networkingManager.submitPairingPin(deviceId, pin)
+            val shown = _activePairingDevice.value?.takeIf { it.id == deviceId } ?: return
+            networkingManager.submitPairingPin(deviceId, pin, shown.tlsFingerprint)
         }
     }
 
@@ -450,12 +417,10 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
             // ── Clipboard sync state pushed from Desktop ──
             if (type == "clipboard.sync_state_changed") {
-                val payload = json.optJSONObject("payload")
-                val enabled = payload?.optBoolean("enabled", true) ?: true
-                // Update local preference and reactive state without echoing back
-                prefs.edit().putBoolean(PREF_CLIPBOARD_SYNC_ENABLED, enabled).apply()
-                _clipboardSyncEnabled.value = enabled
-                Log.d(TAG, "Clipboard sync state updated from desktop: $enabled")
+                // Connection snapshots and stale acknowledgements cannot grant
+                // permission to read the phone clipboard. Off still stops both ends.
+                val enabled = json.optJSONObject("payload")?.opt("enabled") as? Boolean ?: return
+                if (isStarted && !enabled) updateClipboardPreference(false)
                 return
             }
         } catch (e: Exception) {
@@ -465,7 +430,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
 
     private fun executeRuleById(ruleId: String) {
          scope.launch {
-             val rule = ruleRepository.getAllRules().first().find { it.id == ruleId }
+             val rule = ruleRepository.getAllRules().first().find { it.id == ruleId && it.activeDesktopTrigger }
              if (rule != null) {
                  Log.i("CrossDeviceManager", "Executing remote-triggered rule: ${rule.name}")
                  rule.actions.forEach { action ->
@@ -477,7 +442,7 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
          }
     }
     fun syncClipboard(context: Context? = null) {
-        if (::clipboardMonitor.isInitialized && isFeatureEnabled() && isClipboardSyncEnabled()) {
+        if (::clipboardMonitor.isInitialized && canSyncClipboard()) {
             clipboardMonitor.checkNow(context)
         }
     }
@@ -497,15 +462,13 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
         if (!isStarted || !::eventPipeline.isInitialized) return
         
         // Incoming Clipboard Logic (Desktop -> Android)
-        if (event.type == "clipboard.text_copied" && 
-            isClipboardSyncEnabled() && 
-            event.sourceDeviceId != "local") {
+        if (event.type.startsWith("clipboard.") && !canSyncClipboard()) return
+        if (event.type == "clipboard.text_copied" && event.sourceDeviceId != "local") {
             
             val text = event.payload["text"]
             if (!text.isNullOrEmpty()) {
-                Log.d("CrossDeviceManager", "Received Remote Clipboard Event: $text")
-                // Execute on Main Thread as ClipboardManager requires it (sometimes) or just to be safe
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (!canSyncClipboard()) return@launch
                     actionExecutor.execute(
                         com.autonion.automationcompanion.features.cross_device_automation.domain.RuleAction(
                             type = "set_clipboard",
@@ -518,7 +481,8 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
             }
         }
 
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        scope.launch {
+             if (event.type.startsWith("clipboard.") && !canSyncClipboard()) return@launch
              eventPipeline.onEventReceived(event)
         }
     }
@@ -526,9 +490,29 @@ class CrossDeviceAutomationManager(private val context: Context) : NetworkingMan
     companion object {
         private const val TAG = "CrossDeviceManager"
         /** Minimum Autonion Agent version required for full feature compatibility. */
-        private const val MIN_REQUIRED_AGENT_VERSION = "2.0.5"
+        internal const val MIN_REQUIRED_AGENT_VERSION = "2.1.0"
         @Volatile
         private var instance: CrossDeviceAutomationManager? = null
+
+        private const val PREFS_NAME = "cross_device_prefs"
+        private const val PREF_FEATURE_ENABLED = "feature_enabled"
+
+        internal suspend fun wifiNameEvents(): Set<String> {
+            val manager = instance?.takeIf { it.isStarted } ?: return emptySet()
+            return manager.ruleRepository.getAllRules().first().filter { rule ->
+                rule.isEnabled && rule.trigger.eventType.startsWith("system.wifi.") &&
+                    rule.conditions.any { it is RuleCondition.PayloadContains && it.key == "ssid" }
+            }.mapTo(mutableSetOf()) { it.trigger.eventType }
+        }
+
+        fun restoreIfEnabled(context: Context) {
+            if (context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_FEATURE_ENABLED, false)) {
+                getInstance(context).start()
+            }
+        }
+
+        fun onForeground() { instance?.refreshLocalAccess() }
 
         fun getInstance(context: Context): CrossDeviceAutomationManager {
             return instance ?: synchronized(this) {

@@ -101,18 +101,21 @@ class PromptViewModel(
                     // When stop was requested, ignore non-terminal messages (they are
                     // from the tail of execution that was still in-flight). Only process
                     // terminal responses so the UI properly resets.
-                    if (_stopRequested.value && !isTerminal) {
+                    val current = response.transactionId == _lastTransactionId
+                    if (current && _stopRequested.value && !isTerminal) {
                         return@collect
                     }
 
-                    if (isTerminal) {
+                    if (current && isTerminal) {
+                        _lastTransactionId = null
                         _isAutomationActive.value = false
                         _stopRequested.value = false
                         _stopTimeoutJob?.cancel()
                     }
 
                     // Capture action history for "Save as Flow" feature
-                    if (response.status == ResponseStatus.COMPLETED) {
+                    if (current && response.status == ResponseStatus.COMPLETED &&
+                        _lastUserPrompt.value != null) {
                         val actionHistoryJson = response.data?.get("action_history")
                         if (!actionHistoryJson.isNullOrBlank()) {
                             _lastActionHistory.value = actionHistoryJson
@@ -157,6 +160,8 @@ class PromptViewModel(
                 return@launch
             }
 
+            // Never offer actions from the last successful request under a new name.
+            dismissSaveAsFlow()
             // Add user message
             addMessage(ChatMessage(text = promptText, isUser = true))
 
@@ -203,9 +208,9 @@ class PromptViewModel(
                 )
             )
 
-            manager.networkingManager.broadcast(prompt)
             _isAutomationActive.value = true
             _lastUserPrompt.value = promptText
+            manager.networkingManager.broadcast(prompt)
             _inputQuery.value = ""
         }
     }
@@ -223,6 +228,7 @@ class PromptViewModel(
             delay(10_000L)
             if (_stopRequested.value) {
                 _stopRequested.value = false
+                _lastTransactionId = null
                 _isAutomationActive.value = false
                 addMessage(ChatMessage(
                     text = "[Timeout] Stop not confirmed by desktop — UI reset.",
@@ -353,8 +359,14 @@ class PromptViewModel(
         }
         
         if (mappings.isNotEmpty()) {
-            HardwareButtonMapper.activate(context, mappings)
-            addMessage(ChatMessage(text = "✅ Hardware Remote Activated\nRunning in background. Screen can be turned off.", isUser = false))
+            // A mapping suggestion must never start a foreground service or silent playback.
+            val status = if (HardwareButtonMapper.isActive.value || HardwareButtonMapper.isStarting.value) {
+                "Stop Hardware Remote before changing its mappings."
+            } else {
+                HardwareButtonMapper.saveMappings(context, HardwareButtonMapper.loadMappings(context) + mappings)
+                "Mapping saved. Open Hardware Remote and tap Start Remote when you’re ready."
+            }
+            addMessage(ChatMessage(text = status, isUser = false))
             return true
         }
         return false
@@ -363,6 +375,7 @@ class PromptViewModel(
     // ─── Chat History & Session Management ───────────────────
 
     fun clearChat() {
+        dismissSaveAsFlow()
         chatMemory.clearSession()
         _messages.value = emptyList()
         _chatSessionId.value = UUID.randomUUID().toString()
@@ -376,6 +389,7 @@ class PromptViewModel(
     fun loadChatSession(sessionId: String) {
         viewModelScope.launch {
             val dbMessages = chatDao.getMessagesForSession(sessionId)
+            dismissSaveAsFlow()
             _chatSessionId.value = sessionId
             val mappedMessages = dbMessages.map { entity ->
                 ChatMessage(
@@ -454,6 +468,7 @@ class PromptViewModel(
     }
 
     fun dismissSaveAsFlow() {
+        _lastUserPrompt.value = null
         _showSaveAsFlow.value = false
         _lastActionHistory.value = null
     }

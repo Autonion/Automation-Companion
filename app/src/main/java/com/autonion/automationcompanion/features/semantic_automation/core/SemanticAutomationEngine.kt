@@ -207,7 +207,7 @@ class SemanticAutomationEngine(private val context: Context) {
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.e(TAG, "Goal parsing exception: ${e.message}", e)
+            Log.e(TAG, "Goal parsing failed (${e.javaClass.simpleName})")
             null
         }
 
@@ -244,7 +244,7 @@ class SemanticAutomationEngine(private val context: Context) {
             if (!isRunning) break
 
             _lastActionDescription.value = "Step ${subGoal.stepNumber}/${subGoals.size}: ${subGoal.description}"
-            Log.d(TAG, "── Sub-goal ${subGoal.stepNumber}/${subGoals.size}: ${subGoal.description} ──")
+            Log.d(TAG, "Sub-goal ${subGoal.stepNumber}/${subGoals.size}")
 
             // Skip first sub-goal if it was just "open app" and pre-action handled it
             if (index == 0 && preActionDone && activeGoal.task == "open" && activeGoal.targetApp != "browser") {
@@ -311,7 +311,7 @@ class SemanticAutomationEngine(private val context: Context) {
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.e(TAG, "Goal parsing exception: ${e.message}", e)
+            Log.e(TAG, "Goal parsing failed (${e.javaClass.simpleName})")
             null
         }
         if (parsedGoal == null) {
@@ -534,7 +534,7 @@ class SemanticAutomationEngine(private val context: Context) {
             if (action.type == ActionType.INPUT_TEXT) {
                 if (action.inputText == lastInputText) {
                     // Already typed this text — press Enter/Search to submit instead
-                    Log.d(TAG, "Anti-Loop: Already typed '${lastInputText}', pressing Enter to submit")
+                    Log.d(TAG, "Input already entered, submitting")
                     _lastActionDescription.value = "Submitting search…"
                     val imeSuccess = AccessibilityTreeReader.performImeAction()
                     Log.d(TAG, "IME submit result: $imeSuccess")
@@ -562,13 +562,13 @@ class SemanticAutomationEngine(private val context: Context) {
             // 2f. Execute action
             _status.value = AutomationStatus.EXECUTING_ACTION
             _lastActionDescription.value = action.description
-            Log.d(TAG, "Executing: ${action.type} – ${action.description}")
+            Log.d(TAG, "Executing ${action.type}")
 
             val success = try {
                 executeAction(action, uiState)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.e(TAG, "Action execution crashed: ${e.message}", e)
+                Log.e(TAG, "Action execution failed (${e.javaClass.simpleName})")
                 DebugLogger.error(
                     context, LogCategory.SEMANTIC_AUTOMATION,
                     "Action #$iteration crashed",
@@ -719,7 +719,7 @@ class SemanticAutomationEngine(private val context: Context) {
                             rawCommand = rawCmd,
                             query = browserQuery
                         )
-                        Log.d(TAG, "Rerouted to Browser URL ($originalApp) with query: $browserQuery, task updated to 'search'")
+                        Log.d(TAG, "Rerouted to browser search")
                     }
                     "Cancel" -> {
                         stop()
@@ -790,7 +790,7 @@ class SemanticAutomationEngine(private val context: Context) {
 
                 val launched = AppLauncher.launchBrowserUrlWithCommand(context, urlToLaunch!!, extensionCommand)
                 if (launched) {
-                    Log.d(TAG, "Launched browser with URL: $urlToLaunch and command: $extensionCommand")
+                    Log.d(TAG, "Launched browser")
                     delay(APP_LAUNCH_DELAY_MS)
 
                     // ── EXTENSION CONNECTION CHECK ──
@@ -975,7 +975,7 @@ class SemanticAutomationEngine(private val context: Context) {
             val result = when (action.type) {
                 ActionType.CLICK -> {
                     if (elementId != null) {
-                        Log.d(TAG, "Extension bridge CLICK on '$elementId' (${targetElement?.text})")
+                        Log.d(TAG, "Extension bridge click")
                         extensionBridge.clickElement(elementId)
                     } else {
                         Log.w(TAG, "No element ID for extension CLICK, falling through to gesture")
@@ -984,7 +984,7 @@ class SemanticAutomationEngine(private val context: Context) {
                 }
                 ActionType.INPUT_TEXT -> {
                     if (elementId != null && action.inputText != null) {
-                        Log.d(TAG, "Extension bridge TYPE into '$elementId': '${action.inputText}'")
+                        Log.d(TAG, "Extension bridge text input")
                         extensionBridge.typeInto(elementId, action.inputText, pressEnter = false)
                     } else {
                         Log.w(TAG, "Missing element/text for extension TYPE")
@@ -1003,7 +1003,7 @@ class SemanticAutomationEngine(private val context: Context) {
             }
 
             if (result != null) {
-                Log.d(TAG, "Extension bridge action result: success=${result.success}, msg=${result.message ?: result.error}")
+                Log.d(TAG, "Extension bridge action result (success=${result.success})")
                 return result.success
             }
             Log.d(TAG, "Extension bridge could not handle ${action.type}, falling through to accessibility")
@@ -1024,13 +1024,13 @@ class SemanticAutomationEngine(private val context: Context) {
 
             if (targetElement != null) {
                 if (action.type == ActionType.CLICK) {
-                    Log.d(TAG, "Trying direct accessibility CLICK on '${targetElement.text}'")
+                    Log.d(TAG, "Trying direct accessibility click")
                     val success = AccessibilityTreeReader.performClickOnElement(targetElement)
                     if (success) return true
                     Log.d(TAG, "Direct CLICK failed, falling back to gesture sweep")
                 } 
                 else if (action.type == ActionType.INPUT_TEXT && action.inputText != null) {
-                    Log.d(TAG, "Trying direct accessibility SET_TEXT on '${targetElement.text}'")
+                    Log.d(TAG, "Trying direct accessibility input")
                     val success = AccessibilityTreeReader.performSetText(targetElement, action.inputText)
                     if (success) return true
                     Log.d(TAG, "Direct SET_TEXT failed, falling back to gesture sweep")
@@ -1076,7 +1076,7 @@ class SemanticAutomationEngine(private val context: Context) {
             val completedActions = stepHistory.map { it.action }
             val plannerAction = taskPlanner.predict(goal, uiState, completedActions)
             if (plannerAction != null) {
-                Log.d(TAG, "TaskPlanner produced action: ${plannerAction.type} - ${plannerAction.description}")
+                Log.d(TAG, "TaskPlanner produced action ${plannerAction.type}")
                 return plannerAction
             }
         } catch (e: Exception) {
@@ -1092,7 +1092,6 @@ class SemanticAutomationEngine(private val context: Context) {
                         val systemPrompt = UIPromptFormatter.buildSystemPrompt()
                         val userPrompt = UIPromptFormatter.buildUserPrompt(goal, uiState, stepHistory, chatMemory.buildContextSummary())
                         
-                        Log.d(TAG, "Server LLM prompt: ${userPrompt.take(500)}")
                         
                         val serverAction = localServerEngine.predictNextAction(systemPrompt, userPrompt)
                         if (serverAction != null) {
@@ -1114,7 +1113,6 @@ class SemanticAutomationEngine(private val context: Context) {
                         val systemPrompt = UIPromptFormatter.buildSystemPrompt()
                         val userPrompt = UIPromptFormatter.buildUserPrompt(goal, uiState, stepHistory, chatMemory.buildContextSummary())
 
-                        Log.d(TAG, "Cloud API prompt: ${userPrompt.take(500)}")
 
                         val cloudAction = cloudApiEngine.predictNextAction(systemPrompt, userPrompt)
                         if (cloudAction != null) {

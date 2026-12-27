@@ -22,13 +22,13 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.autonion.automationcompanion.R
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract
 import com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlaySession
+import com.autonion.automationcompanion.features.flow_automation.model.ScreenMLMode
 import com.autonion.automationcompanion.features.flow_automation.ui.FlowMediaProjectionActivity
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.ActionExecutor
 import com.autonion.automationcompanion.features.screen_understanding_ml.logic.PresetRepository
@@ -49,6 +49,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -59,7 +61,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import com.autonion.automationcompanion.features.screen_understanding_ml.model.CapturedTextNode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -178,6 +179,7 @@ class ScreenUnderstandingService : Service() {
     private var clearOnStart: Boolean = false
     private var flowImagePath: String? = null
     private var flowEditorMode: String? = null
+    private var flowNodeMode: String? = null
     private var isA11yOnlyMode = false
 
     // Debug metrics mode
@@ -381,6 +383,9 @@ class ScreenUnderstandingService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                if (!isDebugMode && perceptionLayer == null && mediaProjectionCore != null) {
+                    perceptionLayer = PerceptionLayer(this)
+                }
                 isDebugMode = !isDebugMode
                 Log.d(TAG, "Debug mode toggled: $isDebugMode")
                 Toast.makeText(this, "Debug Mode: ${if (isDebugMode) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
@@ -457,6 +462,7 @@ class ScreenUnderstandingService : Service() {
         mediaProjectionCore?.stopProjection()
         mediaProjectionCore = null
         perceptionLayer?.close()
+        perceptionLayer = null
 
         val presetToPlay = if (playPresetId != null) {
             presetRepository?.getPreset(playPresetId)
@@ -496,8 +502,7 @@ class ScreenUnderstandingService : Service() {
         val modelFile = intent.getStringExtra("modelFile")
         
         configureFlowSession(intent)
-        val flowNodeMode = intent.getStringExtra("EXTRA_FLOW_NODE_MODE")
-        isA11yOnlyMode = (flowNodeMode == "UI_ATTRIBUTE")
+        isA11yOnlyMode = flowNodeMode == ScreenMLMode.UI_ATTRIBUTE.name
 
         Log.d(TAG, "Service received presetName: '$presetName', playPresetId: '$playPresetId', modelFile: '$modelFile'")
 
@@ -513,6 +518,7 @@ class ScreenUnderstandingService : Service() {
 
     private fun configureFlowSession(intent: Intent) {
         isFlowMode = intent.getBooleanExtra(FlowOverlayContract.EXTRA_FLOW_MODE, false)
+        flowNodeMode = intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE).takeIf { isFlowMode }
         flowNodeId = intent.getStringExtra(FlowOverlayContract.EXTRA_FLOW_NODE_ID).takeIf { isFlowMode }
         flowOverlay.attach(flowNodeId)
         flowMlJson = intent.getStringExtra("EXTRA_FLOW_ML_JSON")
@@ -529,7 +535,10 @@ class ScreenUnderstandingService : Service() {
         mediaProjectionCore?.stopProjection()
         mediaProjectionCore = null
         perceptionLayer?.close()
-        perceptionLayer = PerceptionLayer(this, modelFile)
+        // Flow capture hands a still frame to the editor. Only playback and debug
+        // need a second interpreter here for processing the live frame stream.
+        perceptionLayer = if (isFlowMode && !isDebugMode && playPresetId == null) null
+            else PerceptionLayer(this, modelFile)
         temporalTracker = TemporalTracker()
 
         // Load preset if in playback mode
@@ -583,21 +592,11 @@ class ScreenUnderstandingService : Service() {
     }
 
     private fun startProjectionCapture(resultCode: Int, data: Intent) {
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val (width, height, density) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.maximumWindowMetrics.bounds
-            Triple(bounds.width(), bounds.height(), resources.configuration.densityDpi)
-        } else {
-            val metrics = android.util.DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
-        }
         mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val core = MediaProjectionCore(this, mediaProjectionManager!!) { recoverProjection() }
         mediaProjectionCore = core
         try {
-            core.startProjection(resultCode, data, width, height, density)
+            core.startProjection(resultCode, data)
             collectFrames(core)
         } catch (e: Exception) {
             Log.e(TAG, "Could not start screen capture", e)
@@ -776,8 +775,7 @@ class ScreenUnderstandingService : Service() {
 
         scope.launch {
             // 1. Capture interactive elements + text (while target app is in foreground)
-            val a11yElements = AccessibilityAugmenter.captureAllInteractiveElements()
-            val accTextNodes = captureAccessibilityTextNodes()
+            val (a11yElements, accTextNodes) = AccessibilityAugmenter.captureForEditor()
 
             if (a11yElements.isEmpty()) {
                 withContext(Dispatchers.Main) {
@@ -899,6 +897,7 @@ class ScreenUnderstandingService : Service() {
                 setOverlayVisibility(false)
                 // Allow overlay removal to reach the compositor before refreshing the capture surface.
                 delay(120)
+                core.refreshDisplaySize()
                 withContext(Dispatchers.Default) {
                     bitmap = core.captureFreshBitmap()
                 }
@@ -937,20 +936,17 @@ class ScreenUnderstandingService : Service() {
             val filename = "capture_${UUID.randomUUID()}.png"
             val file = File(cacheDir, filename)
 
-            // Pre-capture accessibility data WHILE the target app is still in the foreground.
-            // Once the Editor opens, rootInActiveWindow will point to the Editor, not the target.
-            val accTextNodes = captureAccessibilityTextNodes()
-            Log.d(TAG, "Pre-captured ${accTextNodes.size} accessibility text nodes for editor")
-
-            // Pre-capture interactive accessibility elements for augmenting YOLO in the editor
-            val accInteractiveElements = AccessibilityAugmenter.captureAllInteractiveElements()
-            Log.d(TAG, "Pre-captured ${accInteractiveElements.size} interactive accessibility elements for editor")
-
-            val metadataPath = withContext(Dispatchers.IO) {
-                FileOutputStream(file).use { stream ->
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) { "Could not encode snapshot" }
+            // Keep the target in the foreground until Chromium's descendants
+            // arrive. Encode the same frame during that wait, before recycling it.
+            val metadataPath = coroutineScope {
+                val snapshot = async { AccessibilityAugmenter.captureForEditor() }
+                withContext(Dispatchers.IO) {
+                    FileOutputStream(file).use { stream ->
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) { "Could not encode snapshot" }
+                    }
+                    val (elements, text) = snapshot.await()
+                    CaptureMetadataStore.saveForImage(file, elements, text, isA11yOnlyMode)
                 }
-                CaptureMetadataStore.saveForImage(file, accInteractiveElements, accTextNodes, isA11yOnlyMode)
             }
 
             withContext(Dispatchers.Main) {
@@ -962,6 +958,7 @@ class ScreenUnderstandingService : Service() {
                     putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_MODE, isFlowMode)
                     putExtra(com.autonion.automationcompanion.features.flow_automation.engine.FlowOverlayContract.EXTRA_FLOW_NODE_ID, flowNodeId)
                     putExtra("A11Y_ONLY_MODE", isA11yOnlyMode)
+                    flowNodeMode?.let { putExtra(FlowOverlayContract.EXTRA_FLOW_NODE_MODE, it) }
                     flowMlJson?.let { putExtra("EXTRA_FLOW_ML_JSON", it) }
                     if (clearOnStart) putExtra("EXTRA_CLEAR_ON_START", true)
                     putExtra(CaptureMetadataStore.EXTRA_METADATA_PATH, metadataPath)
@@ -976,18 +973,6 @@ class ScreenUnderstandingService : Service() {
             return false
         }
     }
-
-    /**
-     * Capture all text nodes from the accessibility tree while the target app is in the foreground.
-     * This must be called BEFORE opening the CaptureEditorActivity.
-     */
-    private fun captureAccessibilityTextNodes(): List<CapturedTextNode> {
-        val nodes = AccessibilityAugmenter.captureAllTextNodes()
-        Log.d(TAG, "Captured ${nodes.size} text nodes from accessibility tree")
-        return nodes
-    }
-
-
 
     private fun stopPlayback() {
         if (isPlaying) {
@@ -1183,6 +1168,14 @@ class ScreenUnderstandingService : Service() {
         }
 
         while (System.currentTimeMillis() - startTime < timeout && isPlaying) {
+            val live = AccessibilityAugmenter.liveMatches(step.anchor)
+            if (live.isNotEmpty()) {
+                // Never substitute an unrelated card or pick by the old position
+                // when more than one live control has the saved identity.
+                if (live.size == 1) return live.single()
+                delay(200)
+                continue
+            }
             val currentElements = latestElements
             val (curW, curH) = frameCache.size()
 

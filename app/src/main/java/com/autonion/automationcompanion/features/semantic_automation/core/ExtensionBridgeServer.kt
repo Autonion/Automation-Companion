@@ -42,10 +42,10 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *        DOM Snapshot → LLM Decision → Action Command → DOM Snapshot → ...
  *
- * The server listens on 0.0.0.0:4545 so both IPv4 and IPv6 localhost
- * connections from Firefox on Android are accepted.
+ * The mobile extension runs on this phone and connects to 127.0.0.1:54321.
+ * Desktop extensions use the desktop Agent's separate bridge.
  */
-class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddress(port)) {
+class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddress("127.0.0.1", port)) {
 
     companion object {
         private const val TAG = "ExtensionBridge"
@@ -140,6 +140,13 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
     }
 
     override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+        val origin = handshake.getFieldValue("Origin").orEmpty()
+        if (conn.remoteSocketAddress?.address?.isLoopbackAddress != true ||
+            (origin.isNotBlank() && !origin.startsWith("moz-extension://") &&
+                !origin.startsWith("chrome-extension://"))) {
+            conn.close(1008, "Local connections only")
+            return
+        }
         val resourcePath = handshake.resourceDescriptor ?: "/"
         Log.d(TAG, "Client connected from ${conn.remoteSocketAddress}, path=$resourcePath")
         activeConnection = conn
@@ -189,7 +196,8 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
     }
 
     override fun onMessage(conn: WebSocket, message: String) {
-        Log.d(TAG, "Received: ${message.take(300)}")
+        if (conn !== activeConnection) return
+        Log.d(TAG, "Received extension message (${message.length} chars)")
         try {
             val json = JSONObject(message)
             val type = json.optString("type")
@@ -226,7 +234,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
 
                 // ── Content script log ───────────────────────
                 "content_log" -> {
-                    Log.d(TAG, "Extension log: ${json.optString("message")}")
+                    Log.d(TAG, "Extension diagnostic received")
                 }
 
                 else -> {
@@ -234,7 +242,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse message from extension", e)
+            Log.e(TAG, "Could not parse extension message (${e.javaClass.simpleName})")
         }
     }
 
@@ -256,7 +264,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
         val reason = json.optString("reason", "unknown")
         val pageUrl = json.optJSONObject("page")?.optString("url", "") ?: ""
         val pageTitle = json.optJSONObject("page")?.optString("title", "") ?: ""
-        Log.d(TAG, "DOM snapshot received: $nodeCount nodes, reason=$reason, url=${pageUrl.take(80)}")
+        Log.d(TAG, "DOM snapshot received ($nodeCount nodes)")
 
         _latestDomSnapshot.value = json
 
@@ -470,7 +478,7 @@ class ExtensionBridgeServer(port: Int = 54321) : WebSocketServer(InetSocketAddre
 
         try {
             conn.send(msg.toString())
-            Log.d(TAG, "Sent execute_prompt to extension: $prompt (tx=${txId.take(8)})")
+            Log.d(TAG, "Sent execute_prompt to extension (tx=${txId.take(8)})")
             return deferred.await()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send message", e)

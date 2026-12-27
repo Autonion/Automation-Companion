@@ -26,70 +26,88 @@ object SecurePrefsHelper {
     @Volatile
     private var instance: SharedPreferences? = null
 
-    /**
-     * Returns the encrypted SharedPreferences singleton.
-     * Falls back to standard SharedPreferences if encryption fails (e.g. rooted device).
-     */
-    fun getSecurePrefs(context: Context): SharedPreferences {
-        return instance ?: synchronized(this) {
-            instance ?: createEncryptedPrefs(context).also { instance = it }
+    /** Opening the keystore can fail while the device is locked. Never write a plaintext fallback. */
+    fun getSecurePrefs(context: Context): SharedPreferences = instance ?: synchronized(this) {
+        instance ?: openEncrypted(context.applicationContext).also { instance = it }
+    }
+
+    private fun openEncrypted(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        val encrypted = EncryptedSharedPreferences.create(
+            context, PREFS_FILE, masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        migrateLegacyEntries(context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE), encrypted)
+        return encrypted
+    }
+
+    // Older builds wrote unencrypted entries to this same file on a keystore error.
+    // Copy only known keys, never clear the keysets or overwrite an existing encrypted value.
+    internal fun migrateLegacyEntries(raw: SharedPreferences, encrypted: SharedPreferences) {
+        val keys = listOf(KEY_API_KEY, KEY_BASE_URL, KEY_MODEL_NAME, KEY_PROVIDER_ID)
+        val legacy = keys.filter(raw::contains)
+        if (legacy.isEmpty()) return
+        // A stale plaintext host must never be paired with an encrypted key, or vice versa.
+        if (keys.none(encrypted::contains)) {
+            val writer = encrypted.edit()
+            for (key in legacy) writer.putString(key, raw.getString(key, null))
+            check(writer.commit())
         }
+        val cleanup = raw.edit()
+        legacy.forEach { cleanup.remove(it) }
+        check(cleanup.commit())
     }
 
-    private fun createEncryptedPrefs(context: Context): SharedPreferences {
-        return try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
+    private inline fun <T> withStorage(fallback: T, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        Log.w(TAG, "Encrypted storage unavailable (${e.javaClass.simpleName})")
+        fallback
+    }
 
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_FILE,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to create EncryptedSharedPreferences, falling back to standard", e)
-            context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+    fun available(context: Context) = withStorage(false) {
+        getSecurePrefs(context)
+        true
+    }
+
+    private fun read(context: Context, key: String, default: String = "") = withStorage(default) {
+        getSecurePrefs(context).getString(key, default) ?: default
+    }
+
+    fun getApiKey(context: Context) = read(context, KEY_API_KEY)
+    fun getBaseUrl(context: Context) = read(context, KEY_BASE_URL)
+    fun getModelName(context: Context) = read(context, KEY_MODEL_NAME)
+    fun getProviderId(context: Context) = read(context, KEY_PROVIDER_ID, "custom")
+
+    // Keep a request's key and destination together even if another screen saves settings.
+    internal class Configuration(val baseUrl: String, val apiKey: String, val modelName: String)
+
+    @Synchronized
+    internal fun configuration(context: Context) = withStorage(Configuration("", "", "")) {
+        val prefs = getSecurePrefs(context)
+        Configuration(
+            prefs.getString(KEY_BASE_URL, null).orEmpty(),
+            prefs.getString(KEY_API_KEY, null).orEmpty(),
+            prefs.getString(KEY_MODEL_NAME, null).orEmpty()
+        )
+    }
+
+    @Synchronized
+    fun saveConfiguration(context: Context, provider: String, url: String, model: String, key: String) =
+        withStorage(false) {
+            getSecurePrefs(context).edit()
+                .putString(KEY_PROVIDER_ID, provider)
+                .putString(KEY_BASE_URL, url)
+                .putString(KEY_MODEL_NAME, model)
+                .putString(KEY_API_KEY, key)
+                .commit()
         }
-    }
 
-    // ─── Convenience Methods ─────────────────────────────────
-
-    fun saveApiKey(context: Context, key: String) {
-        getSecurePrefs(context).edit().putString(KEY_API_KEY, key).apply()
-    }
-
-    fun getApiKey(context: Context): String {
-        return getSecurePrefs(context).getString(KEY_API_KEY, "") ?: ""
-    }
-
-    fun saveBaseUrl(context: Context, url: String) {
-        getSecurePrefs(context).edit().putString(KEY_BASE_URL, url).apply()
-    }
-
-    fun getBaseUrl(context: Context): String {
-        return getSecurePrefs(context).getString(KEY_BASE_URL, "") ?: ""
-    }
-
-    fun saveModelName(context: Context, model: String) {
-        getSecurePrefs(context).edit().putString(KEY_MODEL_NAME, model).apply()
-    }
-
-    fun getModelName(context: Context): String {
-        return getSecurePrefs(context).getString(KEY_MODEL_NAME, "") ?: ""
-    }
-
-    fun saveProviderId(context: Context, providerId: String) {
-        getSecurePrefs(context).edit().putString(KEY_PROVIDER_ID, providerId).apply()
-    }
-
-    fun getProviderId(context: Context): String {
-        return getSecurePrefs(context).getString(KEY_PROVIDER_ID, "custom") ?: "custom"
-    }
-
-    fun clearAll(context: Context) {
-        getSecurePrefs(context).edit().clear().apply()
+    @Synchronized
+    fun clearAll(context: Context) = withStorage(false) {
+        getSecurePrefs(context).edit().clear().commit()
     }
 }

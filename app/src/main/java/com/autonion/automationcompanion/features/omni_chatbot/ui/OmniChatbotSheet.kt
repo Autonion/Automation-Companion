@@ -1,13 +1,18 @@
 package com.autonion.automationcompanion.features.omni_chatbot.ui
 
 import android.text.format.DateFormat
+import com.autonion.automationcompanion.features.omni_chatbot.companion.WalkthroughRegistry
 import androidx.activity.compose.BackHandler
+import com.autonion.automationcompanion.features.semantic_automation.ml.OllamaEndpoint
+import com.autonion.automationcompanion.features.cross_device_automation.networking.AgentTransport
+import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaAgentPicker
+import com.autonion.automationcompanion.features.semantic_automation.ui.OllamaLanNotice
+import com.autonion.automationcompanion.features.semantic_automation.ui.rememberOllamaLanRequest
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -25,17 +30,23 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import com.autonion.automationcompanion.ui.ROUTE_HOME
+import com.autonion.automationcompanion.ui.AutomationRoutes
+import com.autonion.automationcompanion.ui.separatingFold
+import com.autonion.automationcompanion.ui.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.window.layout.FoldingFeature
+import com.autonion.automationcompanion.ui.components.HomeIcon
+import com.autonion.automationcompanion.ui.components.AmbientMotionBox
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -54,18 +65,21 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalUriHandler
 import android.util.Patterns
 import com.autonion.automationcompanion.features.omni_chatbot.OmniChatbotViewModel
+import com.autonion.automationcompanion.features.omni_chatbot.recorderCommand
+import com.autonion.automationcompanion.features.omni_chatbot.knowledge.FAQRepository
 import com.autonion.automationcompanion.features.omni_chatbot.model.*
 import com.autonion.automationcompanion.features.semantic_automation.ml.ServerConnectionStatus
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiConnectionStatus
 import com.autonion.automationcompanion.features.semantic_automation.ml.CLOUD_API_PROVIDERS
-import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiProvider
 import com.autonion.automationcompanion.features.semantic_automation.ml.CloudApiLLMEngine
-import com.autonion.automationcompanion.features.semantic_automation.ml.ModelStorageManager
+import com.autonion.automationcompanion.features.semantic_automation.ui.rememberModelSetupLauncher
 import com.autonion.automationcompanion.features.semantic_automation.core.SemanticAutomationEngine.InferenceMode
-import com.autonion.automationcompanion.features.semantic_automation.consent.CloudApiConsentManager
+import com.autonion.automationcompanion.features.semantic_automation.ui.CloudModelLookup
 import com.autonion.automationcompanion.features.semantic_automation.ui.CloudApiDisclaimerDialog
 import com.autonion.automationcompanion.ui.components.ChatHistoryPanel
-import com.autonion.automationcompanion.ui.components.YouTubeTutorials
+import com.autonion.automationcompanion.core.tutorials.Tutorial
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.util.Date
 
 // ─── Colors ──────────────────────────────────────────────
@@ -74,9 +88,7 @@ private val AccentBlue = Color(0xFF448AFF)
 private val AccentGreen = Color(0xFF48C9B0)
 private val AccentRed = Color(0xFFFF6B6B)
 private val AccentOrange = Color(0xFFFF9800)
-private val SheetBg = Color(0xFF0D1117)
 private val CardGlass = Color(0xFF1A1D2E)
-private val InputBarBg = Color(0xFF1A1D2E).copy(alpha = 0.85f)
 private val UserBubbleGrad = listOf(AccentPurple, AccentBlue)
 private val SystemBubbleBg = Color(0xFF1E2030)
 
@@ -88,7 +100,7 @@ val LocalStartWalkthrough = compositionLocalOf<(String) -> Unit> { {} }
 
 /**
  * Global Omni-Chatbot overlay.
- * Place this in the app root so the FAB is visible on every screen.
+ * Home opens the sheet from its pinned header. Avoid floating over other primary actions.
  *
  * @param viewModel The shared OmniChatbotViewModel
  * @param currentRoute The current navigation route (for contextual FAQs)
@@ -104,7 +116,6 @@ fun OmniChatbotScaffold(
 ) {
     val isExpanded by viewModel.isExpanded.collectAsState()
     val walkthrough by viewModel.activeWalkthrough.collectAsState()
-    val stepIndex by viewModel.currentStepIndex.collectAsState()
     val isWalkthroughActive = walkthrough != null
 
     // Routes where the FAB should be hidden (they have their own bottom input bars / FABs)
@@ -115,7 +126,10 @@ fun OmniChatbotScaffold(
         "feature/gesture_recording_playback",
         "feature/screen_understanding_using_on_device_ml",
         "feature/visual_trigger",
-        "settings/exclusion",
+        AutomationRoutes.SYSTEM_CONTEXT,
+        AutomationRoutes.DEBUGGER,
+        AutomationRoutes.SETTINGS,
+        ROUTE_HOME,
         "onboarding"
     )
     val shouldHideFab = hideFabRoutes.any { currentRoute?.contains(it) == true }
@@ -137,7 +151,7 @@ fun OmniChatbotScaffold(
         viewModel.collapse()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    AmbientMotionBox(modifier = Modifier.fillMaxSize()) {
         // ── App Content (with walkthrough trigger available to all screens) ──
         CompositionLocalProvider(
             LocalStartWalkthrough provides { featureId -> viewModel.startWalkthrough(featureId, fromOmniChat = false) }
@@ -152,98 +166,113 @@ fun OmniChatbotScaffold(
             exit = scaleOut() + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                 .padding(16.dp)
         ) {
-            OmniFAB(onClick = { viewModel.expand() })
+            IconButton({ viewModel.expand() }, Modifier.size(56.dp)) { ChatBadge(56.dp) }
         }
 
         // ── Bottom Sheet (visible when expanded) ──
         AnimatedVisibility(
             visible = isExpanded,
-            enter = slideInVertically(tween(350)) { it } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(300)) { it } + fadeOut(tween(200)),
+            enter = EnterTransition.None,
+            exit = ExitTransition.None,
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            OmniChatSheet(viewModel = viewModel)
+            ChatOverlay(viewModel, onNavigate)
         }
 
         // ── Companion Floating Widget (visible during walkthroughs) ──
-        if (isWalkthroughActive && !isExpanded) {
-            walkthrough?.let { script ->
-                CompanionFloatingBar(
-                    walkthrough = script,
-                    stepIndex = stepIndex,
-                    onPrevious = { viewModel.previousWalkthroughStep() },
-                    onNext = { viewModel.nextWalkthroughStep() },
-                    onDismiss = { viewModel.dismissWalkthrough() }
-                )
+        walkthrough?.let { script ->
+            key(script.featureId) {
+                WalkthroughReader(script, visible = !isExpanded, onDismiss = viewModel::dismissWalkthrough)
             }
         }
     }
 }
 
 // ═══════════════════════════════════════════════════════════
-//  FAB
-// ═══════════════════════════════════════════════════════════
-
+// Keep the sheet in a single pane, even when the hinge is off centre.
 @Composable
-private fun OmniFAB(onClick: () -> Unit) {
-    val infiniteTransition = rememberInfiniteTransition(label = "fabGlow")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow"
-    )
-
-    FloatingActionButton(
-        onClick = onClick,
-        modifier = Modifier.size(56.dp),
-        shape = CircleShape,
-        containerColor = Color.Transparent,
-        contentColor = Color.White,
-        elevation = FloatingActionButtonDefaults.elevation(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            AccentPurple,
-                            AccentBlue.copy(alpha = glowAlpha)
-                        )
-                    ),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.AutoAwesome,
-                contentDescription = "Open Omni-Chat",
-                modifier = Modifier.size(26.dp),
-                tint = Color.White
-            )
+private fun AnimatedVisibilityScope.ChatOverlay(viewModel: OmniChatbotViewModel, onNavigate: (String) -> Unit) {
+    val hinge = separatingFold()
+    val hidden by transition.animateFloat(
+        transitionSpec = { if (targetState == EnterExitState.Visible) tween(350) else tween(260) },
+        label = "Omni-Chat slide"
+    ) { if (it == EnterExitState.Visible) 0f else 1f }
+    val threshold = with(LocalDensity.current) { 50.dp.toPx() }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    var rebound by remember { mutableStateOf<Job?>(null) }
+    fun returnToRest() {
+        rebound?.cancel()
+        rebound = scope.launch {
+            animate(dragY, 0f, animationSpec = tween(180, easing = LinearOutSlowInEasing)) { y, _ -> dragY = y }
+        }
+    }
+    val headerDrag = Modifier.pointerInput(threshold) {
+        detectVerticalDragGestures(
+            onDragStart = { rebound?.cancel() },
+            onVerticalDrag = { change, delta ->
+                change.consume()
+                dragY = (dragY + delta).coerceAtLeast(0f)
+            },
+            onDragEnd = { if (dragY > threshold) viewModel.collapse() else returnToRest() },
+            onDragCancel = ::returnToRest
+        )
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize()
+            .graphicsLayer { alpha = (1f - hidden) * (1f - dragY / size.height).coerceIn(0f, 1f) }
+            .background(Color(0x55040A20))
+            .clickable(remember { MutableInteractionSource() }, null) { viewModel.collapse() })
+        val vertical = hinge?.orientation == FoldingFeature.Orientation.VERTICAL
+        val horizontal = hinge?.orientation == FoldingFeature.Orientation.HORIZONTAL
+        val density = LocalDensity.current
+        val width = if (vertical) with(density) { hinge.bounds.left.toDp() } else maxWidth
+        val height = if (horizontal) with(density) { hinge.bounds.top.toDp() } else maxHeight
+        val imeHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val keyboard = imeHeight > 0.dp
+        val belowSheet = (maxHeight - height).coerceAtLeast(0.dp)
+        val align = when {
+            vertical -> androidx.compose.ui.AbsoluteAlignment.BottomLeft
+            horizontal -> Alignment.TopCenter
+            else -> Alignment.BottomCenter
+        }
+        Box(Modifier.align(align).width(width.coerceIn(1.dp, maxWidth))
+            .height(height.coerceIn(1.dp, maxHeight))
+            .consumeWindowInsets(PaddingValues(bottom = belowSheet))
+            .imePadding().clipToBounds(), Alignment.BottomCenter) {
+            val full = height < 680.dp || keyboard
+            val visible = height - (imeHeight - belowSheet).coerceAtLeast(0.dp)
+            Box(Modifier.widthIn(max = 540.dp).fillMaxWidth().fillMaxHeight(if (full) 1f else .88f)
+                .graphicsLayer {
+                    // Keep the release position and slide only the remaining distance.
+                    val pulled = dragY.coerceAtMost(size.height)
+                    translationY = pulled + (size.height - pulled) * hidden
+                }
+                .then(if (full) Modifier.statusBarsPadding() else Modifier)) {
+                OmniChatSheet(viewModel, onNavigate, headerDrag, compact = full, editing = keyboard, short = visible < 240.dp)
+            }
         }
     }
 }
 
-// ═══════════════════════════════════════════════════════════
-//  CHAT SHEET
-// ═══════════════════════════════════════════════════════════
+private enum class ChatPage { Messages, Models }
 
 @Composable
-private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
-    val isDark = isSystemInDarkTheme()
-    val sheetBg = if (isDark) SheetBg else Color(0xFFF3F6FD)
+private fun OmniChatSheet(
+    viewModel: OmniChatbotViewModel, onNavigate: (String) -> Unit,
+    headerDrag: Modifier, compact: Boolean, editing: Boolean, short: Boolean
+) {
+    var page by rememberSaveable {
+        mutableStateOf(if (viewModel.startWithAssistantPicker) ChatPage.Models else ChatPage.Messages)
+    }
+    var selectedTab by rememberSaveable { mutableIntStateOf(1) }
+    val sheetBg = panels.sheet
 
     val messages by viewModel.messages.collectAsState()
     val inputText by viewModel.inputText.collectAsState()
-    val currentRoute by viewModel.currentRoute.collectAsState()
     val showSettings by viewModel.showSettings.collectAsState()
     val listState = rememberLazyListState()
 
@@ -254,94 +283,85 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
         }
     }
 
-    val showFAQBrowser by viewModel.showFAQBrowser.collectAsState()
     val faqList by viewModel.faqList.collectAsState()
 
-    val faqChips = remember(currentRoute) {
-        ContextualFAQs.getChipsForRoute(currentRoute)
+    val showHistory by viewModel.showHistory.collectAsState()
+    val chatHistorySessions by viewModel.chatHistorySessions.collectAsState()
+    val openFlow = {
+        viewModel.collapse()
+        onNavigate(AutomationRoutes.FLOW_BUILDER)
+    }
+    BackHandler {
+        when {
+            showSettings -> viewModel.toggleSettings()
+            showHistory -> viewModel.toggleHistory()
+            page == ChatPage.Models -> page = ChatPage.Messages
+            else -> viewModel.collapse()
+        }
     }
 
     val density = LocalDensity.current
-    val dragThresholdPx = with(density) { 50.dp.toPx() }
-    var dragOffsetY by remember { mutableStateOf(0f) }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-            .graphicsLayer {
-                translationY = dragOffsetY.coerceAtLeast(0f)
-                alpha = 1f - (dragOffsetY.coerceAtLeast(0f) / (dragThresholdPx * 3)).coerceIn(0f, 0.3f)
-            },
+        modifier = Modifier.fillMaxSize(),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = sheetBg,
         tonalElevation = 8.dp,
         shadowElevation = 16.dp
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // ── Drag Handle Zone ──
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = { dragOffsetY = 0f },
-                            onDragEnd = {
-                                if (dragOffsetY > dragThresholdPx) {
-                                    viewModel.collapse()
-                                }
-                                dragOffsetY = 0f
-                            },
-                            onDragCancel = { dragOffsetY = 0f },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
-                            }
-                        )
-                    }
-            ) {
-            ChatSheetHeader(
+        Column(modifier = Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(panels.soft.copy(.11f), Color.Transparent), endY = with(density) { 230.dp.toPx() }))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+            // Make room for the composer when the keyboard fills a landscape window.
+            if (!short || !editing) Box(Modifier.fillMaxWidth().then(headerDrag)) {
+                ChatSheetHeader(
                     onClose = { viewModel.collapse() },
-                    onSettingsClick = { viewModel.toggleSettings() },
-                    onNewChatClick = { viewModel.clearChat() },
-                    onHistoryClick = { viewModel.toggleHistory() },
-                    connectionStatus = viewModel.llmConnectionStatus.collectAsState().value,
-                    cloudConnectionStatus = viewModel.cloudConnectionStatus.collectAsState().value,
-                    inferenceMode = viewModel.inferenceMode.collectAsState().value,
-                    slmReady = viewModel.isAIReady.collectAsState().value,
-                    showSettings = showSettings,
-                    isDragging = dragOffsetY > 0f
+                    onSettingsClick = {
+                        if (showHistory) viewModel.toggleHistory()
+                        if (showSettings) viewModel.toggleSettings()
+                        else page = if (page == ChatPage.Models) ChatPage.Messages else ChatPage.Models
+                    },
+                    onNewChatClick = {
+                        if (showSettings) viewModel.toggleSettings()
+                        page = ChatPage.Messages
+                        selectedTab = 1
+                        viewModel.clearChat()
+                    },
+                    onHistoryClick = {
+                        selectedTab = 1
+                        page = ChatPage.Messages
+                        viewModel.toggleHistory()
+                    }
                 )
             }
 
-            // ── LLM Settings Panel ──
-            AnimatedVisibility(
-                visible = showSettings,
-                enter = expandVertically(tween(300)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(250)) + fadeOut(tween(150))
-            ) {
-                LLMSettingsPanel(viewModel = viewModel)
+            if (showSettings) {
+                Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    LLMSettingsPanel(viewModel)
+                }
+                return@Column
             }
-
-            // ── Main Content Area ──
-            val isAIReady by viewModel.isAIReady.collectAsState()
+            if (page == ChatPage.Models) {
+                AssistantPicker(
+                    canAsk = viewModel.canAskAssistant.collectAsState().value,
+                    onBack = { page = ChatPage.Messages },
+                    onChoose = { viewModel.openSettingsWithMode(it) }
+                )
+                return@Column
+            }
+            val isAIReady by viewModel.canAskAssistant.collectAsState()
+            val verified by viewModel.isAIReady.collectAsState()
             val slmLoadState by viewModel.slmLoadState.collectAsState()
             val currentInferenceMode by viewModel.inferenceMode.collectAsState()
-            if (currentInferenceMode == InferenceMode.LOCAL_SLM && !isAIReady) {
-                Text(
-                    slmLoadState.label,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            val serverModel by viewModel.llmSelectedModel.collectAsState()
+            val model = when (currentInferenceMode) {
+                InferenceMode.SERVER_LLM -> "Desktop · $serverModel"
+                InferenceMode.CLOUD_API -> "Cloud · " + viewModel.cloudModelName
+                InferenceMode.LOCAL_SLM -> "On device · Local SLM"
             }
-            val showHistory by viewModel.showHistory.collectAsState()
-            val chatHistorySessions by viewModel.chatHistorySessions.collectAsState()
-
-            // ── Tab State ──
-            var selectedTab by remember { mutableIntStateOf(1) } // Default to Chat tab
-
-            // ── Tab Row ──
-            OmniTabRow(selectedTab = selectedTab, onTabSelected = { selectedTab = it })
+            if (!editing) Box(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                PanelTabs(listOf("FAQ", "Chat"), selectedTab) { selectedTab = it }
+            }
 
             // ── Tabbed Content ──
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -361,27 +381,20 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                             // ── FAQ Tab ──
                             FAQBrowserUI(
                                 faqList = faqList,
+                                openFlow = openFlow,
                                 isAIReady = isAIReady,
                                 onFAQSelected = { faq ->
                                     if (isAIReady) {
                                         viewModel.onFAQSelected(faq)
                                         selectedTab = 1 // Switch to Chat only when LLM available
                                     }
-                                    // When !isAIReady, answer is shown inline (handled inside FAQBrowserUI)
+                                    // Opening an FAQ only expands its local text. Asking the model is explicit.
                                 }
                             )
                         }
                         1 -> {
                             // ── Chat Tab ──
                             Column(modifier = Modifier.fillMaxSize()) {
-                                // ── FAQ Chips ──
-                                AnimatedVisibility(visible = messages.isEmpty() && !showSettings && isAIReady) {
-                                    FAQChipRow(
-                                        chips = faqChips,
-                                        onChipClick = { viewModel.processPrompt(it.question) }
-                                    )
-                                }
-
                                 // ── Messages ──
                                 Box(
                                     modifier = Modifier
@@ -389,13 +402,22 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                                         .fillMaxWidth(),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (messages.isEmpty() && !showSettings) {
-                                        SmartWelcomeState(
-                                            isAIReady = isAIReady,
-                                            onOpenCloudApi = { viewModel.openSettingsWithMode(InferenceMode.CLOUD_API) },
-                                            onOpenServer = { viewModel.openSettingsWithMode(InferenceMode.SERVER_LLM) },
-                                            onOpenSLM = { viewModel.openSettingsWithMode(InferenceMode.LOCAL_SLM) },
-                                            onBrowseFAQs = { selectedTab = 0 }
+                                    if (messages.isEmpty() && editing) {
+                                        TextButton(onClick = { page = ChatPage.Models }) {
+                                            Text(when {
+                                                verified -> model
+                                                isAIReady -> "$model · Unverified"
+                                                else -> "Connect an assistant"
+                                            }, color = panels.soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    } else if (messages.isEmpty()) {
+                                        ChatWelcome(
+                                            faqs = faqList,
+                                            canAsk = isAIReady, verified = verified, model = model, compact = compact,
+                                            status = if (currentInferenceMode == InferenceMode.LOCAL_SLM) slmLoadState.label else null,
+                                            onModels = { page = ChatPage.Models },
+                                            onBrowse = { selectedTab = 0 }, onFlow = openFlow,
+                                            suggest = viewModel::onInputChanged
                                         )
                                     } else {
                                         LazyColumn(
@@ -423,7 +445,7 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
                                     value = inputText,
                                     onValueChange = { viewModel.onInputChanged(it) },
                                     onSend = { viewModel.processPrompt() },
-                                    enabled = isAIReady
+                                    isAIReady = isAIReady
                                 )
                             }
                         }
@@ -451,227 +473,19 @@ private fun OmniChatSheet(viewModel: OmniChatbotViewModel) {
     }
 }
 
-// ─── Tab Row ─────────────────────────────────────────────
-
-private data class OmniTab(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
-
-@Composable
-private fun OmniTabRow(selectedTab: Int, onTabSelected: (Int) -> Unit) {
-    val isDark = isSystemInDarkTheme()
-    val tabs = listOf(
-        OmniTab("FAQ", Icons.Default.MenuBook),
-        OmniTab("Chat", Icons.Default.Chat)
-    )
-    val containerBg = if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
-    val borderModifier = if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(12.dp)) else Modifier
-    val unselectedColor = if (isDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.5f)
-    val selectedColor = if (isDark) Color.White else Color.Black
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(containerBg)
-            .then(borderModifier)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        tabs.forEachIndexed { index, tab ->
-            val isSelected = index == selectedTab
-            val animatedAlpha by animateFloatAsState(
-                if (isSelected) 1f else 0f,
-                animationSpec = tween(200),
-                label = "tab_bg_$index"
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (isSelected) {
-                            if (isDark) {
-                                Brush.horizontalGradient(
-                                    listOf(AccentPurple.copy(alpha = 0.3f), AccentBlue.copy(alpha = 0.2f))
-                                )
-                            } else {
-                                Brush.horizontalGradient(
-                                    listOf(AccentPurple.copy(alpha = 0.85f), AccentBlue.copy(alpha = 0.75f))
-                                )
-                            }
-                        } else Brush.horizontalGradient(
-                            listOf(Color.Transparent, Color.Transparent)
-                        )
-                    )
-                    .clickable { onTabSelected(index) }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        tab.icon,
-                        contentDescription = tab.title,
-                        tint = if (isSelected) selectedColor else unselectedColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        tab.title,
-                        color = if (isSelected) selectedColor else unselectedColor,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-// ─── Header ──────────────────────────────────────────────
-
 @Composable
 private fun ChatSheetHeader(
-    onClose: () -> Unit,
-    onSettingsClick: () -> Unit,
-    onNewChatClick: () -> Unit,
-    onHistoryClick: () -> Unit,
-    connectionStatus: ServerConnectionStatus,
-    cloudConnectionStatus: CloudApiConnectionStatus = CloudApiConnectionStatus.DISCONNECTED,
-    inferenceMode: InferenceMode = InferenceMode.SERVER_LLM,
-    slmReady: Boolean = false,
-    showSettings: Boolean,
-    isDragging: Boolean = false
+    onClose: () -> Unit, onSettingsClick: () -> Unit, onNewChatClick: () -> Unit, onHistoryClick: () -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val dragHandleColor = if (isDark) Color.White.copy(alpha = if (isDragging) 0.5f else 0.2f) else Color.Black.copy(alpha = if (isDragging) 0.4f else 0.15f)
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.5f) else Color.Black.copy(alpha = 0.55f)
-    val iconButtonTint = if (isDark) Color.White.copy(alpha = 0.6f) else Color.Black.copy(alpha = 0.6f)
-    val newChatButtonTint = if (isDark) Color.White.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.75f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Drag handle indicator
-        Box(
-            modifier = Modifier
-                .padding(top = 8.dp)
-                .width(40.dp)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(dragHandleColor)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Gradient icon
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(UserBubbleGrad)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Spacer(Modifier.width(10.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Omni-Chat",
-                    color = textColor,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-                Text(
-                    "Ask anything or automate tasks",
-                    color = secondaryTextColor,
-                    fontSize = 11.sp
-                )
-            }
-
-            // Connection status dot + Settings gear
-            val statusColor = when (inferenceMode) {
-                InferenceMode.CLOUD_API -> when (cloudConnectionStatus) {
-                    CloudApiConnectionStatus.CONNECTED -> AccentGreen
-                    CloudApiConnectionStatus.CONNECTING -> AccentOrange
-                    else -> AccentRed
-                }
-                InferenceMode.SERVER_LLM -> when (connectionStatus) {
-                    ServerConnectionStatus.CONNECTED -> AccentGreen
-                    ServerConnectionStatus.CONNECTING -> AccentOrange
-                    ServerConnectionStatus.DISCONNECTED -> AccentRed
-                }
-                InferenceMode.LOCAL_SLM -> if (slmReady) AccentPurple else AccentOrange
-            }
-
-            // New Chat button
-            IconButton(onClick = onNewChatClick) {
-                Icon(
-                    Icons.Default.AddComment,
-                    contentDescription = "New Chat",
-                    tint = newChatButtonTint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            // History button
-            IconButton(onClick = onHistoryClick) {
-                Icon(
-                    Icons.Default.History,
-                    contentDescription = "Chat History",
-                    tint = iconButtonTint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-
-
-            // Settings button with status indicator
-            IconButton(onClick = onSettingsClick) {
-                Box {
-                    Icon(
-                        if (showSettings) Icons.Default.Close else Icons.Default.Settings,
-                        contentDescription = "LLM Settings",
-                        tint = if (showSettings) (if (isDark) Color.White.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.8f))
-                               else iconButtonTint,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    // Status dot overlay
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                    )
-                }
-            }
-
-            IconButton(onClick = onClose) {
-                Icon(
-                    Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Minimize",
-                    tint = iconButtonTint
-                )
-            }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.padding(vertical = 8.dp).size(46.dp, 4.dp).background(panels.muted.copy(.55f), CircleShape))
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Omni-Chat", Modifier.weight(1f), color = panels.ink, fontWeight = FontWeight.Bold,
+                fontSize = 20.sp, lineHeight = 24.sp)
+            IconButton(onNewChatClick) { Icon(Icons.Default.Add, "New chat", tint = panels.ink) }
+            IconButton(onHistoryClick) { Icon(Icons.Default.History, "Chat history", tint = panels.ink) }
+            IconButton(onSettingsClick) { Icon(Icons.Default.Tune, "Assistant settings", tint = panels.ink) }
+            IconButton(onClose) { Icon(Icons.Default.KeyboardArrowDown, "Minimize Omni-Chat", tint = panels.ink) }
         }
     }
 }
@@ -679,9 +493,76 @@ private fun ChatSheetHeader(
 // ─── LLM Settings Panel ─────────────────────────────────
 
 @Composable
+internal fun CloudConnectionBanner(
+    cloudStatus: CloudApiConnectionStatus,
+    cloudError: String?,
+    textColor: Color,
+    isDark: Boolean
+) {
+    val cloudStatusConfig = when (cloudStatus) {
+        CloudApiConnectionStatus.CONNECTED -> Triple(
+            "Cloud API Connected", AccentGreen, Icons.Default.Cloud
+        )
+        CloudApiConnectionStatus.CONFIGURED -> Triple(
+            "Cloud settings saved", AccentBlue, Icons.Default.Cloud
+        )
+        CloudApiConnectionStatus.CONNECTING -> Triple(
+            "Connecting…", AccentOrange, Icons.Default.Wifi
+        )
+        CloudApiConnectionStatus.ERROR -> Triple(
+            "Cloud request failed", AccentRed, Icons.Default.CloudOff
+        )
+        CloudApiConnectionStatus.DISCONNECTED -> Triple(
+            "Not connected", AccentRed, Icons.Default.CloudOff
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cloudStatusConfig.second.copy(alpha = 0.12f))
+            .then(
+                if (!isDark) Modifier.border(BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f)), RoundedCornerShape(12.dp))
+                else Modifier
+            )
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            cloudStatusConfig.third,
+            contentDescription = null,
+            tint = cloudStatusConfig.second,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                cloudStatusConfig.first,
+                color = textColor,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+            Text(
+                when (cloudStatus) {
+                    CloudApiConnectionStatus.CONFIGURED -> "Your first request will check the connection."
+                    CloudApiConnectionStatus.CONNECTED -> "Using your configured cloud provider."
+                    CloudApiConnectionStatus.CONNECTING -> "Checking your saved model…"
+                    CloudApiConnectionStatus.ERROR -> cloudError ?: "Try again."
+                    CloudApiConnectionStatus.DISCONNECTED -> "Save your provider and model to connect."
+                },
+                color = textColor.copy(alpha = 0.5f),
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
+    val openModelSetup = rememberModelSetupLauncher(viewModel::refreshInferenceMode)
     val isDark = isSystemInDarkTheme()
-    val sheetBg = if (isDark) SheetBg else Color(0xFFF3F6FD)
+    val sheetBg = panels.sheet
     val panelBgStart = if (isDark) Color(0xFF151829) else Color(0xFFE2E7FA)
     val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
     val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
@@ -693,68 +574,36 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
     val availableModels by viewModel.llmAvailableModels.collectAsState()
     val inferenceMode by viewModel.inferenceMode.collectAsState()
 
-    // Local IP input state — pre-fill from saved URL
-    var ipInput by remember(serverUrl) {
-        mutableStateOf(
-            serverUrl
-                .removePrefix("http://")
-                .removePrefix("https://")
-                .removeSuffix("/")
-                .removeSuffix(":11434")
-                .ifBlank { "" }
-        )
-    }
+    var ipInput by remember(serverUrl) { mutableStateOf(OllamaEndpoint.manualInput(serverUrl)) }
     var showModelDropdown by remember { mutableStateOf(false) }
 
     val isSLM = inferenceMode == InferenceMode.LOCAL_SLM
     val isLLM = inferenceMode == InferenceMode.SERVER_LLM
     val isCloud = inferenceMode == InferenceMode.CLOUD_API
 
-    val cloudStatus by viewModel.cloudConnectionStatus.collectAsState()
-    val cloudSelectedProvider by viewModel.cloudSelectedProvider.collectAsState()
+    val savedCloudStatus by viewModel.cloudConnectionStatus.collectAsState()
+    var cloudSelectedProvider by remember { mutableStateOf(viewModel.cloudSelectedProvider.value) }
     var cloudApiKeyInput by remember(viewModel.cloudApiKey) { mutableStateOf(viewModel.cloudApiKey) }
     var cloudBaseUrlInput by remember(viewModel.cloudBaseUrl) { mutableStateOf(viewModel.cloudBaseUrl) }
     var cloudModelInput by remember(viewModel.cloudModelName) { mutableStateOf(viewModel.cloudModelName) }
+    val cloudStatus = if (savedCloudStatus != CloudApiConnectionStatus.CONNECTING &&
+        (cloudBaseUrlInput != viewModel.cloudBaseUrl || cloudModelInput != viewModel.cloudModelName ||
+            cloudApiKeyInput != viewModel.cloudApiKey || cloudSelectedProvider != viewModel.cloudSelectedProvider.value)
+    ) CloudApiConnectionStatus.DISCONNECTED else savedCloudStatus
     var showCloudProviderDropdown by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-    var showCloudConsentDialog by remember { mutableStateOf(false) }
+    val showCloudConsentDialog by viewModel.requestCloudConsent.collectAsState()
     val cloudApiEngine = remember { CloudApiLLMEngine.getInstance(context) }
-    var fetchedCloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var isFetchingCloudModels by remember { mutableStateOf(false) }
+    var fetchedCloudModels by remember(cloudBaseUrlInput, cloudApiKeyInput) { mutableStateOf(emptyList<String>()) }
+    val cloudError by cloudApiEngine.errorMessage.collectAsState()
     var showCloudModelDropdown by remember { mutableStateOf(false) }
 
     if (showCloudConsentDialog) {
         CloudApiDisclaimerDialog(
-            onAccept = {
-                CloudApiConsentManager.setConsent(context, true)
-                showCloudConsentDialog = false
-                viewModel.setInferenceMode(InferenceMode.CLOUD_API)
-            },
-            onDecline = {
-                showCloudConsentDialog = false
-            }
+            onAccept = { viewModel.finishCloudConsent(true) },
+            onDecline = { viewModel.finishCloudConsent(false) }
         )
-    }
-
-    LaunchedEffect(cloudStatus, cloudSelectedProvider, cloudBaseUrlInput, cloudApiKeyInput) {
-        val isOllamaProvider = cloudSelectedProvider.id == "ollama"
-        val isOllamaCustom = cloudSelectedProvider.id == "custom" && cloudBaseUrlInput.contains("ollama.com", ignoreCase = true)
-        val isOllamaUrl = cloudSelectedProvider.baseUrl.contains("ollama.com", ignoreCase = true)
-
-        if ((isOllamaProvider || isOllamaCustom || isOllamaUrl) && cloudApiKeyInput.isNotBlank()) {
-            isFetchingCloudModels = true
-            fetchedCloudModels = cloudApiEngine.getAvailableModels() ?: emptyList()
-            isFetchingCloudModels = false
-        } else if (cloudStatus == CloudApiConnectionStatus.CONNECTED &&
-            (isOllamaCustom || isOllamaUrl)
-        ) {
-            isFetchingCloudModels = true
-            fetchedCloudModels = cloudApiEngine.getAvailableModels() ?: emptyList()
-            isFetchingCloudModels = false
-        } else {
-            fetchedCloudModels = emptyList()
-        }
     }
 
     Column(
@@ -772,12 +621,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // ── Inference Mode Toggle ──
-        Text(
-            "AI Engine",
-            color = textLabelColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("AI Engine", Modifier.weight(1f), color = textLabelColor, fontSize = 11.sp,
+                fontWeight = FontWeight.Medium)
+            TextButton(onClick = openModelSetup) { Text("Assistant settings") }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -844,13 +692,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             }
             // Cloud API chip
             Surface(
-                onClick = {
-                    if (CloudApiConsentManager.hasConsent(context)) {
-                        viewModel.setInferenceMode(InferenceMode.CLOUD_API)
-                    } else {
-                        showCloudConsentDialog = true
-                    }
-                },
+                onClick = { viewModel.setInferenceMode(InferenceMode.CLOUD_API) },
                 color = if (isCloud) AccentBlue.copy(alpha = 0.25f) else cardGlass,
                 shape = RoundedCornerShape(20.dp),
                 border = if (isCloud) BorderStroke(1.dp, AccentBlue) else if (!isDark) BorderStroke(1.dp, Color.Black.copy(alpha = 0.08f)) else null,
@@ -905,15 +747,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        val modelManager = remember { ModelStorageManager(context) }
-                        val activeModelName = remember(viewModel.inferenceMode) {
-                            val path = modelManager.getActiveModelPath()
-                            if (path != null) {
-                                val fileName = java.io.File(path).nameWithoutExtension
-                                fileName.replace("_", " ").replace("-", " ")
-                                    .replaceFirstChar { it.uppercase() }
-                            } else "Not Installed"
-                        }
+                        val path by viewModel.selectedSlmPath.collectAsState()
+                        val activeModelName = path?.let {
+                            java.io.File(it).nameWithoutExtension.replace("_", " ").replace("-", " ")
+                                .replaceFirstChar { first -> first.uppercase() }
+                        } ?: "Not installed"
                         Text(
                             "On-Device AI ($activeModelName)",
                             color = textColor,
@@ -930,7 +768,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
                 Text(
-                    "💡 Import a .gguf model from the SLM Hub in Settings → AI Model Manager to enable on-device inference.",
+                    "Open Assistant settings to import or select an on-device model.",
                     color = textColor.copy(alpha = 0.45f),
                     fontSize = 11.sp,
                     lineHeight = 15.sp
@@ -945,7 +783,9 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             exit = shrinkVertically(tween(150)) + fadeOut()
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Status Banner
+                val agents by AgentTransport.sessions.collectAsState()
+                val savedAgent = OllamaEndpoint.isAgent(serverUrl)
+                val sharing = agents.values.any { it.url == serverUrl }
                 val statusConfig = when (connectionStatus) {
                     ServerConnectionStatus.CONNECTED -> Triple(
                         "Connected", AccentGreen, Icons.Default.Cloud
@@ -954,7 +794,11 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         "Connecting…", AccentOrange, Icons.Default.Wifi
                     )
                     ServerConnectionStatus.DISCONNECTED -> Triple(
-                        "No AI Server", AccentRed, Icons.Default.CloudOff
+                        when {
+                            serverUrl.isBlank() -> "Choose an AI server"
+                            savedAgent && !sharing -> "Agent sharing unavailable"
+                            else -> "Ollama unavailable"
+                        }, AccentRed, Icons.Default.CloudOff
                     )
                 }
 
@@ -984,16 +828,25 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
-                        if (connectionStatus == ServerConnectionStatus.CONNECTED && selectedModel.isNotBlank()) {
+                        if (connectionStatus == ServerConnectionStatus.CONNECTED) {
                             Text(
-                                "Model: $selectedModel",
+                                when {
+                                    availableModels.isEmpty() -> "No models found. Install a model on your PC."
+                                    selectedModel !in availableModels -> "Choose an available model."
+                                    else -> "Model: $selectedModel"
+                                },
                                 color = textColor.copy(alpha = 0.6f),
                                 fontSize = 11.sp
                             )
                         }
                         if (connectionStatus == ServerConnectionStatus.DISCONNECTED) {
                             Text(
-                                "Enter your Ollama server IP to connect",
+                                when {
+                                    serverUrl.isBlank() -> "Choose an Agent or HTTPS server"
+                                    savedAgent && !sharing -> "Check Cross-Device and local AI sharing on your desktop."
+                                    savedAgent -> "Check that Ollama is running on your PC, then refresh."
+                                    else -> "Check the server address and retry."
+                                },
                                 color = textColor.copy(alpha = 0.5f),
                                 fontSize = 11.sp
                             )
@@ -1009,7 +862,9 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
 
-                // Server IP Input
+                OllamaAgentPicker(serverUrl, textColor, viewModel::connectToServer)
+                val lan = rememberOllamaLanRequest(ipInput) { viewModel.connectToServer(ipInput) }
+                if (lan != null) OllamaLanNotice(lan, textColor)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1019,7 +874,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         value = ipInput,
                         onValueChange = { ipInput = it },
                         placeholder = {
-                            Text("192.168.1.x", color = textColor.copy(alpha = 0.3f))
+                            Text("https://…", color = textColor.copy(alpha = 0.3f))
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -1050,8 +905,8 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
 
                     Button(
-                        onClick = { viewModel.connectToServer(ipInput) },
-                        enabled = ipInput.isNotBlank() && connectionStatus != ServerConnectionStatus.CONNECTING,
+                        onClick = lan?.request ?: { viewModel.connectToServer(ipInput) },
+                        enabled = OllamaEndpoint.allowedManual(ipInput.trim()) && connectionStatus != ServerConnectionStatus.CONNECTING,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AccentPurple,
@@ -1061,7 +916,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                         modifier = Modifier.height(56.dp)
                     ) {
                         Text(
-                            if (connectionStatus == ServerConnectionStatus.CONNECTED) "Reconnect" else "Connect",
+                            lan?.label ?: if (connectionStatus == ServerConnectionStatus.CONNECTED) "Reconnect" else "Connect",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1104,8 +959,8 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = selectedModel.ifBlank { "Select a model…" },
-                                        color = if (selectedModel.isNotBlank()) textColor
+                                        text = if (selectedModel in availableModels) selectedModel else "Select a model…",
+                                        color = if (selectedModel in availableModels) textColor
                                                 else textColor.copy(alpha = 0.4f),
                                         fontSize = 13.sp,
                                         modifier = Modifier.weight(1f),
@@ -1160,7 +1015,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                 // Help hint
                 if (connectionStatus == ServerConnectionStatus.DISCONNECTED) {
                     Text(
-                        "💡 Run Ollama on your PC and enter its LAN IP above. Both devices must be on the same WiFi network.",
+                        "Keep your PC and phone on the same Wi-Fi when using Autonion Agent.",
                         color = textColor.copy(alpha = 0.45f),
                         fontSize = 11.sp,
                         lineHeight = 15.sp
@@ -1176,58 +1031,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
             exit = shrinkVertically(tween(150)) + fadeOut()
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Status Banner
-                val cloudStatusConfig = when (cloudStatus) {
-                    CloudApiConnectionStatus.CONNECTED -> Triple(
-                        "Cloud API Connected", AccentGreen, Icons.Default.Cloud
-                    )
-                    CloudApiConnectionStatus.CONNECTING -> Triple(
-                        "Connecting…", AccentOrange, Icons.Default.Wifi
-                    )
-                    CloudApiConnectionStatus.ERROR -> Triple(
-                        "Connection Error", AccentRed, Icons.Default.CloudOff
-                    )
-                    CloudApiConnectionStatus.DISCONNECTED -> Triple(
-                        "Not Configured", AccentRed, Icons.Default.CloudOff
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(cloudStatusConfig.second.copy(alpha = 0.12f))
-                        .then(
-                            if (!isDark) Modifier.border(BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f)), RoundedCornerShape(12.dp))
-                            else Modifier
-                        )
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        cloudStatusConfig.third,
-                        contentDescription = null,
-                        tint = cloudStatusConfig.second,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            cloudStatusConfig.first,
-                            color = textColor,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            if (cloudStatus == CloudApiConnectionStatus.CONNECTED)
-                                "Using your configured Cloud API provider."
-                            else
-                                "Ready to connect to cloud models.",
-                            color = textColor.copy(alpha = 0.5f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+                CloudConnectionBanner(cloudStatus, cloudError, textColor, isDark)
 
                 // Provider Dropdown
                 Box {
@@ -1294,9 +1098,12 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                                     }
                                 },
                                 onClick = {
-                                    viewModel.setCloudProvider(provider)
-                                    cloudBaseUrlInput = provider.baseUrl
-                                    cloudModelInput = provider.defaultModel
+                                    if (cloudSelectedProvider != provider) {
+                                        cloudApiKeyInput = ""
+                                        cloudSelectedProvider = provider
+                                        cloudBaseUrlInput = provider.baseUrl
+                                        cloudModelInput = provider.defaultModel
+                                    }
                                     showCloudProviderDropdown = false
                                 }
                             )
@@ -1308,7 +1115,10 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                 if (cloudSelectedProvider.id == "custom") {
                     OutlinedTextField(
                         value = cloudBaseUrlInput,
-                        onValueChange = { cloudBaseUrlInput = it },
+                        onValueChange = {
+                            if (cloudBaseUrlInput != it) cloudApiKeyInput = ""
+                            cloudBaseUrlInput = it
+                        },
                         placeholder = { Text("Custom Base URL", color = textColor.copy(alpha = 0.3f), fontSize = 13.sp) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -1353,13 +1163,7 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     )
 
                     // Model Name Input
-                    if (isFetchingCloudModels) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.6f)) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentBlue)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Fetching models...", fontSize = 13.sp, color = textColor.copy(alpha=0.7f))
-                        }
-                    } else if (fetchedCloudModels.isNotEmpty() || cloudSelectedProvider.suggestedModels.isNotEmpty()) {
+                    if (fetchedCloudModels.isNotEmpty() || cloudSelectedProvider.suggestedModels.isNotEmpty()) {
                         val modelsToShow = if (fetchedCloudModels.isNotEmpty()) fetchedCloudModels else cloudSelectedProvider.suggestedModels
                         Box(modifier = Modifier.weight(0.6f)) {
                             Surface(
@@ -1436,8 +1240,12 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
                     }
                 }
 
+                CloudModelLookup(cloudBaseUrlInput, cloudApiKeyInput) { fetchedCloudModels = it }
+                if (cloudStatus != CloudApiConnectionStatus.ERROR) {
+                    cloudError?.let { Text(it, color = AccentRed, fontSize = 13.sp) }
+                }
                 Button(
-                    onClick = { viewModel.saveAndConnectCloudApi(cloudApiKeyInput, cloudBaseUrlInput, cloudModelInput) },
+                    onClick = { viewModel.saveAndConnectCloudApi(cloudSelectedProvider, cloudApiKeyInput, cloudBaseUrlInput, cloudModelInput) },
                     enabled = cloudApiKeyInput.isNotBlank() && cloudStatus != CloudApiConnectionStatus.CONNECTING,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1457,303 +1265,102 @@ private fun LLMSettingsPanel(viewModel: OmniChatbotViewModel) {
     }
 }
 
-// ─── FAQ Chips ───────────────────────────────────────────
-
 @Composable
-private fun FAQChipRow(chips: List<FAQChip>, onChipClick: (FAQChip) -> Unit) {
-    val isDark = isSystemInDarkTheme()
-    val textLabelColor = if (isDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.45f)
-    val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val cardBorderColor = if (isDark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.08f)
-
-    val scrollState = rememberScrollState()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-    ) {
-        Text(
-            "Suggested questions:",
-            color = textLabelColor,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(bottom = 6.dp)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(scrollState),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            chips.forEach { chip ->
-                SuggestionChip(
-                    onClick = { onChipClick(chip) },
-                    label = {
-                        Text(
-                            chip.shortLabel,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = SuggestionChipDefaults.suggestionChipColors(
-                        containerColor = cardGlass,
-                        labelColor = textColor.copy(alpha = 0.8f)
-                    ),
-                    border = SuggestionChipDefaults.suggestionChipBorder(
-                        enabled = true,
-                        borderColor = cardBorderColor
-                    )
-                )
-            }
-        }
-    }
-}
-
-
-@Composable
-private fun SmartWelcomeState(
-    isAIReady: Boolean,
-    onOpenCloudApi: () -> Unit,
-    onOpenServer: () -> Unit,
-    onOpenSLM: () -> Unit,
-    onBrowseFAQs: () -> Unit
+private fun ChatWelcome(
+    faqs: List<FAQRepository.FAQ>,
+    canAsk: Boolean, verified: Boolean, model: String, status: String?, compact: Boolean,
+    onModels: () -> Unit, onBrowse: () -> Unit, onFlow: () -> Unit, suggest: (String) -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.5f) else Color.Black.copy(alpha = 0.55f)
-    val textPromptColor = if (isDark) Color.White.copy(alpha = 0.6f) else Color.Black.copy(alpha = 0.65f)
-    val textSubPromptColor = if (isDark) Color.White.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.45f)
-    val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
-    val cardBorder = if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.08f)
-    val borderStroke = if (isDark) null else BorderStroke(1.dp, cardBorder)
-
-    val infiniteTransition = rememberInfiniteTransition(label = "welcome")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scale"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            Icons.Default.AutoAwesome,
-            contentDescription = null,
-            modifier = Modifier
-                .size(48.dp)
-                .scale(pulseScale),
-            tint = AccentPurple.copy(alpha = 0.6f)
-        )
-        Spacer(Modifier.height(12.dp))
-
-        if (isAIReady) {
-            // ── AI Connected: Standard prompt ──
-            Text(
-                "Ask me anything",
-                color = textPromptColor,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Automate tasks, get answers, or send commands",
-                color = textSubPromptColor,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center
-            )
-        } else {
-            // ── AI Not Connected: Smart Welcome ──
-            Text(
-                "👋 Welcome to Omni-Chat!",
-                color = textColor,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "I can answer questions, guide you through features, and run automations.",
-                color = secondaryTextColor,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                lineHeight = 18.sp
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-            // ── AI Setup Section ──
-            Surface(
-                color = cardGlass,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                border = borderStroke,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "⚡ Connect AI for full power",
-                        color = textColor.copy(alpha = 0.85f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    WelcomeSetupChip(
-                        emoji = "☁️",
-                        label = "Cloud API",
-                        hint = "OpenAI, Groq, etc.",
-                        color = AccentBlue,
-                        onClick = onOpenCloudApi
-                    )
-                    WelcomeSetupChip(
-                        emoji = "🖥️",
-                        label = "Ollama Server",
-                        hint = "Run on your PC",
-                        color = AccentGreen,
-                        onClick = onOpenServer
-                    )
-                    WelcomeSetupChip(
-                        emoji = "📱",
-                        label = "On-Device SLM",
-                        hint = "Runs locally",
-                        color = AccentPurple,
-                        onClick = onOpenSLM
-                    )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tight = maxHeight < 320.dp
+        val paired = tight && maxWidth >= 380.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = if (tight) 4.dp else 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (!tight) {
+                Box(Modifier.fillMaxWidth().height(if (compact) 56.dp else 100.dp), Alignment.Center) {
+                    ContourWave(Modifier.fillMaxSize())
+                    Box(Modifier.size(100.dp).background(Brush.radialGradient(listOf(panels.violet.copy(.32f), Color.Transparent))))
+                    HomeIcon(HomeGlyph.Chat, Modifier.size(if (compact) 46.dp else 74.dp))
                 }
+                Text(if (canAsk) "What can I help you do?" else "How can I help?", Modifier.padding(horizontal = 16.dp),
+                    fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, color = panels.ink)
+                if (!compact) Text(if (canAsk) "Ask about a feature or start a flow." else "Get help or build a flow without a model.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = panels.sub, fontSize = 14.sp,
+                    textAlign = TextAlign.Center)
             }
-
-            Spacer(Modifier.height(14.dp))
-
-            Text(
-                "Even without AI, you can browse FAQs and explore features!",
-                color = textColor.copy(alpha = 0.45f),
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // ── Quick Action Chips ──
-            val uriHandler = LocalUriHandler.current
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    onClick = { uriHandler.openUri(YouTubeTutorials.OMNI_CHAT) },
-                    color = AccentPurple.copy(alpha = if (isDark) 0.15f else 0.1f),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AccentPurple.copy(alpha = 0.3f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            Icons.Default.PlayCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = AccentPurple
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Watch Tutorial",
-                            color = textColor.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+            Column(Modifier.padding(horizontal = 18.dp).padding(top = if (tight) 0.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp)) {
+                if (canAsk) {
+                    val suggestions = remember(faqs) {
+                        faqs.mapNotNull { faq ->
+                            val icon = when (faq.starter) {
+                                "routine" -> HomeGlyph.Flow
+                                "wifi" -> HomeGlyph.Network
+                                "troubleshoot" -> HomeGlyph.Debugger
+                                else -> return@mapNotNull null
+                            }
+                            if (faq.answer.isBlank()) null else icon to faq.question
+                        }
                     }
-                }
-                Surface(
-                    onClick = onBrowseFAQs,
-                    color = AccentBlue.copy(alpha = if (isDark) 0.15f else 0.1f),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AccentBlue.copy(alpha = 0.3f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "❓ Browse FAQs",
-                            color = textColor.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    suggestions.chunked(if (paired) 3 else 1).forEach { group ->
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
+                            group.forEach { (glyph, question) ->
+                                AppPanel(Modifier.weight(1f).fillMaxHeight()) {
+                                    PanelRow(glyph.takeUnless { paired }, question, compact = tight, onClick = { suggest(question) })
+                                }
+                            }
+                        }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onModels),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.size(8.dp).background(if (verified) Color(0xFF41BF9A) else panels.muted, CircleShape))
+                            Text(if (verified) model else "$model · Unverified", Modifier.weight(1f, false).padding(horizontal = 8.dp),
+                                color = panels.ink, fontSize = 13.sp)
+                            Icon(Icons.Default.ExpandMore, "Change assistant", tint = panels.soft)
+                        }
+                        TutorialIcon(Tutorial.OMNI_CHAT, panels.soft)
+                    }
+                } else {
+                    if (paired) {
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                            AppPanel(Modifier.weight(1f)) { PanelRow(HomeGlyph.Book, "Browse FAQs", onClick = onBrowse, compact = true) }
+                            AppPanel(Modifier.weight(1f)) { PanelRow(HomeGlyph.Flow, "Open Flow Builder", onClick = onFlow, compact = true) }
+                        }
+                    } else AppPanel {
+                        PanelRow(HomeGlyph.Book, "Browse FAQs", if (tight) null else "Find answers in the app", onBrowse)
+                        PanelRow(HomeGlyph.Flow, "Open Flow Builder", if (tight) null else "Describe or show a task", onFlow, true)
+                    }
+                    if (!tight) Spacer(Modifier.height(4.dp))
+                    PanelButton("Connect an assistant", onModels, Modifier.fillMaxWidth())
+                    if (!compact || status != null) Text(status ?: "Choose a device, desktop or cloud model.", Modifier.fillMaxWidth(),
+                        color = panels.sub, textAlign = TextAlign.Center, fontSize = 13.sp)
                 }
             }
         }
     }
 }
 
-/** Individual setup option chip used in the smart welcome state. */
 @Composable
-private fun WelcomeSetupChip(
-    emoji: String,
-    label: String,
-    hint: String,
-    color: Color,
-    onClick: () -> Unit
-) {
-    val isDark = isSystemInDarkTheme()
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.5f)
-    val borderStroke = if (isDark) null else BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
-
-    Surface(
-        onClick = onClick,
-        color = color.copy(alpha = if (isDark) 0.1f else 0.08f),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-        border = borderStroke,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(emoji, fontSize = 16.sp)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                label,
-                color = textColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                hint,
-                color = secondaryTextColor,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = textColor.copy(alpha = 0.3f),
-                modifier = Modifier.size(16.dp)
-            )
+private fun AssistantPicker(canAsk: Boolean, onBack: () -> Unit, onChoose: (InferenceMode) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        PanelHeader("Connect an assistant", onBack) {
+            TutorialIcon(Tutorial.OMNI_CHAT, panels.soft)
+        }
+        Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("Choose where your messages are processed. You can change this anytime.", color = panels.sub, fontSize = 15.sp)
+            AppPanel { PanelRow(HomeGlyph.Device, "On this device", "Run a small language model on your phone. No desktop needed.",
+                { onChoose(InferenceMode.LOCAL_SLM) }) }
+            AppPanel { PanelRow(HomeGlyph.Devices, "Ollama on desktop", "Use a local model through your paired Autonion Agent.",
+                { onChoose(InferenceMode.SERVER_LLM) }) }
+            AppPanel { PanelRow(HomeGlyph.Cloud, "Cloud API", "Use an API key from your provider. Messages go to that provider.",
+                { onChoose(InferenceMode.CLOUD_API) }) }
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+                Text(if (canAsk) "Keep current assistant" else "Continue without a model", color = panels.soft)
+            }
         }
     }
 }
-
 
 // ─── Chat Bubble ────────────────────────────────────────
 
@@ -1869,7 +1476,9 @@ private fun ChatBubble(
             ) {
                 Column {
                     val annotatedText = buildAnnotatedString {
-                        val matcher = Patterns.WEB_URL.matcher(message.text)
+                        val generated = message.mode == ResponseMode.ON_DEVICE_AI ||
+                            message.mode == ResponseMode.OLLAMA_AI || message.mode == ResponseMode.CLOUD_AI
+                        val matcher = Patterns.WEB_URL.matcher(if (generated) "" else message.text)
                         var lastIndex = 0
                         while (matcher.find()) {
                             val start = matcher.start()
@@ -1917,6 +1526,23 @@ private fun ChatBubble(
                     message.actionWidget?.let { widget ->
                         Spacer(Modifier.height(8.dp))
                         when (widget) {
+                            is ActionWidget.ProviderHelp -> {
+                                val context = LocalContext.current
+                                TextButton(
+                                    onClick = {
+                                        try {
+                                            uriHandler.openUri(widget.provider.url)
+                                        } catch (_: IllegalArgumentException) {
+                                            android.widget.Toast.makeText(context, "Unable to open provider support.", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    Text(widget.provider.label, fontSize = 12.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.Default.OpenInNew, "Open external site", modifier = Modifier.size(16.dp))
+                                }
+                            }
                             is ActionWidget.StopButton -> {
                                 Button(
                                     onClick = { onStopTask(widget.taskId) },
@@ -1979,10 +1605,10 @@ private fun ChatBubble(
             }
 
             // Suggested Walkthrough Button
-            message.suggestedWalkthroughId?.let { featureId ->
+            message.suggestedWalkthroughId?.let(WalkthroughRegistry::getScript)?.let { guide ->
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(
-                    onClick = { onStartWalkthrough(featureId) },
+                    onClick = { onStartWalkthrough(guide.featureId) },
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = AccentBlue
                     ),
@@ -1997,7 +1623,7 @@ private fun ChatBubble(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Take a Walkthrough", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Walkthrough · " + guide.featureName, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -2019,18 +1645,14 @@ private fun ChatInputBar(
     value: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
-    enabled: Boolean = true
+    isAIReady: Boolean
 ) {
     val isDark = isSystemInDarkTheme()
-    val inputBarBg = if (isDark) InputBarBg else Color.White.copy(alpha = 0.88f)
+    val inputBarBg = panels.panel
     val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
     val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.45f)
-    val borderModifier = if (enabled) {
-        if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(28.dp)) else Modifier
-    } else {
-        Modifier.border(1.dp, if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f), RoundedCornerShape(28.dp))
-    }
+    val borderModifier = if (!isDark) Modifier.border(1.dp, Color.Black.copy(alpha = 0.06f), RoundedCornerShape(28.dp)) else Modifier
+    val canSend = value.isNotBlank() && (isAIReady || recorderCommand(value) != null)
 
     val focusManager = LocalFocusManager.current
     Column(
@@ -2039,7 +1661,7 @@ private fun ChatInputBar(
             .imePadding()
     ) {
         androidx.compose.animation.AnimatedVisibility(
-            visible = enabled && value.startsWith("/") && value.length < 8,
+            visible = value.startsWith("/") && value.length < 8,
             enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
             exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
         ) {
@@ -2049,7 +1671,8 @@ private fun ChatInputBar(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("/android ", "/desktop ").forEach { cmd ->
+                val commands = if (isAIReady) listOf("/android ", "/desktop ") else listOf("/android ")
+                commands.forEach { cmd ->
                     Surface(
                         color = cardGlass,
                         shape = RoundedCornerShape(12.dp),
@@ -2067,25 +1690,44 @@ private fun ChatInputBar(
             }
         }
 
+        if (!isAIReady && value.isNotBlank() && !canSend) {
+            Text("Start with /android or “Create a flow” to record without AI.",
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = textColor)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(28.dp))
-                .background(if (enabled) inputBarBg else inputBarBg.copy(alpha = 0.35f))
+                .background(inputBarBg)
                 .then(borderModifier)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isAIReady) {
+                var commands by remember { mutableStateOf(false) }
+                Box {
+                    IconButton({ commands = true }) {
+                        Icon(Icons.Default.Add, "Insert command", tint = panels.sub)
+                    }
+                    DropdownMenu(expanded = commands, onDismissRequest = { commands = false }) {
+                        for (command in listOf("/android", "/desktop")) {
+                            DropdownMenuItem(text = { Text(command) }, onClick = {
+                                commands = false
+                                onValueChange(command + " " + value.removePrefix("/android ").removePrefix("/desktop "))
+                            })
+                        }
+                    }
+                }
+            }
             TextField(
                 value = value,
                 onValueChange = onValueChange,
-                enabled = enabled,
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text(
-                        if (enabled) "Ask anything..." else "Connect AI to start chatting...",
-                        color = secondaryTextColor
+                        if (isAIReady) "Ask Omni-Chat…" else "/android  Describe a flow…",
+                        color = panels.muted, fontSize = 14.sp
                     )
                 },
                 colors = TextFieldDefaults.colors(
@@ -2105,9 +1747,8 @@ private fun ChatInputBar(
             )
 
         // Send button with pulse animation
-        val hasText = value.isNotBlank()
         val sendScale by animateFloatAsState(
-            targetValue = if (enabled && hasText) 1f else 0.7f,
+            targetValue = if (canSend) 1f else .9f,
             animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
             label = "sendScale"
         )
@@ -2117,22 +1758,15 @@ private fun ChatInputBar(
                 focusManager.clearFocus()
                 onSend()
             },
-            enabled = enabled && hasText,
+            enabled = canSend,
             modifier = Modifier
                 .scale(sendScale)
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(
-                    if (enabled && hasText) Brush.horizontalGradient(UserBubbleGrad)
-                    else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                )
+                .size(48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .alpha(if (canSend) 1f else .54f)
+                .background(panels.action)
         ) {
-            Icon(
-                Icons.AutoMirrored.Filled.Send,
-                contentDescription = "Send",
-                tint = if (isDark) Color.White.copy(alpha = if (enabled && hasText) 1f else 0.15f) else Color.White.copy(alpha = if (enabled && hasText) 1f else 0.4f),
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(Icons.Default.ArrowUpward, "Send", tint = panels.buttonInk, modifier = Modifier.size(22.dp))
         }
         }
     }
@@ -2148,6 +1782,7 @@ private fun getModeColor(mode: ResponseMode): Color = when (mode) {
     ResponseMode.DESKTOP -> AccentBlue
     ResponseMode.FAQ -> Color(0xFF5DADE2)
     ResponseMode.KNOWLEDGE -> AccentOrange
+    ResponseMode.ON_DEVICE_AI, ResponseMode.OLLAMA_AI, ResponseMode.CLOUD_AI,
     ResponseMode.CHAT -> Color(0xFFAF7AC5)
     ResponseMode.SCHEDULED -> AccentOrange
     ResponseMode.COMPANION -> Color(0xFF00BFA5)
@@ -2162,193 +1797,66 @@ private fun formatTime(timestamp: Long): String {
 
 @Composable
 private fun FAQBrowserUI(
+    openFlow: () -> Unit,
     faqList: List<com.autonion.automationcompanion.features.omni_chatbot.knowledge.FAQRepository.FAQ>,
     isAIReady: Boolean,
     onFAQSelected: (com.autonion.automationcompanion.features.omni_chatbot.knowledge.FAQRepository.FAQ) -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val sheetBg = if (isDark) SheetBg else Color(0xFFF3F6FD)
-    val cardGlass = if (isDark) CardGlass else Color.White.copy(alpha = 0.75f)
-    val textColor = if (isDark) Color.White else Color(0xFF1A1C1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.5f)
-    val outlineBorderColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.12f)
-    val focusContainerColor = if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.03f)
-    val unfocusContainerColor = if (isDark) Color.White.copy(alpha = 0.03f) else Color.Black.copy(alpha = 0.015f)
-    val dividerColor = if (isDark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.08f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight(0.8f)
-            .background(sheetBg)
-            .padding(horizontal = 16.dp)
-    ) {
-        val listState = rememberLazyListState()
-        var searchQuery by remember { mutableStateOf("") }
-        var expandedFaqId by remember { mutableStateOf<String?>(null) }
-
-        Text(
-            "FAQ Library",
-            color = textColor.copy(alpha = 0.85f),
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
+    val initial = remember {
+        listOf(
+            FAQRepository.FAQ("Can I record without an AI model?",
+                "Yes. In Flow Builder, choose Record with assistance, then Show me on screen. Select each target as you go.",
+                listOf("flow", "record", "assistant")),
+            FAQRepository.FAQ("How do I use an image as a trigger?",
+                "Open Visual Triggers, tap Add visual trigger and name it. Capture the part of the screen to match, then choose an action.",
+                listOf("image", "visual")),
+            FAQRepository.FAQ("Can I pause automation in one app?",
+                "In Settings, open Excluded apps and choose the app where automation should pause.",
+                listOf("exclude", "settings"))
         )
-
-        // ── Search Bar ──
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = {
-                Text("Search FAQs...", color = secondaryTextColor, fontSize = 14.sp)
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.Default.Search,
-                    contentDescription = "Search",
-                    tint = secondaryTextColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Clear",
-                            tint = secondaryTextColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = textColor,
-                unfocusedTextColor = textColor,
-                cursorColor = AccentPurple,
-                focusedBorderColor = AccentPurple.copy(alpha = 0.5f),
-                unfocusedBorderColor = outlineBorderColor,
-                focusedContainerColor = focusContainerColor,
-                unfocusedContainerColor = unfocusContainerColor,
-            ),
-            shape = RoundedCornerShape(12.dp),
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp)
-        )
-
-        // ── Filter FAQs ──
-        val filteredFaqs = remember(searchQuery, faqList) {
-            if (searchQuery.isBlank()) faqList
-            else {
-                val q = searchQuery.lowercase()
-                faqList.filter { faq ->
-                    faq.question.lowercase().contains(q) ||
-                    faq.answer.lowercase().contains(q) ||
-                    faq.tags.any { it.lowercase().contains(q) }
-                }
-            }
+    }
+    var search by rememberSaveable { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    val results = remember(faqList, search) {
+        val term = search.trim()
+        (initial + faqList).distinctBy { it.question }.filter { faq ->
+            faq.question.contains(term, true) || faq.answer.contains(term, true) || faq.tags.any { it.contains(term, true) }
         }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
-        ) {
-            if (filteredFaqs.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(top = 40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Default.SearchOff,
-                                contentDescription = null,
-                                tint = secondaryTextColor.copy(alpha = 0.5f),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                "No FAQs match \"$searchQuery\"",
-                                color = secondaryTextColor,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)) {
+        item {
+            OutlinedTextField(
+                value = search, onValueChange = { search = it }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                placeholder = { Text("Search frequently asked questions", color = panels.muted, fontSize = 14.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, "Search", tint = panels.sub) },
+                trailingIcon = if (search.isEmpty()) null else ({
+                    IconButton({ search = "" }) { Icon(Icons.Default.Close, "Clear", tint = panels.sub) }
+                }),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = panels.ink, unfocusedTextColor = panels.ink,
+                    focusedBorderColor = panels.soft, unfocusedBorderColor = panels.edge,
+                    focusedContainerColor = panels.panel, unfocusedContainerColor = panels.panel)
+            )
+            PanelTitle(when {
+                results.isEmpty() -> "No matching questions"
+                search.isBlank() -> "Getting started"
+                else -> "Search results"
+            })
+        }
+        items(results, key = { it.question }) { faq ->
+            if (faq == results.getOrNull(initial.size) && search.isBlank()) PanelTitle("More questions")
+            val open = faq.question == expanded
+            AppPanel(Modifier.padding(bottom = 7.dp)) {
+                PanelRow(null, faq.question, onClick = { expanded = if (open) null else faq.question }) {
+                    Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        if (open) "Collapse" else "Expand", tint = panels.sub)
                 }
-            }
-            items(filteredFaqs, key = { it.question }) { faq ->
-                val isExpanded = expandedFaqId == faq.question
-                Surface(
-                    color = cardGlass,
-                    shape = RoundedCornerShape(12.dp),
-                    border = if (!isDark) BorderStroke(1.dp, outlineBorderColor) else null,
-                    modifier = Modifier.fillMaxWidth().animateItem(),
-                    onClick = {
-                        // Always toggle inline answer
-                        expandedFaqId = if (isExpanded) null else faq.question
-                    }
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = faq.question,
-                                color = textColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = if (isExpanded) "Collapse" else "Expand",
-                                tint = secondaryTextColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        if (faq.tags.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                faq.tags.take(3).forEach { tag ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(AccentPurple.copy(alpha = 0.2f))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            tag, 
-                                            color = AccentPurple, 
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        // ── Inline Answer (always available) ──
-                        AnimatedVisibility(
-                            visible = isExpanded,
-                            enter = expandVertically(tween(250)) + fadeIn(tween(200)),
-                            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
-                        ) {
-                            Column {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider(color = dividerColor)
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = faq.answer,
-                                    color = textColor.copy(alpha = 0.75f),
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp
-                                )
-                            }
-                        }
-                    }
+                if (open) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                    Text(faq.answer, color = panels.sub, fontSize = 14.sp, lineHeight = 20.sp)
+                    if (faq == initial.first()) TextButton(openFlow) { Text("Open Flow Builder", color = panels.soft) }
+                    if (isAIReady) TextButton({ onFAQSelected(faq) }) { Text("Ask my assistant in chat", color = panels.soft) }
                 }
             }
         }
     }
 }
-
