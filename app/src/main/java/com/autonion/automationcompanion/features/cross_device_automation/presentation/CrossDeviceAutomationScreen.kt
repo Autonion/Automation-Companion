@@ -555,6 +555,8 @@ private fun ChatInputBar(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
+            // Prompt text can include exact app aliases and literal text to type.
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
             placeholder = {
                 Text(
                     "Ask your desktop…",
