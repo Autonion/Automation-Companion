@@ -16,20 +16,17 @@ Autonion turns everyday Android tasks into automations. Set a battery reminder, 
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="25%" valign="top"><a href="docs/images/1.png"><img src="docs/images/1.png" width="100%" alt="Choose a tool to record gestures, build a flow or set up an automation."></a><br><strong>Home</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/2.png"><img src="docs/images/2.png" width="100%" alt="The request “Open YouTube and play focus music” and the option to show a step on screen."></a><br><strong>Record with assistance</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/3.png"><img src="docs/images/3.png" width="100%" alt="Connected steps open YouTube, search for focus music and retry an image match."></a><br><strong>Flow Builder</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/4.png"><img src="docs/images/4.png" width="100%" alt="Three numbered markers and a swipe arrow beside the recording toolbar."></a><br><strong>Gesture Recording</strong></td>
-  </tr>
-  <tr>
-    <td width="25%" valign="top"><a href="docs/images/5.png"><img src="docs/images/5.png" width="100%" alt="The Start button on a 25-minute focus timer selected as a tap target."></a><br><strong>Screen Understanding</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/6.png"><img src="docs/images/6.png" width="100%" alt="A crop around a music player’s Play button saved as an image target."></a><br><strong>Visual Triggers</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/7.png"><img src="docs/images/7.png" width="100%" alt="Location, battery level, time of day, Wi-Fi and app triggers, with quick-start examples."></a><br><strong>System Context</strong></td>
-    <td width="25%" valign="top"><a href="docs/images/8.png"><img src="docs/images/8.png" width="100%" alt="An encrypted connection to Studio PC, Hardware Remote and the clipboard switch."></a><br><strong>Cross-Device Sync</strong></td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/images/1.png"><img src="docs/images/1.png" width="136" title="Home" alt="Home. Choose a tool to record gestures, build a flow or set up an automation." /></a>
+  <a href="docs/images/2.png"><img src="docs/images/2.png" width="136" title="Record with assistance" alt="Record with assistance. The request “Open YouTube and play focus music” and the option to show a step on screen." /></a>
+  <a href="docs/images/3.png"><img src="docs/images/3.png" width="136" title="Flow Builder" alt="Flow Builder. Connected steps open YouTube, search for focus music and retry an image match." /></a>
+  <a href="docs/images/4.png"><img src="docs/images/4.png" width="136" title="Gesture Recording" alt="Gesture Recording. Three numbered markers and a swipe arrow beside the recording toolbar." /></a>
+  <br />
+  <a href="docs/images/5.png"><img src="docs/images/5.png" width="136" title="Screen Understanding" alt="Screen Understanding. The Start button on a 25-minute focus timer selected as a tap target." /></a>
+  <a href="docs/images/6.png"><img src="docs/images/6.png" width="136" title="Visual Triggers" alt="Visual Triggers. A crop around a music player’s Play button saved as an image target." /></a>
+  <a href="docs/images/7.png"><img src="docs/images/7.png" width="136" title="System Context" alt="System Context. Location, battery level, time of day, Wi-Fi and app triggers, with quick-start examples." /></a>
+  <a href="docs/images/8.png"><img src="docs/images/8.png" width="136" title="Cross-Device Sync" alt="Cross-Device Sync. An encrypted connection to Studio PC, Hardware Remote and the clipboard switch." /></a>
+</p>
 
 ## What you can do
 
