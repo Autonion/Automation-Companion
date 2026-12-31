@@ -37,9 +37,9 @@ class EventPipeline(
             }
         }
         
-        // 1. Enrich
+        // 1. Enrich without publishing intermediate results. RuleEngine subscribes
+        // to EnrichedEvent, so publishing here as well would execute matching rules twice.
         val enrichedEvent = enricher.enrich(event)
-        EventBus.publish(enrichedEvent)
         
         // 2. Tag
         val taggedEvent = taggingSystem.tag(enrichedEvent)
